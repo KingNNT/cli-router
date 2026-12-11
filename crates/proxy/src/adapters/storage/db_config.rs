@@ -328,6 +328,7 @@ fn parse_kind(s: &str) -> ProviderKind {
         "minimax" => ProviderKind::Minimax,
         "kimi" | "moonshot" => ProviderKind::Kimi,
         "opencode_go" | "opencode-go" => ProviderKind::OpencodeGo,
+        "muse" => ProviderKind::Muse,
         _ => ProviderKind::Anthropic,
     }
 }
@@ -342,6 +343,7 @@ fn kind_to_str(k: ProviderKind) -> &'static str {
         ProviderKind::Minimax => "minimax",
         ProviderKind::Kimi => "kimi",
         ProviderKind::OpencodeGo => "opencode_go",
+        ProviderKind::Muse => "muse",
     }
 }
 
@@ -596,6 +598,8 @@ mod tests {
         assert_eq!(parse_kind("opencode_go"), ProviderKind::OpencodeGo);
         assert_eq!(parse_kind("opencode-go"), ProviderKind::OpencodeGo);
         assert_eq!(kind_to_str(ProviderKind::OpencodeGo), "opencode_go");
+        assert_eq!(parse_kind("muse"), ProviderKind::Muse);
+        assert_eq!(kind_to_str(ProviderKind::Muse), "muse");
     }
 
     #[test]

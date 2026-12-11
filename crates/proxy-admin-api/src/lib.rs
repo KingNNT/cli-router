@@ -278,6 +278,10 @@ pub struct StartOAuthResponse {
     /// Echoed in `CompleteOAuthRequest` so the daemon can match the
     /// pasted code back to the right PKCE verifier.
     pub state_id: String,
+    /// Code the user types on the verification page. Set only by the
+    /// device-code flow (Muse); paste flows leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
 }
 
 /// `POST /admin/oauth/anthropic/complete` request body.
@@ -297,6 +301,10 @@ pub struct CompleteOAuthResponse {
     /// Updated config snapshot if `success` — the named provider now has
     /// `auth = bearer` with the access token from Anthropic.
     pub config: Option<ConfigPayload>,
+    /// Device-code flow only: the user has not approved yet. The login is
+    /// still open — call `complete` again after approving.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// `GET /admin/usage/summary?from=<ms>&to=<ms>`

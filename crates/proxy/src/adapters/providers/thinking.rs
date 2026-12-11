@@ -51,7 +51,7 @@ pub fn thinking_levels(kind: ProviderKind) -> &'static [ThinkingLevel] {
         ProviderKind::DeepSeek => &[High, Max],
         ProviderKind::Kimi => &[Low, High, Max],
         ProviderKind::Minimax => &[Off, Adaptive],
-        ProviderKind::OpencodeGo => &[],
+        ProviderKind::OpencodeGo | ProviderKind::Muse => &[],
     }
 }
 
@@ -102,7 +102,7 @@ pub fn thinking_patch(kind: ProviderKind, level: ThinkingLevel) -> Option<Thinki
         // a plain `None` return (not `unreachable!()`) so a future change
         // that adds a level here without updating this arm degrades to no
         // patch instead of panicking in the request hot path.
-        (ProviderKind::OpencodeGo, _) => return None,
+        (ProviderKind::OpencodeGo | ProviderKind::Muse, _) => return None,
     })
 }
 

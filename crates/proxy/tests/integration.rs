@@ -157,6 +157,19 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
             use proxy::adapters::oauth::openai::OAuthSessionStore as OpenAiSessionStore;
             Arc::new(StartOpenAiOAuth::new(Arc::new(OpenAiSessionStore::new())))
         },
+        start_muse_login: Arc::new(proxy::application::use_cases::StartMuseLogin::new(
+            Arc::new(proxy::adapters::oauth::muse::MuseSessionStore::new()),
+            Default::default(),
+            http.clone(),
+        )),
+        complete_muse_login: Arc::new(proxy::application::use_cases::CompleteMuseLogin::new(
+            Arc::new(proxy::adapters::oauth::muse::MuseSessionStore::new()),
+            Default::default(),
+            http.clone(),
+            cfg.clone(),
+            config_repo.clone(),
+            live.clone(),
+        )),
         complete_openai_oauth: {
             use proxy::adapters::oauth::openai::OAuthSessionStore as OpenAiSessionStore;
             Arc::new(CompleteOpenAiOAuth::new(
@@ -527,6 +540,19 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
             use proxy::adapters::oauth::openai::OAuthSessionStore as OpenAiSessionStore;
             Arc::new(StartOpenAiOAuth::new(Arc::new(OpenAiSessionStore::new())))
         },
+        start_muse_login: Arc::new(proxy::application::use_cases::StartMuseLogin::new(
+            Arc::new(proxy::adapters::oauth::muse::MuseSessionStore::new()),
+            Default::default(),
+            http.clone(),
+        )),
+        complete_muse_login: Arc::new(proxy::application::use_cases::CompleteMuseLogin::new(
+            Arc::new(proxy::adapters::oauth::muse::MuseSessionStore::new()),
+            Default::default(),
+            http.clone(),
+            cfg_lock.clone(),
+            config_repo.clone(),
+            live.clone(),
+        )),
         complete_openai_oauth: {
             use proxy::adapters::oauth::openai::OAuthSessionStore as OpenAiSessionStore;
             Arc::new(CompleteOpenAiOAuth::new(

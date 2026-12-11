@@ -133,6 +133,8 @@ pub enum ProviderKind {
     Kimi,
     #[serde(alias = "opencode-go", alias = "opencode_go")]
     OpencodeGo,
+    /// Meta Muse Code subscription via the Meta Model API.
+    Muse,
 }
 
 /// Which wire format(s) the proxy is allowed to use when talking to this
@@ -537,6 +539,7 @@ fn parse_kind(s: &str) -> Option<ProviderKind> {
         "codex" => Some(ProviderKind::Codex),
         "kimi" | "moonshot" => Some(ProviderKind::Kimi),
         "opencode_go" | "opencode-go" => Some(ProviderKind::OpencodeGo),
+        "muse" => Some(ProviderKind::Muse),
         _ => None,
     }
 }
@@ -666,6 +669,7 @@ mod tests {
     #[test]
     fn parse_kind_accepts_opencode_go_aliases() {
         assert_eq!(parse_kind("opencode_go"), Some(ProviderKind::OpencodeGo));
+        assert_eq!(parse_kind("muse"), Some(ProviderKind::Muse));
         assert_eq!(parse_kind("opencode-go"), Some(ProviderKind::OpencodeGo));
         assert_eq!(parse_kind("OPENCODE_GO"), Some(ProviderKind::OpencodeGo));
     }

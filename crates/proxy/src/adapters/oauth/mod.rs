@@ -1,6 +1,7 @@
 //! OAuth adapters.
 
 pub mod anthropic;
+pub mod muse;
 pub mod openai;
 
 pub use anthropic::{
