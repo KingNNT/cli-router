@@ -87,6 +87,7 @@ Ràng buộc validate (`Config::validate`):
 | `minimax` | — | Anthropic + OpenAI | `https://api.minimaxi.com/anthropic` | `https://api.minimaxi.com/v1` |
 | `kimi` | `moonshot` | Anthropic + OpenAI | `https://api.moonshot.ai/anthropic` | `https://api.moonshot.ai/v1` |
 | `opencode_go` | `opencode-go` | Anthropic + OpenAI + Responses (theo model, xem §6.8) | `https://opencode.ai/zen/go` | `https://opencode.ai/zen/go/v1` |
+| `muse` | — | Anthropic + OpenAI | `https://api.meta.ai` | `https://api.meta.ai/v1` |
 
 **Format nào đi qua endpoint nào:**
 - Request Anthropic (`POST /v1/messages`) → đi qua `base_url` của provider.
@@ -509,6 +510,30 @@ công nếu probe xác nhận gateway strict.
 > thật** (cần subscription key). Xem "Assumptions and risks" trong
 > `docs/superpowers/specs/2026-08-14-opencode-go-provider-design.md`.
 
+### 6.9 Meta Muse Code
+
+```jsonc
+{
+  "name": "muse",
+  "kind": "muse",
+  "auth": { "type": "bearer", "value": "LLM|<id>|<secret>" },
+  "base_url": "https://api.meta.ai",
+  "openai_base_url": "https://api.meta.ai/v1"
+}
+```
+
+- Dùng subscription **Muse Code** của tài khoản Meta. Cách lấy key được khuyến
+  nghị: TUI → auth `login (muse)` (xem §7). Key cũng có thể dán tay từ dashboard
+  Meta Model API (`META_API_KEY`) với auth `bearer` hoặc `api_key`.
+- Key `LLM|…` không hết hạn và không cần refresh. Login lại chỉ cần khi Meta
+  thu hồi key.
+- Không có account usage (`NoopAccountUsage`) và không có `thinking_level`.
+
+> **Trạng thái xác minh:** endpoint device login và mint key lấy từ dự án bên
+> thứ ba `opencodex`, **không phải tài liệu Meta**, và dùng client id của Muse
+> Code. Meta có thể đổi hoặc chặn bất cứ lúc nào; khi đó vẫn dán key tay được.
+> Xem `docs/superpowers/specs/2026-12-11-muse-provider-design.md`.
+
 ---
 
 ## 7. Thiết lập OAuth (Anthropic / OpenAI)
@@ -523,6 +548,12 @@ cargo run -p proxy-tui   # terminal 2
 Trong TUI: chọn provider → **Edit Auth** → chọn OAuth → trình duyệt mở trang authorize →
 đăng nhập → copy `code` (phần trước `#`) dán lại vào TUI. Config được ghi `*_oauth` và
 background task tự refresh (mỗi 60s, khi còn <5 phút trước hạn; retry 1 lần nếu gặp 401).
+
+**Muse (`login (muse)`)** là device login, không phải dán code: TUI mở trang
+`auth.meta.com` và hiện một mã. Đăng nhập tài khoản Meta, nhập mã, bấm Allow,
+rồi quay lại TUI bấm Enter. Nếu chưa duyệt, TUI giữ nguyên màn hình chờ. Khi
+xong, key subscription được lưu thành auth `bearer`
+(`POST /admin/oauth/muse/start` → `POST /admin/oauth/muse/complete`).
 
 ---
 
