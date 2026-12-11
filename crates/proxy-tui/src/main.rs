@@ -1020,7 +1020,7 @@ fn submit_provider_form(client: &AdminClient, state: &mut AppState, m: ProviderF
         }
     }
 
-    if m.auth_kind == AuthInputKind::OAuthAnthropic || m.auth_kind == AuthInputKind::OAuthOpenAi {
+    if m.auth_kind.is_browser_login() {
         return match m.mode {
             FormMode::Add => submit_oauth_add(client, state, m), // Task 8
             FormMode::Edit { .. } => submit_oauth_edit(client, state, m),
@@ -1099,6 +1099,7 @@ fn handle_form_key(
             Modal::ProviderForm(m)
         }
         (FormState::OAuthAwaitingCode { .. }, KeyCode::Enter) => {
+            let awaiting = m.state.clone();
             let (state_id, code, provider_name) = match (&m.state, &m.mode) {
                 (
                     FormState::OAuthAwaitingCode {
@@ -1110,7 +1111,8 @@ fn handle_form_key(
                 ) => (state_id.clone(), code_input.clone(), m.name.clone()),
                 _ => unreachable!(),
             };
-            if code.trim().is_empty() {
+            let device_login = m.auth_kind == AuthInputKind::LoginMuse;
+            if !device_login && code.trim().is_empty() {
                 m.error = Some("paste the authorization code first".into());
                 return Modal::ProviderForm(m);
             }
@@ -1120,9 +1122,20 @@ fn handle_form_key(
                 AuthInputKind::OAuthOpenAi => {
                     client.oauth_complete_openai(&state_id, code.trim(), &provider_name)
                 }
+                AuthInputKind::LoginMuse => client.oauth_complete_muse(&state_id, &provider_name),
                 _ => client.oauth_complete(&state_id, code.trim(), &provider_name),
             };
             match result {
+                // Not approved yet: keep the code on screen so the user can
+                // finish in the browser and press Enter again.
+                Ok(resp) if resp.pending => {
+                    m.state = awaiting;
+                    m.error = Some(
+                        resp.error
+                            .unwrap_or_else(|| "not approved yet — approve in the browser".into()),
+                    );
+                    Modal::ProviderForm(m)
+                }
                 Ok(resp) if resp.success => {
                     if let Some(updated) = resp.config {
                         state.set_config(Ok(updated));
@@ -1189,7 +1202,7 @@ fn submit_non_oauth_save(
         AuthInputKind::Passthrough => AuthPayload::Passthrough,
         AuthInputKind::ApiKey => AuthPayload::ApiKey { value: auth_value },
         AuthInputKind::Bearer => AuthPayload::Bearer { value: auth_value },
-        AuthInputKind::OAuthAnthropic | AuthInputKind::OAuthOpenAi => {
+        AuthInputKind::OAuthAnthropic | AuthInputKind::OAuthOpenAi | AuthInputKind::LoginMuse => {
             unreachable!("OAuth handled separately")
         }
     };
@@ -1341,20 +1354,14 @@ fn cycle_field_value(m: &mut ProviderFormModal, forward: bool) {
             };
         }
         FormField::AuthKind => {
-            // AuthInputKind only has cycle(); use it for both directions
-            // (5 variants → cycling 4 times == reverse). Fine for a TUI.
             m.auth_kind = if forward {
                 m.auth_kind.cycle()
             } else {
-                m.auth_kind.cycle().cycle().cycle().cycle()
+                m.auth_kind.cycle_back()
             };
             // If switching to a kind without AuthValue, move focus off it.
-            if matches!(
-                m.auth_kind,
-                AuthInputKind::Passthrough
-                    | AuthInputKind::OAuthAnthropic
-                    | AuthInputKind::OAuthOpenAi
-            ) && m.focused == FormField::AuthValue
+            if (m.auth_kind == AuthInputKind::Passthrough || m.auth_kind.is_browser_login())
+                && m.focused == FormField::AuthValue
             {
                 m.focused = FormField::AuthKind;
             }
@@ -1447,6 +1454,7 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
     m.state = FormState::Saving;
     let start_result = match m.auth_kind {
         AuthInputKind::OAuthOpenAi => client.oauth_start_openai(&new_provider_name),
+        AuthInputKind::LoginMuse => client.oauth_start_muse(&new_provider_name),
         _ => client.oauth_start(&new_provider_name),
     };
     match start_result {
@@ -1456,6 +1464,7 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
                 authorization_url: resp.authorization_url,
                 state_id: resp.state_id,
                 code_input: String::new(),
+                user_code: resp.user_code,
             };
             if auth_url.starts_with("http") {
                 match open_url(&auth_url) {
@@ -1974,6 +1983,7 @@ fn submit_oauth_edit(
     m.state = FormState::Saving;
     let start_result = match m.auth_kind {
         AuthInputKind::OAuthOpenAi => client.oauth_start_openai(&new_provider_name),
+        AuthInputKind::LoginMuse => client.oauth_start_muse(&new_provider_name),
         _ => client.oauth_start(&new_provider_name),
     };
     match start_result {
@@ -1983,6 +1993,7 @@ fn submit_oauth_edit(
                 authorization_url: resp.authorization_url,
                 state_id: resp.state_id,
                 code_input: String::new(),
+                user_code: resp.user_code,
             };
             if auth_url.starts_with("http") {
                 match open_url(&auth_url) {
@@ -2464,9 +2475,9 @@ mod modal_key_tests {
             panic!("expected provider form modal");
         };
 
-        assert_eq!(m.kind, ProviderKind::Anthropic);
+        assert_eq!(m.kind, ProviderKind::Muse);
         // The genuine user-typed rules survive the kind change untouched,
-        // even though Anthropic doesn't offer the model-formats field.
+        // even though Muse has no preset rules to prefill.
         assert_eq!(m.model_formats, "custom-*=openai");
     }
 
