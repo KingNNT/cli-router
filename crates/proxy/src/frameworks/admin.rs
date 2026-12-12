@@ -6,18 +6,21 @@
 //! bearer-token middleware in front.
 
 use crate::application::errors::ProxyError;
+use crate::application::use_cases::admin::ConfigPatch;
 use crate::application::use_cases::{
     CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetAccountUsage, GetConfig,
-    GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, StartAnthropicOAuth,
-    StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
+    GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, PatchConfig,
+    StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
 };
 use axum::extract::{FromRef, Path, Query, State};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use proxy_admin_api::{
     AccountUsageResponse, ApiError, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload,
-    QuotaStatusListDto, RecentRequestsResponse, StartOAuthRequest, StartOAuthResponse,
-    StatusResponse, TestProviderRequest, TestProviderResponse, UsageSummaryResponse,
+    ProviderPayload, ProviderUpdateRequest, QuotaSectionPayload, QuotaStatusListDto,
+    RecentRequestsResponse, RoutingSectionPayload, SettingsPayload, StartOAuthRequest,
+    StartOAuthResponse, StatusResponse, TestProviderRequest, TestProviderResponse,
+    UsageSummaryResponse,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -28,6 +31,7 @@ pub struct AdminState {
     pub get_config: Arc<GetConfig>,
     pub get_recent: Arc<GetRecentRequests>,
     pub update_config: Arc<UpdateConfig>,
+    pub patch_config: Arc<PatchConfig>,
     pub test_provider: Arc<TestProvider>,
     pub start_oauth: Arc<StartAnthropicOAuth>,
     pub complete_oauth: Arc<CompleteAnthropicOAuth>,
@@ -59,6 +63,14 @@ pub fn build_admin_router(state: AdminState) -> Router {
             "/admin/config",
             get(get_config_handler).put(update_config_handler),
         )
+        .route("/admin/providers", post(create_provider_handler))
+        .route(
+            "/admin/providers/:name",
+            put(update_provider_handler).delete(delete_provider_handler),
+        )
+        .route("/admin/routing", put(update_routing_handler))
+        .route("/admin/quota", put(update_quota_handler))
+        .route("/admin/settings", put(update_settings_handler))
         .route("/admin/requests/recent", get(recent_handler))
         .route("/admin/usage/summary", get(usage_summary_handler))
         .route("/admin/account/usage", get(account_usage_handler))
@@ -130,6 +142,117 @@ async fn update_config_handler(
 ) -> Result<Json<ConfigPayload>, ProxyError> {
     s.update_config.execute(payload)?;
     Ok(Json(s.get_config.execute()?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/admin/providers",
+    request_body = ProviderPayload,
+    responses(
+        (status = 200, description = "Provider created, returns new config", body = ConfigPayload),
+        (status = 400, description = "Rejected change", body = ApiError),
+    ),
+    tag = "Admin"
+)]
+async fn create_provider_handler(
+    State(s): State<AdminState>,
+    Json(req): Json<ProviderPayload>,
+) -> Result<Json<ConfigPayload>, ProxyError> {
+    Ok(Json(
+        s.patch_config.execute(ConfigPatch::CreateProvider(req))?,
+    ))
+}
+
+#[utoipa::path(
+    put,
+    path = "/admin/providers/{name}",
+    params(("name" = String, Path, description = "Provider name")),
+    request_body = ProviderUpdateRequest,
+    responses(
+        (status = 200, description = "Provider updated, returns new config", body = ConfigPayload),
+        (status = 400, description = "Rejected change", body = ApiError),
+    ),
+    tag = "Admin"
+)]
+async fn update_provider_handler(
+    State(s): State<AdminState>,
+    Path(name): Path<String>,
+    Json(req): Json<ProviderUpdateRequest>,
+) -> Result<Json<ConfigPayload>, ProxyError> {
+    Ok(Json(
+        s.patch_config
+            .execute(ConfigPatch::UpdateProvider { name, req })?,
+    ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/admin/providers/{name}",
+    params(("name" = String, Path, description = "Provider name")),
+    responses(
+        (status = 200, description = "Provider deleted, returns new config", body = ConfigPayload),
+        (status = 400, description = "Rejected change", body = ApiError),
+    ),
+    tag = "Admin"
+)]
+async fn delete_provider_handler(
+    State(s): State<AdminState>,
+    Path(name): Path<String>,
+) -> Result<Json<ConfigPayload>, ProxyError> {
+    Ok(Json(
+        s.patch_config.execute(ConfigPatch::DeleteProvider(name))?,
+    ))
+}
+
+#[utoipa::path(
+    put,
+    path = "/admin/routing",
+    request_body = RoutingSectionPayload,
+    responses(
+        (status = 200, description = "Routing updated, returns new config", body = ConfigPayload),
+        (status = 400, description = "Rejected change", body = ApiError),
+    ),
+    tag = "Admin"
+)]
+async fn update_routing_handler(
+    State(s): State<AdminState>,
+    Json(req): Json<RoutingSectionPayload>,
+) -> Result<Json<ConfigPayload>, ProxyError> {
+    Ok(Json(s.patch_config.execute(ConfigPatch::Routing(req))?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/admin/quota",
+    request_body = QuotaSectionPayload,
+    responses(
+        (status = 200, description = "Quota updated, returns new config", body = ConfigPayload),
+        (status = 400, description = "Rejected change", body = ApiError),
+    ),
+    tag = "Admin"
+)]
+async fn update_quota_handler(
+    State(s): State<AdminState>,
+    Json(req): Json<QuotaSectionPayload>,
+) -> Result<Json<ConfigPayload>, ProxyError> {
+    Ok(Json(s.patch_config.execute(ConfigPatch::Quota(req))?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/admin/settings",
+    request_body = SettingsPayload,
+    responses(
+        (status = 200, description = "Settings updated, returns new config", body = ConfigPayload),
+        (status = 400, description = "Rejected change", body = ApiError),
+    ),
+    tag = "Admin"
+)]
+async fn update_settings_handler(
+    State(s): State<AdminState>,
+    Json(req): Json<SettingsPayload>,
+) -> Result<Json<ConfigPayload>, ProxyError> {
+    Ok(Json(s.patch_config.execute(ConfigPatch::Settings(req))?))
 }
 
 #[derive(Deserialize)]

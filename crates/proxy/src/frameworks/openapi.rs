@@ -106,6 +106,12 @@ pub struct CountTokensRequest {
         crate::frameworks::admin::status_handler,
         crate::frameworks::admin::get_config_handler,
         crate::frameworks::admin::update_config_handler,
+        crate::frameworks::admin::create_provider_handler,
+        crate::frameworks::admin::update_provider_handler,
+        crate::frameworks::admin::delete_provider_handler,
+        crate::frameworks::admin::update_routing_handler,
+        crate::frameworks::admin::update_quota_handler,
+        crate::frameworks::admin::update_settings_handler,
         crate::frameworks::admin::recent_handler,
         crate::frameworks::admin::usage_summary_handler,
         crate::frameworks::admin::account_usage_handler,
@@ -159,6 +165,10 @@ pub struct CountTokensRequest {
             proxy_admin_api::ModelBreakdownItemDto,
             proxy_admin_api::ModelUsageDto,
             proxy_admin_api::ApiError,
+            proxy_admin_api::ProviderUpdateRequest,
+            proxy_admin_api::RoutingSectionPayload,
+            proxy_admin_api::QuotaSectionPayload,
+            proxy_admin_api::SettingsPayload,
         )
     ),
 )]

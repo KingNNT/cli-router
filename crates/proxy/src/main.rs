@@ -15,8 +15,8 @@ use proxy::application::ports::{
 };
 use proxy::application::use_cases::{
     CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus,
-    GetRecentRequests, GetStatus, GetUsageSummary, HandleMessages, StartAnthropicOAuth,
-    StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
+    GetRecentRequests, GetStatus, GetUsageSummary, HandleMessages, PatchConfig,
+    StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
 };
 use proxy::frameworks::AdminState;
 use rusqlite::Connection;
@@ -251,6 +251,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         get_config: Arc::new(GetConfig::new(cfg_lock.clone())),
         get_recent: Arc::new(GetRecentRequests::new(request_read)),
         update_config: Arc::new(UpdateConfig::new(
+            cfg_lock.clone(),
+            config_repo.clone(),
+            live.clone(),
+            http.clone(),
+        )),
+        patch_config: Arc::new(PatchConfig::new(
             cfg_lock.clone(),
             config_repo.clone(),
             live.clone(),
