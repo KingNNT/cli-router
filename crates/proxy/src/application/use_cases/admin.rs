@@ -377,6 +377,11 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
                     "provider '{name}' is referenced by routing rule {i}"
                 )));
             }
+            if let Some(i) = payload.quota.iter().position(|q| q.provider == name) {
+                return Err(ProxyError::BadRequest(format!(
+                    "provider '{name}' is referenced by quota rule {i}"
+                )));
+            }
             payload.providers.remove(idx);
         }
         ConfigPatch::Routing(section) => {
@@ -2490,6 +2495,65 @@ mod tests {
             assert!(msg.contains("referenced by routing rule"), "{msg}");
             assert_eq!(config.read().unwrap().providers.len(), 2);
             assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn delete_provider_referenced_by_quota_is_rejected() {
+            let (config, repo, uc) = patch_fixture();
+            {
+                let mut cfg = config.write().unwrap();
+                cfg.quota = vec![crate::config::QuotaRule {
+                    provider: "b".into(),
+                    window: "daily".into(),
+                    max_requests: Some(10),
+                    max_input_tokens: None,
+                    max_output_tokens: None,
+                    warn_pct: 80,
+                }];
+            }
+            let err = uc
+                .execute(ConfigPatch::DeleteProvider("b".into()))
+                .unwrap_err();
+            let msg = bad_request(err);
+            assert_eq!(msg, "provider 'b' is referenced by quota rule 0");
+            assert_eq!(config.read().unwrap().providers.len(), 2);
+            assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn update_provider_with_empty_same_type_secret_keeps_stored_auth() {
+            let (config, _repo, uc) = patch_fixture();
+            let snap = snapshot(&config);
+            let mut oauth = snap.providers[0].clone();
+            oauth.auth = AuthPayload::AnthropicOAuth {
+                access_token: String::new(),
+                refresh_token: String::new(),
+                expires_at_ms: 0,
+            };
+            let mut api_key = snap.providers[1].clone();
+            api_key.auth = AuthPayload::ApiKey {
+                value: String::new(),
+            };
+            for (name, provider) in [("a", oauth), ("b", api_key)] {
+                uc.execute(ConfigPatch::UpdateProvider {
+                    name: name.into(),
+                    req: ProviderUpdateRequest {
+                        provider,
+                        keep_stored_auth: true,
+                    },
+                })
+                .unwrap();
+            }
+            let cfg = config.read().unwrap();
+            assert!(matches!(
+                &cfg.providers[0].auth,
+                AuthConfig::AnthropicOAuth { access_token, refresh_token, expires_at_ms: 1 }
+                    if access_token == "A" && refresh_token == "R"
+            ));
+            assert!(matches!(
+                &cfg.providers[1].auth,
+                AuthConfig::ApiKey { value } if value == "kb"
+            ));
         }
 
         #[test]
