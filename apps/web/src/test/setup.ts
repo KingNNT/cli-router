@@ -18,6 +18,13 @@ globalThis.Request = class extends NativeRequest {
 // jsdom doesn't implement scrolling; the router calls it on navigation.
 window.scrollTo = () => {};
 
+// jsdom has no ResizeObserver; Radix (e.g. Checkbox) measures with it.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

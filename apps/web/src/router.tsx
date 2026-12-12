@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { RootLayout } from "./components/RootLayout";
 import { Placeholder } from "./routes/placeholder";
+import { ProvidersScreen } from "./routes/providers";
 import { StatusScreen } from "./routes/status";
 
 const rootRoute = createRootRoute({ component: RootLayout });
@@ -25,6 +26,12 @@ const statusRoute = createRoute({
   component: StatusScreen,
 });
 
+const providersRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/providers",
+  component: ProvidersScreen,
+});
+
 // Screens not built yet; each later task swaps in its real component.
 const placeholderRoute = <TPath extends string>(path: TPath, title: string) =>
   createRoute({
@@ -36,7 +43,7 @@ const placeholderRoute = <TPath extends string>(path: TPath, title: string) =>
 const routeTree = rootRoute.addChildren([
   indexRoute,
   statusRoute,
-  placeholderRoute("/providers", "Providers"),
+  providersRoute,
   placeholderRoute("/routing", "Routing"),
   placeholderRoute("/quota", "Quota"),
   placeholderRoute("/requests", "Requests"),

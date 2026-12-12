@@ -1,6 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { unwrap } from "./errors";
+import type { components } from "./schema";
+
+type Schemas = components["schemas"];
 
 export const queryKeys = {
   status: ["status"],
@@ -46,5 +49,65 @@ export function useConfigMutation<TVariables, TData>(
     mutationFn,
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.config }),
+  });
+}
+
+/**
+ * Config mutation whose response is the updated `ConfigPayload`: shows it
+ * right away, then refetches to stay in step with the daemon.
+ */
+function useConfigPayloadMutation<TVariables>(
+  mutationFn: (variables: TVariables) => Promise<Schemas["ConfigPayload"]>,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: (config) => {
+      queryClient.setQueryData(queryKeys.config, config);
+      return queryClient.invalidateQueries({ queryKey: queryKeys.config });
+    },
+  });
+}
+
+export const useCreateProvider = () =>
+  useConfigPayloadMutation(async (body: Schemas["ProviderPayload"]) =>
+    unwrap(await api.POST("/admin/providers", { body })),
+  );
+
+export const useUpdateProvider = () =>
+  useConfigPayloadMutation(
+    async ({
+      name,
+      body,
+    }: {
+      name: string;
+      body: Schemas["ProviderUpdateRequest"];
+    }) =>
+      unwrap(
+        await api.PUT("/admin/providers/{name}", {
+          params: { path: { name } },
+          body,
+        }),
+      ),
+  );
+
+export const useDeleteProvider = () =>
+  useConfigPayloadMutation(async (name: string) =>
+    unwrap(
+      await api.DELETE("/admin/providers/{name}", {
+        params: { path: { name } },
+      }),
+    ),
+  );
+
+export function useTestProvider() {
+  return useMutation({
+    mutationFn: async ({ name, model }: { name: string; model: string }) =>
+      unwrap(
+        await api.POST("/admin/providers/{name}/test", {
+          params: { path: { name } },
+          body: { model },
+        }),
+      ),
   });
 }
