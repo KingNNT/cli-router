@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { assertNoUnmatchedRequests } from "./fakeFetch";
 
@@ -14,6 +14,9 @@ globalThis.Request = class extends NativeRequest {
     );
   }
 };
+
+// Lazy route chunks can load slowly under CPU load (e.g. beside cargo test).
+configure({ asyncUtilTimeout: 5000 });
 
 // jsdom doesn't implement scrolling; the router calls it on navigation.
 window.scrollTo = () => {};

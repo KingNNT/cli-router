@@ -12,7 +12,6 @@ A Rust workspace named **`cli-router`** with **3 binary apps** and **2 library c
   ccusage-style dashboard. Menu-driven, not argv-driven. Has both `lib` and `bin` targets.
 - **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Multi-provider routing with glob-based model matching, `provider/model` namespace overrides, round-robin load balancing with 429 cooldown, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts both Anthropic (`POST /v1/messages`) and OpenAI (`POST /v1/chat/completions`) formats, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI / web UI. Serves an embedded React web UI at `/ui` (same admin API; admin + `/ui` routes reject non-loopback `Host` headers with 403).
 - **`proxy-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config, manage providers, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
-
 - **`apps/web`** — Vite + React + TypeScript SPA (bun, TanStack Query/Router, shadcn/ui + Tailwind) for the proxy admin API. Not a Cargo crate: built to `apps/web/dist` and embedded into the proxy binary via `rust-embed`.
 
 Shared libraries:
@@ -182,7 +181,6 @@ crates/
         │                   `/admin/*`), admin handler glue, openapi (utoipa spec,
         │                   Swagger UI, ReDoc), TeedStream, ProxyError IntoResponse,
         │                   web_ui (embedded SPA at `/ui`), host_guard (loopback Host check)
-        │
         │                   Config-editing admin routes (serialized under one write lock):
         │                   `POST /admin/providers`, `PUT|DELETE /admin/providers/{name}`,
         │                   `PUT /admin/routing`, `PUT /admin/quota`, `PUT /admin/settings`,
