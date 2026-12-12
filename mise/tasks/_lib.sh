@@ -42,3 +42,90 @@ esac
 # Tell consumers where to put runtime state (logs dir, env file).
 PROD_CONFIG="$HOME/.config/cli-router/config.toml"
 SERVICE_ENV_FILE="$HOME/.config/cli-router/.env"
+
+# Repo root (this file lives at <root>/mise/tasks/_lib.sh).
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export PROJECT_ROOT
+
+# Print the COMPOSE_FILE value for <dev|prod>. Prod publishes Caddy on the
+# prod host port, so it maps HOST_MACHINE_PROD_CADDY_PORT onto
+# HOST_MACHINE_CADDY_PORT first. A port file is included only when its
+# HOST_MACHINE_<SVC>_PORT variable is set and not the literal "false".
+compose_files() {
+    local mode="${1:-}"
+    if [ "$mode" = "prod" ]; then
+        HOST_MACHINE_CADDY_PORT="${HOST_MACHINE_PROD_CADDY_PORT:-}"
+        export HOST_MACHINE_CADDY_PORT
+    fi
+
+    local files="docker-compose.yml"
+    if [ "$mode" = "dev" ]; then
+        files="$files:docker-compose.override.yml"
+    fi
+
+    local f svc var val
+    for f in .docker/compose/ports/*.yml; do
+        [ -f "$f" ] || continue
+        svc="$(basename "$f" .yml)"
+        var="HOST_MACHINE_$(printf '%s' "$svc" | tr '[:lower:]' '[:upper:]')_PORT"
+        eval "val=\"\${$var:-}\""
+        if [ -n "$val" ] && [ "$val" != "false" ]; then
+            files="$files:$f"
+        fi
+    done
+    printf '%s\n' "$files"
+}
+
+# Export HOST_UID/HOST_GID/HOME/TZ for the compose files. TZ is derived from
+# the /etc/localtime symlink when unset, and fails loudly when it can't be.
+export_docker_env() {
+    HOST_UID="${HOST_UID:-$(id -u)}"
+    HOST_GID="${HOST_GID:-$(id -g)}"
+    export HOST_UID HOST_GID
+
+    if [ -z "${TZ:-}" ]; then
+        local resolved
+        if ! resolved="$(readlink /etc/localtime 2>/dev/null)"; then
+            printf 'error: cannot determine timezone: TZ is unset and /etc/localtime cannot be read\n' >&2
+            return 1
+        fi
+        TZ="${resolved#*zoneinfo/}"
+        if [ -z "$TZ" ] || [ "$TZ" = "$resolved" ]; then
+            printf 'error: cannot determine timezone: /etc/localtime resolves to %s\n' "$resolved" >&2
+            return 1
+        fi
+    fi
+    export TZ HOME
+}
+
+# Return 0 when the LaunchAgent/systemd proxy is still loaded (i.e. the old
+# non-Docker service would collide with the prod container).
+service_unit_loaded() {
+    case "$OS" in
+        macos)
+            launchctl print "$SERVICE_TARGET" >/dev/null 2>&1
+            ;;
+        linux)
+            systemctl --user is-active "$SERVICE_LABEL" >/dev/null 2>&1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Return 0 when the named compose project has at least one running container.
+stack_running() {
+    local project="${1:-}"
+    [ -n "$project" ] || return 1
+    local out
+    out="$(docker ps --filter "label=com.docker.compose.project=$project" --filter "status=running" -q 2>/dev/null)" || return 1
+    [ -n "$out" ]
+}
+
+# Return 0 when a host port is published and currently LISTENing.
+host_port_in_use() {
+    local port="${1:-}"
+    [ -n "$port" ] && [ "$port" != "false" ] || return 1
+    lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1
+}

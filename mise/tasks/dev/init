@@ -4,6 +4,12 @@
 
 set -euo pipefail
 
+ROOT_TASKS="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+cd "$PROJECT_ROOT"
+
 DEV_PORT=8788
 DEV_DATA_DIR="$HOME/.local/share/cli-router/dev"
 DEV_DB="$DEV_DATA_DIR/proxy.db"
@@ -20,7 +26,17 @@ if [ ! -f "$PROD_DB" ]; then
 fi
 
 mkdir -p "$DEV_DATA_DIR"
-cp "$PROD_DB" "$DEV_DB"
+
+if stack_running cli-router; then
+    # Prod stack is up: clone on the container side so the live WAL is read
+    # safely (a host copy of the WAL is not reliable across file sharing).
+    docker compose -p cli-router exec -T proxy sqlite3 "$PROD_DB" ".backup '$DEV_DB'"
+elif stack_running cli-router-dev; then
+    echo "error: the dev stack is running. Run 'mise run local:docker:down' first."
+    exit 1
+else
+    cp "$PROD_DB" "$DEV_DB"
+fi
 
 sqlite3 "$DEV_DB" <<EOF
 INSERT OR REPLACE INTO settings (key, value) VALUES ('port', '$DEV_PORT');

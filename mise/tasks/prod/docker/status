@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#MISE description="Show the production Docker stack status"
+#MISE alias="pds"
+
+set -euo pipefail
+
+ROOT_TASKS="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+cd "$PROJECT_ROOT"
+export_docker_env
+HOST_MACHINE_CADDY_PORT="${HOST_MACHINE_PROD_CADDY_PORT:-}"
+export HOST_MACHINE_CADDY_PORT
+COMPOSE_FILE="$(compose_files prod)"
+export COMPOSE_FILE
+
+docker compose ps
+if [ -n "${HOST_MACHINE_CADDY_PORT:-}" ] && [ "${HOST_MACHINE_CADDY_PORT:-}" != "false" ]; then
+    curl -fsS -H 'Host: localhost' "http://127.0.0.1:$HOST_MACHINE_CADDY_PORT/admin/status" \
+        || echo "(admin/status not reachable yet)"
+fi

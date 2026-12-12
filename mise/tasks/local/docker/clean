@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Tear down the dev stack and remove its images and anonymous volumes"
+#MISE alias="ldc"
+
+set -euo pipefail
+
+ROOT_TASKS="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+cd "$PROJECT_ROOT"
+export_docker_env
+COMPOSE_FILE="$(compose_files dev)"
+export COMPOSE_FILE
+docker compose down -v --rmi local

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+#MISE description="Start the production Docker stack (the real proxy + Caddy)"
+#MISE alias="pdu"
+
+set -euo pipefail
+
+ROOT_TASKS="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+cd "$PROJECT_ROOT"
+
+export_docker_env
+
+if ! docker info >/dev/null 2>&1; then
+    echo "error: Docker daemon is not reachable — start Docker Desktop first." >&2
+    exit 1
+fi
+
+if service_unit_loaded; then
+    echo "error: the LaunchAgent/systemd proxy is still loaded. It would collide with the prod container on the same DB and port. Run 'mise run prod:service:uninstall' first." >&2
+    exit 1
+fi
+
+# Prod publishes Caddy on the prod host port (the compose port file reads
+# HOST_MACHINE_CADDY_PORT, so map the prod port onto it before assembling).
+HOST_MACHINE_CADDY_PORT="${HOST_MACHINE_PROD_CADDY_PORT:-}"
+export HOST_MACHINE_CADDY_PORT
+
+COMPOSE_FILE="$(compose_files prod)"
+export COMPOSE_FILE
+
+if host_port_in_use "$HOST_MACHINE_CADDY_PORT" && ! stack_running cli-router; then
+    echo "error: host port $HOST_MACHINE_CADDY_PORT is already in use and not by the cli-router stack." >&2
+    exit 1
+fi
+
+PROD_DB="$HOME/.local/share/cli-router/proxy.db"
+if [ ! -f "$PROD_DB" ]; then
+    echo "warning: no prod DB at $PROD_DB — a fresh one will be created." >&2
+fi
+
+docker compose up -d --build --wait
+
+if [ -n "${HOST_MACHINE_CADDY_PORT:-}" ] && [ "${HOST_MACHINE_CADDY_PORT:-}" != "false" ]; then
+    echo "prod stack up: http://127.0.0.1:$HOST_MACHINE_CADDY_PORT/ui/"
+else
+    echo "warning: the caddy port is not published (HOST_MACHINE_PROD_CADDY_PORT unset) — the UI and API are unreachable from the host." >&2
+fi
