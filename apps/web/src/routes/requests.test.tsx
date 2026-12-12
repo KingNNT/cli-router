@@ -92,6 +92,57 @@ describe("Requests screen", () => {
     expect(within(row as HTMLElement).getByText("boom")).toBeInTheDocument();
   });
 
+  it("clears filters when the page changes", async () => {
+    const first = Array.from({ length: 50 }, (_, i) =>
+      item(i, { provider: "zai" }),
+    );
+    const { user } = setup(120, first);
+    await screen.findByText("Showing 1-50 of 120");
+    await user.selectOptions(screen.getByLabelText("Provider"), "zai");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Showing 51-100 of 120");
+    expect(screen.getByLabelText("Provider")).toHaveValue("");
+    expect(screen.getAllByRole("row")).toHaveLength(51);
+  });
+
+  it("does not show a stale range while the next page loads", async () => {
+    const first = Array.from({ length: 50 }, (_, i) => item(i));
+    const { user } = setup(120, first);
+    await screen.findByText("Showing 1-50 of 120");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.queryByText("Showing 1-50 of 120")).not.toBeInTheDocument();
+    await screen.findByText("Showing 51-100 of 120");
+  });
+
+  it("moves to the last page when the log shrinks past the offset", async () => {
+    let total = 120;
+    const offsets: string[] = [];
+    const view = renderApp("/ui/requests", {
+      "GET /admin/requests/recent": (req) => {
+        const offset = Number(new URL(req.url).searchParams.get("offset"));
+        offsets.push(String(offset));
+        const items =
+          offset >= total
+            ? []
+            : Array.from({ length: Math.min(50, total - offset) }, (_, i) =>
+                item(offset + i),
+              );
+        return json<Page>({ items, total_count: total });
+      },
+    });
+    const user = userEvent.setup();
+    await screen.findByText("Showing 1-50 of 120");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await user.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByText("Showing 101-120 of 120");
+
+    total = 60;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("Showing 51-60 of 60")).toBeInTheDocument();
+    expect(offsets.at(-1)).toBe("50");
+    view.unmount();
+  });
+
   it("says so when filters match nothing", async () => {
     const { user } = setup(1, [item(1)]);
     await screen.findByText("claude-sonnet");

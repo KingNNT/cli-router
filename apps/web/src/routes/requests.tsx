@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRecentRequests } from "@/api/queries";
 import type { components } from "@/api/schema";
 import { ErrorBanner } from "@/components/ErrorBanner";
@@ -83,10 +83,16 @@ export function RequestsScreen() {
   const [provider, setProvider] = useState("");
   const [status, setStatus] = useState("");
   const [model, setModel] = useState("");
-  const { data, error, isPending, isFetching, refetch } = useRecentRequests(
-    REQUESTS_PAGE_SIZE,
-    offset,
-  );
+  const { data, error, isPending, isFetching, isPlaceholderData, refetch } =
+    useRecentRequests(REQUESTS_PAGE_SIZE, offset);
+
+  // Filter options come from the loaded page, so a page change clears them.
+  const goTo = (next: number) => {
+    setOffset(next);
+    setProvider("");
+    setStatus("");
+    setModel("");
+  };
 
   const items = data?.items;
   const providers = useMemo(
@@ -104,6 +110,15 @@ export function RequestsScreen() {
   }, [items, provider, status, model]);
 
   const total = data?.total_count ?? 0;
+  const lastPageStart =
+    Math.floor(Math.max(0, total - 1) / REQUESTS_PAGE_SIZE) *
+    REQUESTS_PAGE_SIZE;
+  const pastEnd = !isPlaceholderData && total > 0 && offset >= total;
+  // The log shrank under us (e.g. rows were pruned): land on the last page.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: goTo is recreated each render
+  useEffect(() => {
+    if (pastEnd) goTo(lastPageStart);
+  }, [pastEnd, lastPageStart]);
   const from = total === 0 ? 0 : offset + 1;
   const to = Math.min(offset + REQUESTS_PAGE_SIZE, total);
   const filtering = provider !== "" || status !== "" || model.trim() !== "";
@@ -202,25 +217,29 @@ export function RequestsScreen() {
 
           <div className="flex items-center justify-between gap-4">
             <p className="text-muted-foreground text-sm">
-              Showing {from}-{to} of {total}
-              {filtering && ` (${visible.length} match on this page)`}
+              {isPlaceholderData
+                ? "Loading page…"
+                : `Showing ${from}-${to} of ${total}`}
+              {!isPlaceholderData &&
+                filtering &&
+                ` (${visible.length} match on this page)`}
             </p>
             <div className="flex gap-2">
               <Button
                 variant="outline"
                 size="sm"
-                disabled={offset === 0}
-                onClick={() =>
-                  setOffset(Math.max(0, offset - REQUESTS_PAGE_SIZE))
-                }
+                disabled={offset === 0 || isPlaceholderData}
+                onClick={() => goTo(Math.max(0, offset - REQUESTS_PAGE_SIZE))}
               >
                 Previous
               </Button>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={offset + REQUESTS_PAGE_SIZE >= total}
-                onClick={() => setOffset(offset + REQUESTS_PAGE_SIZE)}
+                disabled={
+                  offset + REQUESTS_PAGE_SIZE >= total || isPlaceholderData
+                }
+                onClick={() => goTo(offset + REQUESTS_PAGE_SIZE)}
               >
                 Next
               </Button>

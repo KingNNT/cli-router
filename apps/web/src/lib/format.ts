@@ -19,12 +19,21 @@ export function formatDateTime(epochMs: number): string {
   return new Date(epochMs).toLocaleString("en-US");
 }
 
-/** Compact count: 950 -> "950", 1_234 -> "1.2K", 3_400_000 -> "3.4M". */
+/** Compact count: 950 -> "950", 1_234 -> "1.2K", 999_999 -> "1.0M". */
 export function formatCompact(n: number): string {
-  const abs = Math.abs(n);
-  if (abs >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
-  if (abs >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  const units: [number, string][] = [
+    [1e9, "B"],
+    [1e6, "M"],
+    [1e3, "K"],
+  ];
+  for (const [i, [size, suffix]] of units.entries()) {
+    if (Math.abs(n) < size) continue;
+    const rounded = Number((n / size).toFixed(1));
+    const prev = units[i - 1];
+    if (Math.abs(rounded) >= 1000 && prev)
+      return `${(n / prev[0]).toFixed(1)}${prev[1]}`;
+    return `${rounded.toFixed(1)}${suffix}`;
+  }
   return String(n);
 }
 

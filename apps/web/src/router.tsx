@@ -7,6 +7,7 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { RootLayout } from "./components/RootLayout";
+import { RouteError, RoutePending } from "./components/RouteFallbacks";
 import { StatusScreen } from "./routes/status";
 
 const rootRoute = createRootRoute({ component: RootLayout });
@@ -95,7 +96,14 @@ const routeTree = rootRoute.addChildren([
 ]);
 
 export function createAppRouter(history?: RouterHistory) {
-  return createRouter({ routeTree, basepath: "/ui", history });
+  return createRouter({
+    routeTree,
+    basepath: "/ui",
+    history,
+    defaultPendingComponent: RoutePending,
+    defaultPendingMs: 150,
+    defaultErrorComponent: ({ error }) => <RouteError error={error} />,
+  });
 }
 
 export type AppRouter = ReturnType<typeof createAppRouter>;
