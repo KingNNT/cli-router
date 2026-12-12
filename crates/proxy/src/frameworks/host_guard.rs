@@ -30,12 +30,16 @@ fn is_port(p: Option<&str>) -> bool {
 }
 
 pub async fn loopback_host_guard(req: Request, next: Next) -> Response {
-    let allowed = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(is_loopback_host);
-    if allowed {
+    let mut hosts = req.headers().get_all(header::HOST).iter();
+    let host_ok = match (hosts.next(), hosts.next()) {
+        (Some(h), None) => h.to_str().is_ok_and(is_loopback_host),
+        _ => false,
+    };
+    let authority_ok = req
+        .uri()
+        .authority()
+        .is_none_or(|a| is_loopback_host(a.as_str()));
+    if host_ok && authority_ok {
         next.run(req).await
     } else {
         (StatusCode::FORBIDDEN, "forbidden host").into_response()

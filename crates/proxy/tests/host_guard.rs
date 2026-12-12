@@ -164,26 +164,32 @@ async fn start() -> std::net::SocketAddr {
     addr
 }
 
-/// Send a raw HTTP/1.1 request with an arbitrary Host header; return the status code.
-async fn status_with_host(addr: std::net::SocketAddr, method: &str, path: &str, host: &str) -> u16 {
+/// Send raw bytes as an HTTP/1.1 request; return (status, body).
+async fn raw(addr: std::net::SocketAddr, request: &str) -> (u16, String) {
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let status = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    (status, body)
+}
+
+async fn status_with_host(addr: std::net::SocketAddr, method: &str, path: &str, host: &str) -> u16 {
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
     );
-    s.write_all(req.as_bytes()).await.unwrap();
-    let mut buf = Vec::new();
-    s.read_to_end(&mut buf).await.unwrap();
-    let text = String::from_utf8_lossy(&buf);
-    text.split_whitespace().nth(1).unwrap().parse().unwrap()
+    raw(addr, &req).await.0
 }
 
 #[tokio::test]
 async fn admin_rejects_foreign_host() {
     let addr = start().await;
-    assert_eq!(
-        status_with_host(addr, "GET", "/admin/status", "evil.com").await,
-        403
-    );
+    let req = "GET /admin/status HTTP/1.1\r\nHost: evil.com\r\nConnection: close\r\n\r\n";
+    let (status, body) = raw(addr, req).await;
+    assert_eq!(status, 403);
+    assert_eq!(body, "forbidden host");
 }
 
 #[tokio::test]
@@ -202,4 +208,26 @@ async fn data_path_not_guarded() {
         status_with_host(addr, "POST", "/v1/messages", "evil.com").await,
         403
     );
+}
+
+#[tokio::test]
+async fn missing_host_is_rejected() {
+    let addr = start().await;
+    let (status, _) = raw(addr, "GET /admin/status HTTP/1.0\r\n\r\n").await;
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
+async fn duplicate_host_is_rejected() {
+    let addr = start().await;
+    let req = "GET /admin/status HTTP/1.1\r\nHost: localhost\r\nHost: evil.com\r\nConnection: close\r\n\r\n";
+    assert_eq!(raw(addr, req).await.0, 403);
+}
+
+#[tokio::test]
+async fn absolute_form_foreign_authority_is_rejected() {
+    let addr = start().await;
+    let req =
+        "GET http://evil.com/admin/status HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    assert_eq!(raw(addr, req).await.0, 403);
 }
