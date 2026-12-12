@@ -206,6 +206,22 @@ impl ProviderKind {
         self == ProviderKind::Kimi
     }
 
+    /// Interactive sign-in flow the admin API offers for this kind. Codex
+    /// shares `openai_oauth`: `/admin/oauth/openai/*` imports the ChatGPT
+    /// token cached by `codex login`, which is the token Codex itself uses.
+    pub fn login_flow(self) -> Option<&'static str> {
+        match self {
+            ProviderKind::Anthropic => Some("anthropic_oauth"),
+            ProviderKind::OpenAi | ProviderKind::Codex => Some("openai_oauth"),
+            ProviderKind::Muse => Some("muse_device"),
+            ProviderKind::Zai
+            | ProviderKind::DeepSeek
+            | ProviderKind::Minimax
+            | ProviderKind::Kimi
+            | ProviderKind::OpencodeGo => None,
+        }
+    }
+
     /// Default model for the admin connectivity test, if there is an obvious
     /// cheap one.
     pub fn suggested_test_model(self) -> Option<&'static str> {

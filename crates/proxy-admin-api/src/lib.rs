@@ -174,6 +174,10 @@ pub struct ProviderKindInfo {
     pub preset_model_formats: Option<String>,
     /// Default model for the provider connectivity test.
     pub suggested_test_model: Option<String>,
+    /// Interactive sign-in flow the admin API offers for this kind:
+    /// `anthropic_oauth` (`/admin/oauth/anthropic/*`), `openai_oauth`
+    /// (`/admin/oauth/openai/*`) or `muse_device` (`/admin/oauth/muse/*`).
+    pub login_flow: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]

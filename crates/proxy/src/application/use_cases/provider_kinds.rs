@@ -38,6 +38,7 @@ fn info(kind: ProviderKind) -> ProviderKindInfo {
         supports_sanitize_empty_tools: kind.supports_sanitize_empty_tools(),
         preset_model_formats: upstream::preset_model_formats(kind).map(str::to_string),
         suggested_test_model: kind.suggested_test_model().map(str::to_string),
+        login_flow: kind.login_flow().map(str::to_string),
     }
 }
 
@@ -129,6 +130,59 @@ mod tests {
             .map(|k| k.kind)
             .collect();
         assert_eq!(unsupported, ["codex"]);
+    }
+
+    fn by_kind<T>(f: impl Fn(&proxy_admin_api::ProviderKindInfo) -> T) -> Vec<(String, T)> {
+        kinds().iter().map(|k| (k.kind.clone(), f(k))).collect()
+    }
+
+    #[test]
+    fn auth_types_per_kind_match_provider_config_spec() {
+        const BASIC: &[&str] = &["passthrough", "api_key", "bearer"];
+        const OPENAI: &[&str] = &[
+            "passthrough",
+            "api_key",
+            "bearer",
+            "openai_oauth",
+            "codex_auto",
+        ];
+        let expected: Vec<(String, Vec<String>)> = [
+            (
+                "anthropic",
+                &["passthrough", "api_key", "bearer", "anthropic_oauth"][..],
+            ),
+            ("zai", BASIC),
+            ("deepseek", BASIC),
+            ("openai", OPENAI),
+            ("codex", OPENAI),
+            ("minimax", BASIC),
+            ("kimi", BASIC),
+            ("opencode_go", BASIC),
+            ("muse", BASIC),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect()))
+        .collect();
+        assert_eq!(by_kind(|k| k.auth_types.clone()), expected);
+    }
+
+    #[test]
+    fn login_flow_per_kind() {
+        let expected: Vec<(String, Option<String>)> = [
+            ("anthropic", Some("anthropic_oauth")),
+            ("zai", None),
+            ("deepseek", None),
+            ("openai", Some("openai_oauth")),
+            ("codex", Some("openai_oauth")),
+            ("minimax", None),
+            ("kimi", None),
+            ("opencode_go", None),
+            ("muse", Some("muse_device")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.map(str::to_string)))
+        .collect();
+        assert_eq!(by_kind(|k| k.login_flow.clone()), expected);
     }
 
     #[test]
