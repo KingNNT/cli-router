@@ -29,3 +29,5 @@ mise.local.toml
 /.worktrees/
 .playwright-mcp
 .superpowers
+apps/web/node_modules/
+apps/web/dist/
