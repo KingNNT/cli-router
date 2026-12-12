@@ -35,9 +35,10 @@ pub fn spawn(
 }
 
 /// Write refreshed tokens into `name`'s auth, but only if it still holds the
-/// auth variant the refresh was started for (an admin edit may have switched
-/// the provider to another auth type, or removed it, while the refresh was in
-/// flight). Returns `false` — nothing written — in that case.
+/// auth variant — and, for OAuth, the refresh token — the refresh was started
+/// with (an admin edit or a fresh sign-in may have replaced the grant, or the
+/// provider may have been removed, while the refresh was in flight). Returns
+/// `false` — nothing written — in that case.
 fn apply_refreshed_auth(
     cfg: &mut crate::config::Config,
     name: &str,
@@ -50,12 +51,14 @@ fn apply_refreshed_auth(
     let Some(prov) = cfg.providers.iter_mut().find(|p| p.name == name) else {
         return false;
     };
-    let still_matches = matches!(
-        (kind, &prov.auth),
-        (OAuthKind::Anthropic, AuthConfig::AnthropicOAuth { .. })
-            | (OAuthKind::OpenAi, AuthConfig::OpenAiOAuth { .. })
-            | (OAuthKind::CodexAuto, AuthConfig::CodexAuto)
-    );
+    let still_matches = match (kind, &prov.auth) {
+        (OAuthKind::Anthropic, AuthConfig::AnthropicOAuth { refresh_token, .. })
+        | (OAuthKind::OpenAi, AuthConfig::OpenAiOAuth { refresh_token, .. }) => {
+            refresh_token == old_rt
+        }
+        (OAuthKind::CodexAuto, AuthConfig::CodexAuto) => true,
+        _ => false,
+    };
     if !still_matches {
         return false;
     }
@@ -339,7 +342,7 @@ async fn refresh_expiring(
             ) {
                 tracing::warn!(
                     provider = %name,
-                    "background refresh: provider removed or auth type changed mid-refresh — skipping"
+                    "background refresh: provider removed or its credentials changed mid-refresh — skipping"
                 );
                 continue;
             }
@@ -485,6 +488,40 @@ mod tests {
             &cfg.providers[0].auth,
             AuthConfig::OpenAiOAuth { access_token, .. } if access_token == "new"
         ));
+    }
+
+    #[test]
+    fn refreshed_tokens_skip_provider_signed_in_again_mid_refresh() {
+        for kind in [OAuthKind::Anthropic, OAuthKind::OpenAi] {
+            let fresh = match kind {
+                OAuthKind::Anthropic => AuthConfig::AnthropicOAuth {
+                    access_token: "fresh".into(),
+                    refresh_token: "rt-fresh".into(),
+                    expires_at_ms: 5,
+                },
+                _ => AuthConfig::OpenAiOAuth {
+                    access_token: "fresh".into(),
+                    refresh_token: "rt-fresh".into(),
+                    expires_at_ms: 5,
+                },
+            };
+            let mut cfg = cfg_with_auth(fresh);
+            assert!(!apply_refreshed_auth(
+                &mut cfg,
+                "p",
+                &kind,
+                "new".into(),
+                Some("rt-rotated".into()),
+                "rt",
+                99,
+            ));
+            assert!(matches!(
+                &cfg.providers[0].auth,
+                AuthConfig::AnthropicOAuth { access_token, refresh_token, .. }
+                    | AuthConfig::OpenAiOAuth { access_token, refresh_token, .. }
+                    if access_token == "fresh" && refresh_token == "rt-fresh"
+            ));
+        }
     }
 
     #[test]
