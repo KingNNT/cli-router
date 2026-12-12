@@ -1,5 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { formatUptime } from "./format";
+import {
+  formatCompact,
+  formatCost,
+  formatDuration,
+  formatUptime,
+} from "./format";
+
+describe("formatCompact", () => {
+  it.each([
+    [0, "0"],
+    [950, "950"],
+    [1234, "1.2K"],
+    [3_400_000, "3.4M"],
+    [2_100_000_000, "2.1B"],
+  ])("%i -> %s", (n, expected) => {
+    expect(formatCompact(n)).toBe(expected);
+  });
+});
+
+describe("formatCost", () => {
+  it.each([
+    [0, "$0.00"],
+    [12.345, "$12.35"],
+    [0.0042, "$0.0042"],
+  ])("%d -> %s", (n, expected) => {
+    expect(formatCost(n)).toBe(expected);
+  });
+});
+
+describe("formatDuration", () => {
+  it("formats ms and clamps negatives", () => {
+    expect(formatDuration(90_000_000)).toBe("1d 1h");
+    expect(formatDuration(-5)).toBe("0s");
+  });
+});
 
 describe("formatUptime", () => {
   it.each([

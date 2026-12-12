@@ -2,15 +2,11 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   type RouterHistory,
   redirect,
 } from "@tanstack/react-router";
 import { RootLayout } from "./components/RootLayout";
-import { Placeholder } from "./routes/placeholder";
-import { ProvidersScreen } from "./routes/providers";
-import { QuotaScreen } from "./routes/quota";
-import { RoutingScreen } from "./routes/routing";
-import { SettingsScreen } from "./routes/settings";
 import { StatusScreen } from "./routes/status";
 
 const rootRoute = createRootRoute({ component: RootLayout });
@@ -32,34 +28,59 @@ const statusRoute = createRoute({
 const providersRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/providers",
-  component: ProvidersScreen,
+  component: lazyRouteComponent(
+    () => import("./routes/providers"),
+    "ProvidersScreen",
+  ),
 });
 
 const routingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/routing",
-  component: RoutingScreen,
+  component: lazyRouteComponent(
+    () => import("./routes/routing"),
+    "RoutingScreen",
+  ),
 });
 
 const quotaRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/quota",
-  component: QuotaScreen,
+  component: lazyRouteComponent(() => import("./routes/quota"), "QuotaScreen"),
 });
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
-  component: SettingsScreen,
+  component: lazyRouteComponent(
+    () => import("./routes/settings"),
+    "SettingsScreen",
+  ),
 });
 
-// Screens not built yet; each later task swaps in its real component.
-const placeholderRoute = <TPath extends string>(path: TPath, title: string) =>
-  createRoute({
-    getParentRoute: () => rootRoute,
-    path,
-    component: () => <Placeholder title={title} />,
-  });
+const requestsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/requests",
+  component: lazyRouteComponent(
+    () => import("./routes/requests"),
+    "RequestsScreen",
+  ),
+});
+
+const usageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/usage",
+  component: lazyRouteComponent(() => import("./routes/usage"), "UsageScreen"),
+});
+
+const accountRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/account",
+  component: lazyRouteComponent(
+    () => import("./routes/account"),
+    "AccountScreen",
+  ),
+});
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
@@ -67,9 +88,9 @@ const routeTree = rootRoute.addChildren([
   providersRoute,
   routingRoute,
   quotaRoute,
-  placeholderRoute("/requests", "Requests"),
-  placeholderRoute("/usage", "Usage"),
-  placeholderRoute("/account", "Account"),
+  requestsRoute,
+  usageRoute,
+  accountRoute,
   settingsRoute,
 ]);
 

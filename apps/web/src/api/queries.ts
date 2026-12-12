@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "./client";
 import { unwrap } from "./errors";
 import type { components } from "./schema";
@@ -9,9 +14,15 @@ export const queryKeys = {
   status: ["status"],
   config: ["config"],
   providerKinds: ["provider-kinds"],
+  requests: (limit: number, offset: number) =>
+    ["requests", limit, offset] as const,
+  usage: (from: number, to: number) => ["usage", from, to] as const,
+  accountUsage: ["account-usage"],
+  quotaStatus: ["quota-status"],
 } as const;
 
 export const STATUS_REFRESH_MS = 5_000;
+export const ACCOUNT_REFRESH_MS = 60_000;
 
 export function useStatus() {
   return useQuery({
@@ -196,3 +207,45 @@ export const useUpdateSettings = () =>
   useConfigPayloadMutation(async (body: Schemas["SettingsPayload"]) =>
     unwrap(await api.PUT("/admin/settings", { body })),
   );
+
+export function useRecentRequests(limit: number, offset: number) {
+  return useQuery({
+    queryKey: queryKeys.requests(limit, offset),
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/admin/requests/recent", {
+          params: { query: { limit, offset } },
+        }),
+      ),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useUsageSummary(from: number, to: number) {
+  return useQuery({
+    queryKey: queryKeys.usage(from, to),
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/admin/usage/summary", {
+          params: { query: { from, to } },
+        }),
+      ),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useAccountUsage() {
+  return useQuery({
+    queryKey: queryKeys.accountUsage,
+    queryFn: async () => unwrap(await api.GET("/admin/account/usage")),
+    refetchInterval: ACCOUNT_REFRESH_MS,
+  });
+}
+
+export function useQuotaStatus() {
+  return useQuery({
+    queryKey: queryKeys.quotaStatus,
+    queryFn: async () => unwrap(await api.GET("/admin/quota/status")),
+    refetchInterval: ACCOUNT_REFRESH_MS,
+  });
+}
