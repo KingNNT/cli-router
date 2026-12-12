@@ -70,6 +70,28 @@ else
     assert "Caddyfile exists" "missing" "present"
 fi
 
+# --- docker-compose.override.yml -----------------------------------
+OVERRIDE="$ROOT/docker-compose.override.yml"
+if [ -f "$OVERRIDE" ]; then
+    if grep -qF 'ports:' "$OVERRIDE"; then
+        assert "override has no ports:" "no" "yes"
+    else
+        assert "override has no ports:" "yes" "yes"
+    fi
+    assert "override sets project name cli-router-dev" "$(grep -qF 'name: cli-router-dev' "$OVERRIDE" && echo yes || echo no)" "yes"
+    assert "override sets UI_MODE vite" "$(grep -qF 'UI_MODE: vite' "$OVERRIDE" && echo yes || echo no)" "yes"
+    target_dev_count=$(grep -cF 'target: dev' "$OVERRIDE")
+    assert "override sets target dev for proxy and web" "$([ "$target_dev_count" -ge 2 ] && echo yes || echo no)" "yes"
+    assert "override sets DB to dev proxy.db" "$(grep -qF 'DB: ${HOME}/.local/share/cli-router/dev/proxy.db' "$OVERRIDE" && echo yes || echo no)" "yes"
+    user_count=$(grep -cF 'user: "${HOST_UID:-1000}:${HOST_GID:-1000}"' "$OVERRIDE")
+    assert "override sets user for proxy and web" "$([ "$user_count" -ge 2 ] && echo yes || echo no)" "yes"
+    assert "override has cargo registry named volume" "$(grep -qF 'cargo-registry:' "$OVERRIDE" && echo yes || echo no)" "yes"
+    assert "override has cargo target named volume" "$(grep -qF 'cargo-target:' "$OVERRIDE" && echo yes || echo no)" "yes"
+    assert "override masks web node_modules" "$(grep -qF '/app/apps/web/node_modules' "$OVERRIDE" && echo yes || echo no)" "yes"
+else
+    assert "override exists" "missing" "present"
+fi
+
 # --- compose config validity (skipped without docker) --------------
 if command -v docker >/dev/null 2>&1; then
     if (cd "$ROOT" && HOME="$HOME" TZ=UTC HOST_MACHINE_CADDY_PORT=8799 \
@@ -77,6 +99,12 @@ if command -v docker >/dev/null 2>&1; then
         assert "compose config validates" "yes" "yes"
     else
         assert "compose config validates" "no" "yes"
+    fi
+    if (cd "$ROOT" && HOME="$HOME" TZ=UTC HOST_MACHINE_CADDY_PORT=8799 HOST_UID=501 HOST_GID=20 \
+        docker compose -f docker-compose.yml -f docker-compose.override.yml -f .docker/compose/ports/caddy.yml config -q >/dev/null 2>&1); then
+        assert "dev compose config validates" "yes" "yes"
+    else
+        assert "dev compose config validates" "no" "yes"
     fi
 else
     printf '  skip - docker not found\n'

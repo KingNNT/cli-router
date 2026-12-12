@@ -1,5 +1,33 @@
 # syntax=docker/dockerfile:1
 
+# ---- dev ----------------------------------------------------------
+# cargo-watch rebuilds the proxy on change; sqlite3 is for in-container DB
+# helpers. The override bind-mounts the checkout over /app and keeps the cargo
+# registry and target/ in named volumes, so the host's macOS target/ is never
+# used.
+FROM rust:1-bookworm AS dev
+WORKDIR /app
+
+# rust-toolchain.toml pins channel "stable"; install it under that name so the
+# bind-mounted checkout doesn't trigger a rustup auto-install at runtime.
+RUN rustup toolchain install stable --profile minimal --component rustfmt,clippy
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends sqlite3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN cargo install cargo-watch --locked
+
+# The named volumes mount over these paths and the container runs as
+# ${HOST_UID}:${HOST_GID}, so they must be writable by any UID. Recursive: the
+# cargo-install step above already populated the registry as root.
+RUN mkdir -p /usr/local/cargo/registry /cargo-target \
+    && chmod -R 777 /usr/local/cargo/registry /cargo-target
+
+ENV CARGO_TARGET_DIR=/cargo-target
+
+CMD cargo watch -x "run -p proxy -- --db $DB"
+
 # ---- builder ------------------------------------------------------
 # Build the proxy in release mode. BuildKit cache mounts keep the cargo
 # registry and target dir across rebuilds so source-only changes don't
