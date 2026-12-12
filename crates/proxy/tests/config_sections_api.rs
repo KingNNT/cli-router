@@ -62,6 +62,7 @@ async fn start() -> String {
             live.clone(),
             http.clone(),
         )),
+        get_provider_kinds: Arc::new(GetProviderKinds::new()),
         patch_config: Arc::new(PatchConfig::new(
             cfg.clone(),
             repo_cfg.clone(),
@@ -278,4 +279,15 @@ async fn error_envelope_matches_proxy_error_wire_body() {
     let env: proxy_admin_api::ErrorEnvelope = r.json().await.unwrap();
     assert_eq!(env.error.r#type, "bad_request");
     assert!(!env.error.message.is_empty());
+}
+
+#[tokio::test]
+async fn provider_kinds_lists_every_kind() {
+    let base = start().await;
+    let r = reqwest::get(format!("{base}/admin/provider-kinds"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: proxy_admin_api::ProviderKindsResponse = r.json().await.unwrap();
+    assert_eq!(body.kinds.len(), 9);
 }

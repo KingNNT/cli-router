@@ -144,6 +144,38 @@ pub struct SettingsPayload {
     pub pricing_db: Option<String>,
 }
 
+// ---- Provider kinds ----
+
+/// `GET /admin/provider-kinds` — one entry per provider kind, in the proxy's
+/// declaration order. Clients render the provider form from this instead of
+/// keeping their own per-kind rules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ProviderKindsResponse {
+    pub kinds: Vec<ProviderKindInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ProviderKindInfo {
+    /// Wire value for `ProviderPayload.kind`.
+    pub kind: String,
+    /// Human-readable name.
+    pub label: String,
+    pub default_anthropic_base_url: Option<String>,
+    pub default_openai_base_url: Option<String>,
+    /// `AuthPayload` `type` tags this kind accepts.
+    pub auth_types: Vec<String>,
+    /// `ProviderPayload.thinking_level` values this kind offers, besides
+    /// `unset` (always valid).
+    pub thinking_levels: Vec<String>,
+    pub supports_thinking_mode: bool,
+    pub supports_format_mode: bool,
+    pub supports_sanitize_empty_tools: bool,
+    /// Prefill for `ProviderPayload.model_formats` on a new provider.
+    pub preset_model_formats: Option<String>,
+    /// Default model for the provider connectivity test.
+    pub suggested_test_model: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ProviderPayload {
     pub name: String,

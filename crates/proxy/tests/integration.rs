@@ -144,6 +144,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
             live.clone(),
             http.clone(),
         )),
+        get_provider_kinds: Arc::new(proxy::application::use_cases::GetProviderKinds::new()),
         patch_config: Arc::new(proxy::application::use_cases::PatchConfig::new(
             cfg.clone(),
             config_repo.clone(),
@@ -533,6 +534,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
             live.clone(),
             http.clone(),
         )),
+        get_provider_kinds: Arc::new(proxy::application::use_cases::GetProviderKinds::new()),
         patch_config: Arc::new(proxy::application::use_cases::PatchConfig::new(
             cfg_lock.clone(),
             config_repo.clone(),

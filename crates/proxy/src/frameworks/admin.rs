@@ -9,7 +9,7 @@ use crate::application::errors::ProxyError;
 use crate::application::use_cases::admin::ConfigPatch;
 use crate::application::use_cases::{
     CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetAccountUsage, GetConfig,
-    GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, PatchConfig,
+    GetProviderKinds, GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, PatchConfig,
     StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
 };
 use axum::extract::{FromRef, Path, Query, State};
@@ -17,10 +17,10 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use proxy_admin_api::{
     AccountUsageResponse, ApiError, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload,
-    ErrorEnvelope, ProviderPayload, ProviderUpdateRequest, QuotaSectionPayload, QuotaStatusListDto,
-    RecentRequestsResponse, RoutingSectionPayload, SettingsPayload, StartOAuthRequest,
-    StartOAuthResponse, StatusResponse, TestProviderRequest, TestProviderResponse,
-    UsageSummaryResponse,
+    ErrorEnvelope, ProviderKindsResponse, ProviderPayload, ProviderUpdateRequest,
+    QuotaSectionPayload, QuotaStatusListDto, RecentRequestsResponse, RoutingSectionPayload,
+    SettingsPayload, StartOAuthRequest, StartOAuthResponse, StatusResponse, TestProviderRequest,
+    TestProviderResponse, UsageSummaryResponse,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -32,6 +32,7 @@ pub struct AdminState {
     pub get_recent: Arc<GetRecentRequests>,
     pub update_config: Arc<UpdateConfig>,
     pub patch_config: Arc<PatchConfig>,
+    pub get_provider_kinds: Arc<GetProviderKinds>,
     pub test_provider: Arc<TestProvider>,
     pub start_oauth: Arc<StartAnthropicOAuth>,
     pub complete_oauth: Arc<CompleteAnthropicOAuth>,
@@ -63,6 +64,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
             "/admin/config",
             get(get_config_handler).put(update_config_handler),
         )
+        .route("/admin/provider-kinds", get(provider_kinds_handler))
         .route("/admin/providers", post(create_provider_handler))
         .route(
             "/admin/providers/:name",
@@ -108,6 +110,18 @@ pub fn build_admin_router(state: AdminState) -> Router {
 )]
 async fn status_handler(State(s): State<AdminState>) -> Result<Json<StatusResponse>, ProxyError> {
     Ok(Json(s.get_status.execute()?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/admin/provider-kinds",
+    responses(
+        (status = 200, description = "Per-kind metadata for building provider forms", body = ProviderKindsResponse),
+    ),
+    tag = "Admin"
+)]
+async fn provider_kinds_handler(State(s): State<AdminState>) -> Json<ProviderKindsResponse> {
+    Json(s.get_provider_kinds.execute())
 }
 
 #[utoipa::path(

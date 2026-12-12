@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod handle_messages;
+pub mod provider_kinds;
 
 pub use admin::{
     CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetAccountUsage, GetConfig,
@@ -11,3 +12,4 @@ pub use admin::{
 pub use handle_messages::{
     CountTokensInput, CountTokensOutput, HandleMessages, HandleMessagesInput, HandleMessagesOutput,
 };
+pub use provider_kinds::GetProviderKinds;

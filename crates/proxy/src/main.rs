@@ -14,8 +14,8 @@ use proxy::application::ports::{
     ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort,
 };
 use proxy::application::use_cases::{
-    CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus,
-    GetRecentRequests, GetStatus, GetUsageSummary, HandleMessages, PatchConfig,
+    CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetProviderKinds,
+    GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, HandleMessages, PatchConfig,
     StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
 };
 use proxy::frameworks::AdminState;
@@ -256,6 +256,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             live.clone(),
             http.clone(),
         )),
+        get_provider_kinds: Arc::new(GetProviderKinds::new()),
         patch_config: Arc::new(PatchConfig::new(
             cfg_lock.clone(),
             config_repo.clone(),

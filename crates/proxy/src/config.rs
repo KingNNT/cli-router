@@ -137,6 +137,92 @@ pub enum ProviderKind {
     Muse,
 }
 
+impl ProviderKind {
+    /// Every variant, in declaration order.
+    pub const ALL: [ProviderKind; 9] = [
+        ProviderKind::Anthropic,
+        ProviderKind::Zai,
+        ProviderKind::DeepSeek,
+        ProviderKind::OpenAi,
+        ProviderKind::Codex,
+        ProviderKind::Minimax,
+        ProviderKind::Kimi,
+        ProviderKind::OpencodeGo,
+        ProviderKind::Muse,
+    ];
+
+    /// Human-readable name for admin clients.
+    pub fn label(self) -> &'static str {
+        match self {
+            ProviderKind::Anthropic => "Anthropic",
+            ProviderKind::Zai => "Z.ai",
+            ProviderKind::DeepSeek => "DeepSeek",
+            ProviderKind::OpenAi => "OpenAI",
+            ProviderKind::Codex => "Codex",
+            ProviderKind::Minimax => "MiniMax",
+            ProviderKind::Kimi => "Kimi",
+            ProviderKind::OpencodeGo => "OpenCode Go",
+            ProviderKind::Muse => "Meta Muse Code",
+        }
+    }
+
+    /// `AuthPayload` type tags that make sense for this kind, per
+    /// `docs/specs/provider-config.md` §4. `passthrough`, `api_key` and
+    /// `bearer` apply everywhere; the OAuth flavours only where the upstream
+    /// issues those tokens. Muse's device login mints a `bearer` key.
+    pub fn auth_types(self) -> &'static [&'static str] {
+        const BASIC: &[&str] = &["passthrough", "api_key", "bearer"];
+        match self {
+            ProviderKind::Anthropic => &["passthrough", "api_key", "bearer", "anthropic_oauth"],
+            ProviderKind::OpenAi | ProviderKind::Codex => &[
+                "passthrough",
+                "api_key",
+                "bearer",
+                "openai_oauth",
+                "codex_auto",
+            ],
+            ProviderKind::Zai
+            | ProviderKind::DeepSeek
+            | ProviderKind::Minimax
+            | ProviderKind::Kimi
+            | ProviderKind::OpencodeGo
+            | ProviderKind::Muse => BASIC,
+        }
+    }
+
+    /// Whether `ProviderConfig::thinking_mode` has any effect.
+    pub fn supports_thinking_mode(self) -> bool {
+        self == ProviderKind::Minimax
+    }
+
+    /// Whether `ProviderConfig::format_mode` has any effect. Codex always
+    /// speaks the OpenAI Responses API, so a format policy is inert there.
+    pub fn supports_format_mode(self) -> bool {
+        self != ProviderKind::Codex
+    }
+
+    /// Whether `ProviderConfig::sanitize_empty_tools` has any effect.
+    pub fn supports_sanitize_empty_tools(self) -> bool {
+        self == ProviderKind::Kimi
+    }
+
+    /// Default model for the admin connectivity test, if there is an obvious
+    /// cheap one.
+    pub fn suggested_test_model(self) -> Option<&'static str> {
+        match self {
+            ProviderKind::Anthropic => Some("claude-3-5-haiku-latest"),
+            ProviderKind::Zai => Some("glm-4.5-air"),
+            ProviderKind::DeepSeek => Some("deepseek-chat"),
+            ProviderKind::OpenAi => Some("gpt-4o-mini"),
+            ProviderKind::Kimi => Some("kimi-k2-0711-preview"),
+            ProviderKind::Codex
+            | ProviderKind::Minimax
+            | ProviderKind::OpencodeGo
+            | ProviderKind::Muse => None,
+        }
+    }
+}
+
 /// Which wire format(s) the proxy is allowed to use when talking to this
 /// provider, regardless of how many endpoint URLs are configured.
 ///

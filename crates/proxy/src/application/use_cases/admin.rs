@@ -1182,7 +1182,7 @@ fn payload_to_strategy(
     }
 }
 
-fn kind_to_str(k: ProviderKind) -> &'static str {
+pub(crate) fn kind_to_str(k: ProviderKind) -> &'static str {
     match k {
         ProviderKind::Anthropic => "anthropic",
         ProviderKind::Zai => "zai",

@@ -105,6 +105,7 @@ pub struct CountTokensRequest {
         crate::frameworks::handler::chat_completions,
         crate::frameworks::admin::status_handler,
         crate::frameworks::admin::get_config_handler,
+        crate::frameworks::admin::provider_kinds_handler,
         crate::frameworks::admin::update_config_handler,
         crate::frameworks::admin::create_provider_handler,
         crate::frameworks::admin::update_provider_handler,
@@ -171,6 +172,8 @@ pub struct CountTokensRequest {
             proxy_admin_api::RoutingSectionPayload,
             proxy_admin_api::QuotaSectionPayload,
             proxy_admin_api::SettingsPayload,
+            proxy_admin_api::ProviderKindsResponse,
+            proxy_admin_api::ProviderKindInfo,
         )
     ),
 )]
