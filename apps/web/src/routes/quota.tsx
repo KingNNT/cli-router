@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useConfig, useUpdateQuota } from "@/api/queries";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { ProviderSelect } from "@/components/ProviderSelect";
@@ -11,6 +11,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
+import { useSectionDraft } from "@/components/useSectionDraft";
 import {
   CALENDAR_UNITS,
   type CalendarUnit,
@@ -24,43 +25,31 @@ import {
 export function QuotaScreen() {
   const config = useConfig();
   const update = useUpdateQuota();
-  const [local, setLocal] = useState<QuotaDraft[] | null>(null);
-  const [showErrors, setShowErrors] = useState(false);
-
   const server = useMemo(
     () => (config.data ? (config.data.quota ?? []).map(toQuotaDraft) : null),
     [config.data],
   );
-  const rules = local ?? server;
-  const providers = (config.data?.providers ?? []).map((p) => p.name);
-
   const section = (list: QuotaDraft[]) => list.map(toQuotaPayload);
-  const dirty =
-    rules !== null &&
-    server !== null &&
-    JSON.stringify(section(rules)) !== JSON.stringify(section(server));
+  const {
+    draft: rules,
+    dirty,
+    showErrors,
+    edit,
+    discard,
+    revealErrors,
+    saved,
+  } = useSectionDraft(server, (d) => JSON.stringify(section(d)), update);
+  const providers = (config.data?.providers ?? []).map((p) => p.name);
   const errors = rules?.map(validateQuota) ?? [];
 
-  const edit = (next: QuotaDraft[]) => {
-    update.reset();
-    setLocal(next);
-  };
   const editRule = (index: number, patch: Partial<QuotaDraft>) =>
     rules && edit(rules.map((r, i) => (i === index ? { ...r, ...patch } : r)));
 
   const save = () => {
     if (!rules) return;
-    setShowErrors(true);
+    revealErrors();
     if (errors.some(Boolean)) return;
-    update.mutate(
-      { quota: section(rules) },
-      {
-        onSuccess: () => {
-          setLocal(null);
-          setShowErrors(false);
-        },
-      },
-    );
+    update.mutate({ quota: section(rules) }, { onSuccess: () => saved(rules) });
   };
 
   return (
@@ -72,11 +61,7 @@ export function QuotaScreen() {
           dirty={dirty}
           pending={update.isPending}
           onSave={save}
-          onDiscard={() => {
-            update.reset();
-            setLocal(null);
-            setShowErrors(false);
-          }}
+          onDiscard={discard}
         />
       </header>
 
@@ -169,13 +154,22 @@ function QuotaRow({
           aria-label={`Window, rule ${n}`}
           value={rule.windowKind}
           onChange={(e) =>
-            onChange({ windowKind: e.target.value as "rolling" | "calendar" })
+            onChange({
+              windowKind: e.target.value as QuotaDraft["windowKind"],
+            })
           }
         >
+          {rule.windowKind === "custom" && (
+            <NativeSelectOption value="custom">
+              custom: {rule.rawWindow}
+            </NativeSelectOption>
+          )}
           <NativeSelectOption value="rolling">Rolling</NativeSelectOption>
           <NativeSelectOption value="calendar">Calendar</NativeSelectOption>
         </NativeSelect>
-        {rule.windowKind === "rolling" ? (
+        {rule.windowKind === "custom" ? (
+          <span aria-hidden />
+        ) : rule.windowKind === "rolling" ? (
           <Input
             aria-label={`Rolling window, rule ${n}`}
             placeholder="5h"

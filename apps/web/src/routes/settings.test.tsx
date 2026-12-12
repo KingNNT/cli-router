@@ -102,4 +102,56 @@ describe("Settings screen", () => {
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/settings");
   });
+
+  it("does not block navigation after a successful save", async () => {
+    let stored = current;
+    const user = userEvent.setup();
+    const view = renderApp("/ui/settings", {
+      "GET /admin/config": () => json<ConfigPayload>(stored),
+      "PUT /admin/settings": async (req) => {
+        const body = (await req.json()) as Settings;
+        stored = { ...stored, ...body };
+        return json<ConfigPayload>(stored);
+      },
+      "GET /admin/status": () => json({}),
+    });
+    const port = await screen.findByLabelText("Port");
+    await user.clear(port);
+    await user.type(port, "9000");
+    await user.click(save());
+    await screen.findByText(/Restart required/);
+
+    await user.click(screen.getByRole("link", { name: "Status" }));
+    await waitFor(() =>
+      expect(view.router.state.location.pathname).toBe("/status"),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps edits made while the save is in flight", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let stored = current;
+    const user = userEvent.setup();
+    renderApp("/ui/settings", {
+      "GET /admin/config": () => json<ConfigPayload>(stored),
+      "PUT /admin/settings": async (req) => {
+        const body = (await req.json()) as Settings;
+        await gate;
+        stored = { ...stored, ...body };
+        return json<ConfigPayload>(stored);
+      },
+    });
+    const path = await screen.findByLabelText("Pricing database path");
+    await user.type(path, "/a");
+    await user.click(save());
+    await user.type(path, "b");
+    release();
+
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.getByLabelText("Pricing database path")).toHaveValue("/ab");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  });
 });

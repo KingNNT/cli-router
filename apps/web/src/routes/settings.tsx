@@ -6,6 +6,7 @@ import { SaveBar } from "@/components/SaveBar";
 import { UnsavedGuard } from "@/components/UnsavedGuard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
+import { useSectionDraft } from "@/components/useSectionDraft";
 import { Field } from "./providers/fields";
 
 type Draft = { port: string; proxyDb: string; pricingDb: string };
@@ -33,35 +34,26 @@ function portError(port: string) {
 export function SettingsScreen() {
   const config = useConfig();
   const update = useUpdateSettings();
-  const [local, setLocal] = useState<Draft | null>(null);
-  const [showErrors, setShowErrors] = useState(false);
   const [restartPort, setRestartPort] = useState<number | null>(null);
 
   const server = useMemo(
     () => (config.data ? toDraft(config.data) : null),
     [config.data],
   );
-  const draft = local ?? server;
-  const dirty =
-    draft !== null &&
-    server !== null &&
-    JSON.stringify(draft) !== JSON.stringify(server);
+  const { draft, dirty, showErrors, edit, discard, revealErrors, saved } =
+    useSectionDraft(server, (d) => JSON.stringify(d), update);
 
-  const edit = (patch: Partial<Draft>) => {
-    if (!draft) return;
-    update.reset();
-    setLocal({ ...draft, ...patch });
-  };
+  const change = (patch: Partial<Draft>) =>
+    draft && edit({ ...draft, ...patch });
 
   const save = () => {
     if (!draft || !server) return;
-    setShowErrors(true);
+    revealErrors();
     if (portError(draft.port)) return;
     const portChanged = draft.port.trim() !== server.port;
     update.mutate(toPayload(draft), {
       onSuccess: () => {
-        setLocal(null);
-        setShowErrors(false);
+        saved(draft);
         setRestartPort(portChanged ? Number(draft.port) : null);
       },
     });
@@ -78,11 +70,7 @@ export function SettingsScreen() {
           dirty={dirty}
           pending={update.isPending}
           onSave={save}
-          onDiscard={() => {
-            update.reset();
-            setLocal(null);
-            setShowErrors(false);
-          }}
+          onDiscard={discard}
         />
       </header>
 
@@ -112,7 +100,7 @@ export function SettingsScreen() {
                 aria-describedby={describedBy}
                 type="number"
                 value={draft.port}
-                onChange={(e) => edit({ port: e.target.value })}
+                onChange={(e) => change({ port: e.target.value })}
               />
             )}
           </Field>
@@ -125,7 +113,7 @@ export function SettingsScreen() {
                 id={id}
                 aria-describedby={describedBy}
                 value={draft.proxyDb}
-                onChange={(e) => edit({ proxyDb: e.target.value })}
+                onChange={(e) => change({ proxyDb: e.target.value })}
               />
             )}
           </Field>
@@ -138,7 +126,7 @@ export function SettingsScreen() {
                 id={id}
                 aria-describedby={describedBy}
                 value={draft.pricingDb}
-                onChange={(e) => edit({ pricingDb: e.target.value })}
+                onChange={(e) => change({ pricingDb: e.target.value })}
               />
             )}
           </Field>

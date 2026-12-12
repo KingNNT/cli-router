@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useConfig, useUpdateRouting } from "@/api/queries";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { ProviderSelect } from "@/components/ProviderSelect";
@@ -12,12 +12,12 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select";
+import { useSectionDraft } from "@/components/useSectionDraft";
 import { CheckboxField, Field } from "./providers/fields";
 import {
   hasRoutingErrors,
   moveItem,
   newRule,
-  type RoutingDraft,
   type RuleDraft,
   STRATEGIES,
   type Strategy,
@@ -29,27 +29,15 @@ import {
 export function RoutingScreen() {
   const config = useConfig();
   const update = useUpdateRouting();
-  const [local, setLocal] = useState<RoutingDraft | null>(null);
-  const [showErrors, setShowErrors] = useState(false);
-
   const server = useMemo(
     () => (config.data ? toRoutingDraft(config.data) : null),
     [config.data],
   );
-  const draft = local ?? server;
+  const { draft, dirty, showErrors, edit, discard, revealErrors, saved } =
+    useSectionDraft(server, (d) => JSON.stringify(toRoutingSection(d)), update);
   const providers = (config.data?.providers ?? []).map((p) => p.name);
-
-  const dirty =
-    draft !== null &&
-    server !== null &&
-    JSON.stringify(toRoutingSection(draft)) !==
-      JSON.stringify(toRoutingSection(server));
   const errors = draft ? validateRouting(draft) : null;
 
-  const edit = (next: RoutingDraft) => {
-    update.reset();
-    setLocal(next);
-  };
   const editRule = (index: number, patch: Partial<RuleDraft>) =>
     draft &&
     edit({
@@ -59,14 +47,9 @@ export function RoutingScreen() {
 
   const save = () => {
     if (!draft || !errors) return;
-    setShowErrors(true);
+    revealErrors();
     if (hasRoutingErrors(errors)) return;
-    update.mutate(toRoutingSection(draft), {
-      onSuccess: () => {
-        setLocal(null);
-        setShowErrors(false);
-      },
-    });
+    update.mutate(toRoutingSection(draft), { onSuccess: () => saved(draft) });
   };
 
   return (
@@ -78,11 +61,7 @@ export function RoutingScreen() {
           dirty={dirty}
           pending={update.isPending}
           onSave={save}
-          onDiscard={() => {
-            update.reset();
-            setLocal(null);
-            setShowErrors(false);
-          }}
+          onDiscard={discard}
         />
       </header>
 

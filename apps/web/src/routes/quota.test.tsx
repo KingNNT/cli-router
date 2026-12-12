@@ -158,4 +158,77 @@ describe("Quota screen", () => {
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/quota");
   });
+
+  it("does not block navigation after a successful save", async () => {
+    let stored = config;
+    const user = userEvent.setup();
+    const view = renderApp("/ui/quota", {
+      "GET /admin/config": () => json<ConfigPayload>(stored),
+      "PUT /admin/quota": async (req) => {
+        const body = (await req.json()) as Section;
+        stored = { ...stored, ...body };
+        return json<ConfigPayload>(stored);
+      },
+      "GET /admin/status": () => json({}),
+    });
+    await screen.findByRole("button", { name: "Add quota rule" });
+    await user.click(screen.getByRole("button", { name: "Add quota rule" }));
+    await user.click(save());
+    await waitFor(() =>
+      expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
+    );
+
+    await user.click(screen.getByRole("link", { name: "Status" }));
+    await waitFor(() =>
+      expect(view.router.state.location.pathname).toBe("/status"),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps edits made while the save is in flight", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let stored = config;
+    const user = userEvent.setup();
+    renderApp("/ui/quota", {
+      "GET /admin/config": () => json<ConfigPayload>(stored),
+      "PUT /admin/quota": async (req) => {
+        const body = (await req.json()) as Section;
+        await gate;
+        stored = { ...stored, ...body };
+        return json<ConfigPayload>(stored);
+      },
+    });
+    await screen.findByRole("button", { name: "Add quota rule" });
+    await user.click(screen.getByRole("button", { name: "Add quota rule" }));
+    await user.click(save());
+    await user.type(screen.getByLabelText("Max requests, rule 1"), "7");
+    release();
+
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.getByLabelText("Max requests, rule 1")).toHaveValue("7");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  });
+
+  it("keeps a window this screen cannot edit and sends it back unchanged", async () => {
+    const { user, bodies } = setup({
+      ...config,
+      quota: [
+        { provider: "zai-coder", window: "rolling:90m-ish", warn_pct: 80 },
+      ],
+    });
+    const window = await screen.findByLabelText("Window, rule 1");
+    expect(window).toHaveValue("custom");
+    expect(
+      screen.getByRole("option", { name: "custom: rolling:90m-ish" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Max requests, rule 1"), "5");
+    await user.click(save());
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].quota[0].window).toBe("rolling:90m-ish");
+  });
 });

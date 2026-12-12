@@ -226,4 +226,61 @@ describe("Routing screen", () => {
       expect(router.state.location.pathname).toBe("/providers"),
     );
   });
+
+  it("does not block navigation after a successful save", async () => {
+    let stored = twoRules;
+    const user = userEvent.setup();
+    const view = renderApp("/ui/routing", {
+      "GET /admin/config": () => json<ConfigPayload>(stored),
+      "PUT /admin/routing": async (req) => {
+        const body = (await req.json()) as Section;
+        stored = { ...stored, ...body };
+        return json<ConfigPayload>(stored);
+      },
+      "GET /admin/status": () => json({}),
+    });
+    const input = await screen.findByLabelText("Match model, rule 1");
+    await user.type(input, "x");
+    await user.click(save());
+    await waitFor(() =>
+      expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
+    );
+
+    await user.click(screen.getByRole("link", { name: "Status" }));
+    await waitFor(() =>
+      expect(view.router.state.location.pathname).toBe("/status"),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps edits made while the save is in flight", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let stored = twoRules;
+    const user = userEvent.setup();
+    renderApp("/ui/routing", {
+      "GET /admin/config": () => json<ConfigPayload>(stored),
+      "PUT /admin/routing": async (req) => {
+        const body = (await req.json()) as Section;
+        await gate;
+        stored = { ...stored, ...body };
+        return json<ConfigPayload>(stored);
+      },
+    });
+    const input = await screen.findByLabelText("Match model, rule 1");
+    await user.type(input, "a");
+    await user.click(save());
+    await user.type(input, "b");
+    release();
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Match model, rule 1")).toHaveValue(
+        "claude-*ab",
+      ),
+    );
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+  });
 });
