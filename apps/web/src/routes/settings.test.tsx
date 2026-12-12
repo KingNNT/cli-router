@@ -1,0 +1,105 @@
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { components } from "@/api/schema";
+import { json } from "@/test/fakeFetch";
+import { renderApp } from "@/test/renderApp";
+import { config } from "./providers/fixtures";
+
+type Schemas = components["schemas"];
+type ConfigPayload = Schemas["ConfigPayload"];
+type Settings = Schemas["SettingsPayload"];
+
+const current: ConfigPayload = {
+  ...config,
+  proxy_db: "/data/proxy.db",
+  pricing_db: null,
+};
+
+function setup(respond?: (body: Settings) => Response) {
+  const user = userEvent.setup();
+  const bodies: Settings[] = [];
+  const view = renderApp("/ui/settings", {
+    "GET /admin/config": () => json<ConfigPayload>(current),
+    "PUT /admin/settings": async (req) => {
+      const body = (await req.clone().json()) as Settings;
+      bodies.push(body);
+      return respond?.(body) ?? json<ConfigPayload>({ ...current, ...body });
+    },
+  });
+  return { user, bodies, ...view };
+}
+
+const save = () => screen.getByRole("button", { name: "Save" });
+
+describe("Settings screen", () => {
+  it("shows the current settings", async () => {
+    setup();
+    expect(await screen.findByLabelText("Port")).toHaveValue(8787);
+    expect(screen.getByLabelText("Proxy database path")).toHaveValue(
+      "/data/proxy.db",
+    );
+    expect(screen.getByLabelText("Pricing database path")).toHaveValue("");
+    expect(screen.queryByText(/Restart required/)).not.toBeInTheDocument();
+  });
+
+  it("shows a restart notice after saving a changed port", async () => {
+    const { user, bodies } = setup();
+    const port = await screen.findByLabelText("Port");
+    await user.clear(port);
+    await user.type(port, "9000");
+    await user.click(save());
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toEqual({ port: 9000, proxy_db: "/data/proxy.db" });
+    expect(await screen.findByText(/Restart required/)).toBeVisible();
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("shows no restart notice when only a path changed", async () => {
+    const { user, bodies } = setup();
+    const path = await screen.findByLabelText("Pricing database path");
+    await user.type(path, "/data/pricing.db");
+    await user.click(save());
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].pricing_db).toBe("/data/pricing.db");
+    await waitFor(() =>
+      expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/Restart required/)).not.toBeInTheDocument();
+  });
+
+  it("rejects an out-of-range port before sending", async () => {
+    const { user, bodies } = setup();
+    const port = await screen.findByLabelText("Port");
+    await user.clear(port);
+    await user.type(port, "70000");
+    await user.click(save());
+    expect(await screen.findByText(/Port must be/)).toBeVisible();
+    expect(bodies).toHaveLength(0);
+  });
+
+  it("keeps the edits and shows the message on a 400", async () => {
+    const { user } = setup(() =>
+      json<Schemas["ErrorEnvelope"]>(
+        { error: { type: "invalid_request", message: "port in use" } },
+        { status: 400 },
+      ),
+    );
+    const port = await screen.findByLabelText("Port");
+    await user.clear(port);
+    await user.type(port, "9000");
+    await user.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent("port in use");
+    expect(screen.getByLabelText("Port")).toHaveValue(9000);
+  });
+
+  it("asks before navigating away with unsaved changes", async () => {
+    const { user, router } = setup();
+    const port = await screen.findByLabelText("Port");
+    await user.type(port, "1");
+    await user.click(screen.getByRole("link", { name: "Routing" }));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings");
+  });
+});

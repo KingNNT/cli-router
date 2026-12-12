@@ -181,3 +181,18 @@ export function loginFailure(complete: {
   if (!result || result.success || result.pending) return null;
   return result.error ?? "Sign-in failed";
 }
+
+export const useUpdateRouting = () =>
+  useConfigPayloadMutation(async (body: Schemas["RoutingSectionPayload"]) =>
+    unwrap(await api.PUT("/admin/routing", { body })),
+  );
+
+export const useUpdateQuota = () =>
+  useConfigPayloadMutation(async (body: Schemas["QuotaSectionPayload"]) =>
+    unwrap(await api.PUT("/admin/quota", { body })),
+  );
+
+export const useUpdateSettings = () =>
+  useConfigPayloadMutation(async (body: Schemas["SettingsPayload"]) =>
+    unwrap(await api.PUT("/admin/settings", { body })),
+  );
