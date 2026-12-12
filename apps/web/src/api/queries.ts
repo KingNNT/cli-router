@@ -111,3 +111,67 @@ export function useTestProvider() {
       ),
   });
 }
+
+/** Server login endpoints: `/admin/oauth/{flow}/{start,complete}`. */
+export type LoginFlow = "anthropic" | "openai" | "muse";
+
+async function startLogin(flow: LoginFlow, providerName: string) {
+  const body = { provider_name: providerName };
+  switch (flow) {
+    case "anthropic":
+      return unwrap(await api.POST("/admin/oauth/anthropic/start", { body }));
+    case "openai":
+      return unwrap(await api.POST("/admin/oauth/openai/start", { body }));
+    case "muse":
+      return unwrap(await api.POST("/admin/oauth/muse/start", { body }));
+  }
+}
+
+async function completeLogin(
+  flow: LoginFlow,
+  body: Schemas["CompleteOAuthRequest"],
+) {
+  switch (flow) {
+    case "anthropic":
+      return unwrap(
+        await api.POST("/admin/oauth/anthropic/complete", { body }),
+      );
+    case "openai":
+      return unwrap(await api.POST("/admin/oauth/openai/complete", { body }));
+    case "muse":
+      return unwrap(await api.POST("/admin/oauth/muse/complete", { body }));
+  }
+}
+
+export function useStartLogin(flow: LoginFlow) {
+  return useMutation({
+    mutationFn: (providerName: string) => startLogin(flow, providerName),
+  });
+}
+
+/**
+ * Completes a login. The server answers 200 with `success: false` on failure
+ * (and `pending: true` while a device login awaits approval); only a
+ * successful answer updates `["config"]`.
+ */
+export function useCompleteLogin(flow: LoginFlow) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Schemas["CompleteOAuthRequest"]) =>
+      completeLogin(flow, body),
+    onSuccess: (result) => {
+      if (!result.success) return;
+      if (result.config)
+        queryClient.setQueryData(queryKeys.config, result.config);
+      return queryClient.invalidateQueries({ queryKey: queryKeys.config });
+    },
+  });
+}
+
+/** Display text for a finished login that failed, or null. */
+export function loginFailure(
+  result: Schemas["CompleteOAuthResponse"] | undefined,
+): string | null {
+  if (!result || result.success || result.pending) return null;
+  return result.error ?? "Sign-in failed";
+}
