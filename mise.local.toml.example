@@ -1,0 +1,12 @@
+# Copy this file to mise.local.toml to override the host ports used by the
+# Docker stacks. mise auto-loads mise.local.toml when it exists (it is
+# gitignored).
+#
+# A port of `false` unpublishes that port: the stack still runs, but the UI
+# and API are unreachable from the host (the up task reports this). Any other
+# number publishes the fixed container port on 127.0.0.1:<number>.
+
+[env]
+# HOST_MACHINE_CADDY_PORT = false        # unpublish the dev caddy port
+# HOST_MACHINE_CADDY_PORT = "8799"       # or publish dev caddy on 8799
+# HOST_MACHINE_PROD_CADDY_PORT = "8799"  # publish prod caddy on 8799
