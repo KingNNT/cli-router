@@ -329,4 +329,62 @@ describe("Providers screen", () => {
     expect(post.bodies[0]).toEqual({ model: "claude-3-5-haiku-latest" });
     expect(row.getByText("Failed · 812 ms")).toBeInTheDocument();
   });
+
+  it("kind change while editing requires a new secret and sends keep_stored_auth false", async () => {
+    const put = capture<Schemas["ProviderUpdateRequest"]>(() =>
+      json<ConfigPayload>(config),
+    );
+    const { user } = renderProviders({
+      "PUT /admin/providers/zai-coder": put.handler,
+    });
+    const row = await rowFor("zai-coder");
+    await user.click(row.getByRole("button", { name: "Edit zai-coder" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(
+      dialog.getByText(/Leave blank to keep the stored value/),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(dialog.getByLabelText("Kind"), "minimax");
+    expect(dialog.getByLabelText("Auth type")).toHaveValue("bearer");
+    expect(
+      dialog.queryByText(/Leave blank to keep the stored value/),
+    ).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(
+      dialog.getByText("auth value is required for api_key and bearer"),
+    ).toBeInTheDocument();
+    expect(put.bodies).toHaveLength(0);
+
+    await user.type(dialog.getByLabelText("Token"), "mm-token");
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(put.bodies).toHaveLength(1));
+    expect(put.bodies[0].keep_stored_auth).toBe(false);
+    expect(put.bodies[0].provider).toMatchObject({
+      kind: "minimax",
+      auth: { type: "bearer", value: "mm-token" },
+    });
+  });
+
+  it("flags a stored kind this proxy doesn't know and blocks saving", async () => {
+    const legacy: Schemas["ProviderPayload"] = {
+      name: "old-one",
+      kind: "retired_kind",
+      mode: "enabled",
+      auth: { type: "passthrough" },
+    };
+    const { user } = renderProviders({
+      "GET /admin/config": () =>
+        json<ConfigPayload>({ ...config, providers: [legacy] }),
+    });
+    const row = await rowFor("old-one");
+    await user.click(row.getByRole("button", { name: "Edit old-one" }));
+    const dialog = within(await screen.findByRole("dialog"));
+
+    expect(dialog.getByRole("alert")).toHaveTextContent(
+      "Kind 'retired_kind' is unknown to this proxy",
+    );
+    expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
 });

@@ -142,7 +142,7 @@ function badModelFormatsSegment(rules: string): string | undefined {
 type ValidationContext = {
   /** Names already taken (exclude the provider being edited). */
   existingNames: string[];
-  /** Auth type currently stored on the provider being edited. */
+  /** Type of the stored auth the form may keep (see `keepableStoredAuth`). */
   storedAuthType: string | undefined;
 };
 
@@ -231,8 +231,19 @@ function buildAuth(authType: string, secret: string): AuthPayload {
 const orNull = (s: string) => s.trim() || null;
 
 /**
- * Wire payload for the form. When editing (`stored` given) and the auth type
- * is unchanged with no new secret, the stored auth is sent and kept.
+ * The stored auth the form may keep: only while the kind is unchanged, so
+ * credentials for one upstream are never sent to another.
+ */
+export function keepableStoredAuth(
+  values: ProviderFormValues,
+  stored: ProviderPayload | undefined,
+): AuthPayload | undefined {
+  return stored && stored.kind === values.kind ? stored.auth : undefined;
+}
+
+/**
+ * Wire payload for the form. When editing (`stored` given) with the same kind
+ * and auth type and no new secret, the stored auth is sent and kept.
  */
 export function toProviderPayload(
   values: ProviderFormValues,
@@ -240,8 +251,7 @@ export function toProviderPayload(
   stored?: ProviderPayload,
 ): { provider: ProviderPayload; keepStoredAuth: boolean } {
   const keepStoredAuth =
-    stored?.auth !== undefined &&
-    stored.auth.type === values.authType &&
+    keepableStoredAuth(values, stored)?.type === values.authType &&
     values.secret === "";
   const provider: ProviderPayload = {
     name: values.name.trim(),

@@ -72,6 +72,34 @@ describe("validateProviderForm", () => {
 });
 
 describe("toProviderPayload", () => {
+  it("keeps stored auth after switching auth type away and back with nothing typed", () => {
+    const initial = formValuesFromProvider(anthropicProvider, anthropic);
+    const switched = { ...initial, authType: "bearer", secret: "" };
+    const back = { ...switched, authType: "api_key", secret: "" };
+    const { provider, keepStoredAuth } = toProviderPayload(
+      back,
+      anthropic,
+      anthropicProvider,
+    );
+    expect(keepStoredAuth).toBe(true);
+    expect(provider.auth).toEqual(anthropicProvider.auth);
+  });
+
+  it("never keeps stored auth once the kind changed", () => {
+    const zai = kinds.kinds[1];
+    const values = {
+      ...formValuesFromProvider(anthropicProvider, anthropic),
+      kind: "zai",
+    };
+    const { provider, keepStoredAuth } = toProviderPayload(
+      values,
+      zai,
+      anthropicProvider,
+    );
+    expect(keepStoredAuth).toBe(false);
+    expect(provider.auth).toEqual({ type: "api_key", value: "" });
+  });
+
   it("keeps stored auth and unshown fields when editing untouched", () => {
     const values = formValuesFromProvider(anthropicProvider, anthropic);
     const { provider, keepStoredAuth } = toProviderPayload(

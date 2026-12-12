@@ -9,6 +9,7 @@ import { Field, SelectField } from "./fields";
 import {
   emptyFormValues,
   formValuesFromProvider,
+  keepableStoredAuth,
   PROVIDER_MODES,
   type ProviderFormErrors,
   type ProviderFormValues,
@@ -59,7 +60,8 @@ export function ProviderForm({
       : emptyFormValues(kinds[0]),
   );
   const [errors, setErrors] = useState<ProviderFormErrors>({});
-  const kind = findKind(values.kind) ?? kinds[0];
+  const kind = findKind(values.kind);
+  const storedAuth = keepableStoredAuth(values, stored);
 
   const onChange = (patch: Partial<ProviderFormValues>) =>
     setValues((v) => ({ ...v, ...patch }));
@@ -73,15 +75,21 @@ export function ProviderForm({
     e.preventDefault();
     const found = validateProviderForm(values, {
       existingNames: providerNames.filter((n) => n !== stored?.name),
-      storedAuthType: stored?.auth?.type,
+      storedAuthType: storedAuth?.type,
     });
     setErrors(found);
-    if (Object.keys(found).length === 0) {
+    if (kind && Object.keys(found).length === 0) {
       onSubmit(toProviderPayload(values, kind, stored));
     }
   };
 
-  const sectionProps = { values, kind, errors, onChange };
+  const kindOptions = kinds.map((k) => ({ value: k.kind, label: k.label }));
+  if (!kind) {
+    kindOptions.unshift({
+      value: values.kind,
+      label: `${values.kind} (unknown)`,
+    });
+  }
 
   return (
     <form className="grid gap-5" onSubmit={submit} noValidate>
@@ -106,7 +114,7 @@ export function ProviderForm({
           <SelectField
             label="Kind"
             value={values.kind}
-            options={kinds.map((k) => ({ value: k.kind, label: k.label }))}
+            options={kindOptions}
             onChange={onKindChange}
           />
           <SelectField
@@ -120,9 +128,34 @@ export function ProviderForm({
           />
         </div>
       </fieldset>
-      <AuthSection {...sectionProps} storedAuth={stored?.auth} />
-      <EndpointSection {...sectionProps} />
-      <ThinkingSection {...sectionProps} />
+      {kind ? (
+        <>
+          <AuthSection
+            values={values}
+            kind={kind}
+            errors={errors}
+            onChange={onChange}
+            storedAuth={storedAuth}
+          />
+          <EndpointSection
+            values={values}
+            kind={kind}
+            errors={errors}
+            onChange={onChange}
+          />
+          <ThinkingSection
+            values={values}
+            kind={kind}
+            errors={errors}
+            onChange={onChange}
+          />
+        </>
+      ) : (
+        <ErrorBanner
+          title="Unknown kind"
+          error={`Kind '${values.kind}' is unknown to this proxy. Pick a supported kind to edit this provider; saving is disabled until then.`}
+        />
+      )}
       {error != null && <ErrorBanner error={error} title="Not saved" />}
       <DialogFooter>
         <Button
@@ -133,7 +166,7 @@ export function ProviderForm({
         >
           Cancel
         </Button>
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" disabled={pending || !kind}>
           {pending ? "Saving…" : "Save"}
         </Button>
       </DialogFooter>
