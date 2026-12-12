@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for .mise/tasks/_lib.sh — OS detection + path setup.
-# Run via `mise run test` (or `bash .mise/tasks/tests/test_lib.sh`).
+# Tests for mise/tasks/_lib.sh — OS detection + path setup.
+# Run via `mise run test` (or `bash mise/tasks/tests/test_lib.sh`).
 
 set -uo pipefail
 

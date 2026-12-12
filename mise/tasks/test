@@ -5,7 +5,7 @@
 set -uo pipefail
 
 cd "$MISE_PROJECT_ROOT" || exit 1
-TESTS_DIR=".mise/tasks/tests"
+TESTS_DIR="mise/tasks/tests"
 [ -d "$TESTS_DIR" ] || { echo "no $TESTS_DIR dir"; exit 0; }
 
 FAILS=0

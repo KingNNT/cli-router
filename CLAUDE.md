@@ -44,7 +44,7 @@ Release binaries land at `target/release/{cli-router-proxy,cli-router-analysis,c
 
 ## Mise tasks
 
-Development, install, and service workflows are exposed as [mise](https://mise.jdx.dev/) file tasks in `.mise/tasks/`:
+Development, install, and service workflows are exposed as [mise](https://mise.jdx.dev/) file tasks in `mise/tasks/`:
 
 ```bash
 # Development
@@ -72,7 +72,7 @@ mise run prod:service:status    # show service status
 mise run prod:service:logs      # tail service logs (log files on macOS, journalctl on Linux)
 
 # Shell tests for the mise task helpers
-mise run test                   # run all .mise/tasks/tests/*.sh
+mise run test                   # run all mise/tasks/tests/*.sh
 ```
 
 Run `mise tasks` for the full list and short aliases (e.g., `mise run dp` for `dev:proxy`).
