@@ -97,6 +97,9 @@ pub fn build_admin_router(state: AdminState) -> Router {
             post(muse_login_complete_handler),
         )
         .with_state(state)
+        .layer(axum::middleware::from_fn(
+            crate::frameworks::host_guard::loopback_host_guard,
+        ))
 }
 
 #[utoipa::path(
