@@ -52,6 +52,33 @@ describe("Quota screen", () => {
     expect(screen.getByLabelText("Warn %, rule 1")).toHaveValue("70");
   });
 
+  it("says saved rules take effect after a restart", async () => {
+    const { user, bodies } = setup(config);
+    await user.click(
+      await screen.findByRole("button", { name: "Add quota rule" }),
+    );
+    await user.type(screen.getByLabelText("Max requests, rule 1"), "5");
+    expect(screen.queryByText(/Restart required/)).not.toBeInTheDocument();
+    await user.click(save());
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(await screen.findByText(/Restart required/)).toBeVisible();
+    expect(
+      screen.getByText(/take effect after the proxy is restarted/),
+    ).toBeVisible();
+  });
+
+  it("shows no restart notice when the save fails", async () => {
+    const { user } = setup(config, 400, "bad window");
+    await user.click(
+      await screen.findByRole("button", { name: "Add quota rule" }),
+    );
+    await user.type(screen.getByLabelText("Max requests, rule 1"), "5");
+    await user.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent("bad window");
+    expect(screen.queryByText(/Restart required/)).not.toBeInTheDocument();
+  });
+
   it("adds a rule with limits and the default warn_pct of 80, then saves the section", async () => {
     const { user, bodies } = setup(config);
     await screen.findByRole("button", { name: "Add quota rule" });

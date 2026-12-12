@@ -10,7 +10,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { type LoginDialogProps, useStartOnOpen } from "./OAuthDialog";
+import {
+  type LoginDialogProps,
+  ReplacesAuthNote,
+  useStartOnOpen,
+} from "./OAuthDialog";
 
 /** How often to ask the server whether the device code was approved. */
 export const MUSE_POLL_MS = 5_000;
@@ -21,7 +25,11 @@ export const MUSE_POLL_MS = 5_000;
  * once and answers `pending` until approved). Polling stops on success,
  * failure, "Stop checking" or when the dialog closes.
  */
-export function MuseLoginDialog({ providerName, onClose }: LoginDialogProps) {
+export function MuseLoginDialog({
+  providerName,
+  replacesAuth,
+  onClose,
+}: LoginDialogProps) {
   // `delay` before the next check; a new object re-arms the poll loop.
   const [poll, setPoll] = useState<{ delay: number } | null>(null);
   const complete = useCompleteLogin("muse");
@@ -82,6 +90,7 @@ export function MuseLoginDialog({ providerName, onClose }: LoginDialogProps) {
             stored on this provider.
           </DialogDescription>
         </DialogHeader>
+        <ReplacesAuthNote replacesAuth={replacesAuth} />
         {start.isPending && <p className="text-sm">Starting sign-in…</p>}
         {start.isError && (
           <ErrorBanner

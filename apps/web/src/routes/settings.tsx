@@ -24,6 +24,20 @@ const toPayload = (d: Draft): components["schemas"]["SettingsPayload"] => ({
   pricing_db: d.pricingDb.trim() || undefined,
 });
 
+/** Settings the daemon reads only at startup, as changed by this save. */
+type Restart = { port: number | null; paths: string[] };
+
+function pendingRestart(server: Draft, draft: Draft): Restart | null {
+  const port = draft.port.trim() !== server.port ? Number(draft.port) : null;
+  const pathChanged = (next: string, current: string) =>
+    next.trim() !== "" && next.trim() !== current;
+  const paths = [
+    pathChanged(draft.proxyDb, server.proxyDb) && "proxy database path",
+    pathChanged(draft.pricingDb, server.pricingDb) && "pricing database path",
+  ].filter((p): p is string => Boolean(p));
+  return port === null && paths.length === 0 ? null : { port, paths };
+}
+
 function portError(port: string) {
   const n = Number(port);
   return port.trim() !== "" && Number.isInteger(n) && n >= 1 && n <= 65535
@@ -34,7 +48,7 @@ function portError(port: string) {
 export function SettingsScreen() {
   const config = useConfig();
   const update = useUpdateSettings();
-  const [restartPort, setRestartPort] = useState<number | null>(null);
+  const [restart, setRestart] = useState<Restart | null>(null);
 
   const server = useMemo(
     () => (config.data ? toDraft(config.data) : null),
@@ -50,11 +64,11 @@ export function SettingsScreen() {
     if (!draft || !server) return;
     revealErrors();
     if (portError(draft.port)) return;
-    const portChanged = draft.port.trim() !== server.port;
+    const next = pendingRestart(server, draft);
     update.mutate(toPayload(draft), {
       onSuccess: () => {
         saved(draft);
-        setRestartPort(portChanged ? Number(draft.port) : null);
+        setRestart(next);
       },
     });
   };
@@ -78,12 +92,23 @@ export function SettingsScreen() {
         <ErrorBanner error={config.error} onRetry={() => config.refetch()} />
       )}
       {update.isError && <ErrorBanner error={update.error} title="Not saved" />}
-      {restartPort !== null && !dirty && (
+      {restart && !dirty && (
         <Alert>
           <AlertTitle>Restart required</AlertTitle>
           <AlertDescription>
-            The proxy keeps listening on its current port until it is restarted.
-            After a restart it will listen on {restartPort}.
+            {restart.port !== null && (
+              <p>
+                The proxy keeps listening on its current port until it is
+                restarted. After a restart it will listen on {restart.port}.
+              </p>
+            )}
+            {restart.paths.length > 0 && (
+              <p>
+                The new {restart.paths.join(" and ")}{" "}
+                {restart.paths.length > 1 ? "take" : "takes"} effect after the
+                proxy is restarted. Until then it keeps using the current files.
+              </p>
+            )}
           </AlertDescription>
         </Alert>
       )}

@@ -99,7 +99,8 @@ describe("Providers screen", () => {
     expect(body.keep_stored_auth).toBe(true);
     expect(body.provider.name).toBe("main-anthropic");
     expect(body.provider.thinking_level).toBe("max");
-    expect(body.provider.auth?.type).toBe("api_key");
+    expect(body.provider.auth).toEqual({ type: "api_key", value: "" });
+    expect(JSON.stringify(body)).not.toContain(ANTHROPIC_STORED_VALUE);
     expect(body.provider.max_concurrent).toBe(4);
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
@@ -300,6 +301,8 @@ describe("Providers screen", () => {
       mode: "disabled",
       enabled: false,
     });
+    expect(put.bodies[0].provider.auth).toEqual({ type: "api_key", value: "" });
+    expect(JSON.stringify(put.bodies[0])).not.toContain(ANTHROPIC_STORED_VALUE);
   });
 
   it("test dialog prefills the suggested model and shows the result", async () => {

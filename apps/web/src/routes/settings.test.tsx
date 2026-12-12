@@ -56,13 +56,40 @@ describe("Settings screen", () => {
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
 
-  it("shows no restart notice when only a path changed", async () => {
+  it("shows a restart notice after saving a changed pricing path", async () => {
     const { user, bodies } = setup();
     const path = await screen.findByLabelText("Pricing database path");
     await user.type(path, "/data/pricing.db");
     await user.click(save());
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0].pricing_db).toBe("/data/pricing.db");
+    expect(await screen.findByText(/Restart required/)).toBeVisible();
+    expect(
+      screen.getByText(/new pricing database path takes effect/),
+    ).toBeVisible();
+    expect(screen.queryByText(/listen on/)).not.toBeInTheDocument();
+  });
+
+  it("shows a restart notice after saving a changed proxy path", async () => {
+    const { user, bodies } = setup();
+    const path = await screen.findByLabelText("Proxy database path");
+    await user.clear(path);
+    await user.type(path, "/data/other.db");
+    await user.click(save());
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].proxy_db).toBe("/data/other.db");
+    expect(await screen.findByText(/Restart required/)).toBeVisible();
+    expect(
+      screen.getByText(/new proxy database path takes effect/),
+    ).toBeVisible();
+  });
+
+  it("shows no restart notice when a save changes nothing that needs one", async () => {
+    const { user, bodies } = setup();
+    const path = await screen.findByLabelText("Proxy database path");
+    await user.type(path, " ");
+    await user.click(save());
+    await waitFor(() => expect(bodies).toHaveLength(1));
     await waitFor(() =>
       expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
     );

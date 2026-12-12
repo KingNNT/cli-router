@@ -228,6 +228,15 @@ function buildAuth(authType: string, secret: string): AuthPayload {
   }
 }
 
+/**
+ * `auth` with its secrets blanked: same serde variant, no stored value. Sent
+ * with `keep_stored_auth: true`, the daemon keeps the stored auth, so secrets
+ * never travel back to it.
+ */
+export function blankAuth(auth: AuthPayload): AuthPayload {
+  return buildAuth(auth.type, "");
+}
+
 const orNull = (s: string) => s.trim() || null;
 
 /**
@@ -243,7 +252,8 @@ export function keepableStoredAuth(
 
 /**
  * Wire payload for the form. When editing (`stored` given) with the same kind
- * and auth type and no new secret, the stored auth is sent and kept.
+ * and auth type and no new secret, a blank auth of the stored type is sent
+ * with `keepStoredAuth` and the daemon keeps the stored one.
  */
 export function toProviderPayload(
   values: ProviderFormValues,
@@ -258,10 +268,7 @@ export function toProviderPayload(
     kind: values.kind,
     mode: values.mode,
     enabled: values.mode !== "disabled",
-    auth:
-      keepStoredAuth && stored?.auth
-        ? stored.auth
-        : buildAuth(values.authType, values.secret),
+    auth: buildAuth(values.authType, keepStoredAuth ? "" : values.secret),
     anthropic_base_url: orNull(values.anthropicBaseUrl),
     openai_base_url: orNull(values.openaiBaseUrl),
     format_mode:

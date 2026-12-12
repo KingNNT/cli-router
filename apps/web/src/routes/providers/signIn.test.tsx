@@ -118,6 +118,50 @@ describe("Sign in row action", () => {
   });
 });
 
+describe("Sign in replacing other credentials", () => {
+  const replaces = /Signing in replaces this provider's current/;
+
+  it("warns when the flow stores a different auth type", async () => {
+    vi.stubGlobal(
+      "open",
+      vi.fn(() => null),
+    );
+    const { user } = renderSignIn({
+      "POST /admin/oauth/anthropic/start": () =>
+        json<StartResponse>({ authorization_url: "https://x", state_id: "s" }),
+    });
+    const dialog = await clickSignIn(user, "main-anthropic");
+    expect(
+      within(dialog).getByText(
+        "Signing in replaces this provider's current API key credentials.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("does not warn when the flow stores the current auth type", async () => {
+    const { user } = renderSignIn({
+      "POST /admin/oauth/openai/start": () =>
+        json<StartResponse>({ authorization_url: "run it", state_id: "" }),
+    });
+    const dialog = await clickSignIn(user, "codex-main");
+    await within(dialog).findByText("run it");
+    expect(within(dialog).queryByText(replaces)).not.toBeInTheDocument();
+  });
+
+  it("does not warn when the provider has no stored credentials", async () => {
+    const { user } = renderSignIn({
+      "POST /admin/oauth/muse/start": () =>
+        json<StartResponse>({
+          authorization_url: "https://auth.meta.com/device",
+          state_id: "m",
+          user_code: "ABCD",
+        }),
+    });
+    const dialog = await clickSignIn(user, "muse-main");
+    expect(within(dialog).queryByText(replaces)).not.toBeInTheDocument();
+  });
+});
+
 describe("Anthropic sign in", () => {
   const start = (state = "state-123") =>
     capture<Schemas["StartOAuthRequest"]>(() =>
@@ -302,6 +346,31 @@ describe("OpenAI (Codex) sign in", () => {
       "failed to read ~/.codex/auth.json",
     );
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});
+
+describe("Sign-in failure text", () => {
+  it("falls back to Sign-in failed when the server error is empty", async () => {
+    const { user } = renderSignIn({
+      "POST /admin/oauth/openai/start": () =>
+        json<StartResponse>({ authorization_url: "run it", state_id: "" }),
+      "POST /admin/oauth/openai/complete": () =>
+        json<CompleteResponse>({
+          success: false,
+          error: "",
+          config: null,
+          pending: false,
+        }),
+    });
+    const dialog = await clickSignIn(user, "codex-main");
+    await user.click(
+      await within(dialog).findByRole("button", {
+        name: "I've run codex login — import token",
+      }),
+    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Sign-in failed",
+    );
   });
 });
 

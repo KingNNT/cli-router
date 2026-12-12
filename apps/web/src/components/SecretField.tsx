@@ -1,6 +1,7 @@
-import { Copy, Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { CopyStatusIcon, copyStatusText, useCopy } from "./CopyButton";
 
 const MASK = "••••••••";
 
@@ -16,6 +17,7 @@ type SecretFieldProps = {
  */
 export function SecretField({ value, label }: SecretFieldProps) {
   const [revealed, setRevealed] = useState(false);
+  const { status, copy } = useCopy(value);
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
       <code className="truncate font-mono text-xs">
@@ -35,10 +37,13 @@ export function SecretField({ value, label }: SecretFieldProps) {
         size="icon-xs"
         variant="ghost"
         aria-label={`Copy ${label}`}
-        onClick={() => void navigator.clipboard?.writeText(value)}
+        onClick={() => void copy()}
       >
-        <Copy aria-hidden />
+        <CopyStatusIcon status={status} />
       </Button>
+      <span role="status" className="sr-only">
+        {status === "idle" ? "" : copyStatusText(status)}
+      </span>
     </span>
   );
 }

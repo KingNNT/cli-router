@@ -3,6 +3,7 @@ import { anthropicProvider, kinds } from "./fixtures";
 import {
   emptyFormValues,
   formValuesFromProvider,
+  type ProviderPayload,
   toProviderPayload,
   validateProviderForm,
 } from "./providerModel";
@@ -82,7 +83,7 @@ describe("toProviderPayload", () => {
       anthropicProvider,
     );
     expect(keepStoredAuth).toBe(true);
-    expect(provider.auth).toEqual(anthropicProvider.auth);
+    expect(provider.auth).toEqual({ type: "api_key", value: "" });
   });
 
   it("never keeps stored auth once the kind changed", () => {
@@ -113,7 +114,7 @@ describe("toProviderPayload", () => {
       kind: "anthropic",
       mode: "enabled",
       enabled: true,
-      auth: anthropicProvider.auth,
+      auth: { type: "api_key", value: "" },
       anthropic_base_url: null,
       openai_base_url: null,
       format_mode: null,
@@ -123,6 +124,31 @@ describe("toProviderPayload", () => {
       sanitize_empty_tools: null,
       model_formats: null,
       max_concurrent: 4,
+    });
+  });
+
+  it("keeps stored oauth tokens without sending them back", () => {
+    const stored: ProviderPayload = {
+      ...anthropicProvider,
+      auth: {
+        type: "anthropic_oauth",
+        access_token: "stored-access",
+        refresh_token: "stored-refresh",
+        expires_at_ms: 42,
+      },
+    };
+    const values = formValuesFromProvider(stored, anthropic);
+    const { provider, keepStoredAuth } = toProviderPayload(
+      values,
+      anthropic,
+      stored,
+    );
+    expect(keepStoredAuth).toBe(true);
+    expect(provider.auth).toEqual({
+      type: "anthropic_oauth",
+      access_token: "",
+      refresh_token: "",
+      expires_at_ms: 0,
     });
   });
 

@@ -190,7 +190,7 @@ export function loginFailure(complete: {
   if (complete.error) return complete.error;
   const result = complete.data;
   if (!result || result.success || result.pending) return null;
-  return result.error ?? "Sign-in failed";
+  return result.error || "Sign-in failed";
 }
 
 export const useUpdateRouting = () =>

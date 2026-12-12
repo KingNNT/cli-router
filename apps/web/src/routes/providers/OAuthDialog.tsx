@@ -22,8 +22,20 @@ type StartOAuthResponse = components["schemas"]["StartOAuthResponse"];
 
 export type LoginDialogProps = {
   providerName: string;
+  /** Name of the stored credentials a successful sign-in replaces, if any. */
+  replacesAuth?: string;
   onClose: () => void;
 };
+
+/** Warns that signing in overwrites credentials of another auth type. */
+export function ReplacesAuthNote({ replacesAuth }: { replacesAuth?: string }) {
+  if (!replacesAuth) return null;
+  return (
+    <p className="text-muted-foreground text-sm">
+      Signing in replaces this provider's current {replacesAuth} credentials.
+    </p>
+  );
+}
 
 /**
  * Calls the flow's `start` once when the dialog opens (the ref keeps
@@ -64,6 +76,7 @@ export function codeFromPaste(pasted: string): string {
  */
 export function AnthropicOAuthDialog({
   providerName,
+  replacesAuth,
   onClose,
 }: LoginDialogProps) {
   const [pasted, setPasted] = useState("");
@@ -105,6 +118,7 @@ export function AnthropicOAuthDialog({
             provider.
           </DialogDescription>
         </DialogHeader>
+        <ReplacesAuthNote replacesAuth={replacesAuth} />
         {start.isPending && <p className="text-sm">Starting sign-in…</p>}
         {start.isError && (
           <ErrorBanner
@@ -164,7 +178,11 @@ export function AnthropicOAuthDialog({
  * (run `codex login`); `complete` imports the token `codex login` cached in
  * `~/.codex/auth.json`.
  */
-export function OpenAiOAuthDialog({ providerName, onClose }: LoginDialogProps) {
+export function OpenAiOAuthDialog({
+  providerName,
+  replacesAuth,
+  onClose,
+}: LoginDialogProps) {
   const complete = useCompleteLogin("openai");
   const { start, restart } = useStartOnOpen("openai", providerName);
   const session = start.data;
@@ -188,6 +206,7 @@ export function OpenAiOAuthDialog({ providerName, onClose }: LoginDialogProps) {
             <code>~/.codex/auth.json</code> on the proxy's machine.
           </DialogDescription>
         </DialogHeader>
+        <ReplacesAuthNote replacesAuth={replacesAuth} />
         {start.isPending && <p className="text-sm">Checking…</p>}
         {start.isError && (
           <ErrorBanner

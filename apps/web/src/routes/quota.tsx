@@ -1,10 +1,11 @@
 import { Plus, Trash2 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useConfig, useUpdateQuota } from "@/api/queries";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { ProviderSelect } from "@/components/ProviderSelect";
 import { SaveBar } from "@/components/SaveBar";
 import { UnsavedGuard } from "@/components/UnsavedGuard";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -25,6 +26,7 @@ import {
 export function QuotaScreen() {
   const config = useConfig();
   const update = useUpdateQuota();
+  const [restartNeeded, setRestartNeeded] = useState(false);
   const server = useMemo(
     () => (config.data ? (config.data.quota ?? []).map(toQuotaDraft) : null),
     [config.data],
@@ -49,7 +51,15 @@ export function QuotaScreen() {
     if (!rules) return;
     revealErrors();
     if (errors.some(Boolean)) return;
-    update.mutate({ quota: section(rules) }, { onSuccess: () => saved(rules) });
+    update.mutate(
+      { quota: section(rules) },
+      {
+        onSuccess: () => {
+          saved(rules);
+          setRestartNeeded(true);
+        },
+      },
+    );
   };
 
   return (
@@ -69,6 +79,16 @@ export function QuotaScreen() {
         <ErrorBanner error={config.error} onRetry={() => config.refetch()} />
       )}
       {update.isError && <ErrorBanner error={update.error} title="Not saved" />}
+      {restartNeeded && (
+        <Alert>
+          <AlertTitle>Restart required</AlertTitle>
+          <AlertDescription>
+            The saved quota rules take effect after the proxy is restarted.
+            Until then the proxy keeps enforcing its current rules, and the
+            Account screen keeps showing them.
+          </AlertDescription>
+        </Alert>
+      )}
       {config.isPending && !config.error && (
         <p className="text-muted-foreground text-sm">Loading…</p>
       )}

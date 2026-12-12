@@ -10,12 +10,14 @@ type CopyButtonProps = {
   label: string;
 };
 
+export type CopyStatus = "idle" | "copied" | "failed";
+
 /**
- * Copies `value` to the clipboard and briefly shows "Copied", or "Copy failed"
- * when the clipboard is missing or refuses (e.g. an insecure origin).
+ * Clipboard copy with a short-lived status: "copied", or "failed" when the
+ * clipboard is missing or refuses (e.g. an insecure origin).
  */
-export function CopyButton({ value, label }: CopyButtonProps) {
-  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+export function useCopy(value: string) {
+  const [status, setStatus] = useState<CopyStatus>("idle");
 
   useEffect(() => {
     if (status === "idle") return;
@@ -33,6 +35,25 @@ export function CopyButton({ value, label }: CopyButtonProps) {
     }
   };
 
+  return { status, copy };
+}
+
+export const copyStatusText = (status: CopyStatus) =>
+  status === "copied" ? "Copied" : status === "failed" ? "Copy failed" : "Copy";
+
+export function CopyStatusIcon({ status }: { status: CopyStatus }) {
+  return status === "copied" ? (
+    <Check aria-hidden />
+  ) : status === "failed" ? (
+    <X aria-hidden />
+  ) : (
+    <Copy aria-hidden />
+  );
+}
+
+/** Copies `value` to the clipboard and briefly shows "Copied" or "Copy failed". */
+export function CopyButton({ value, label }: CopyButtonProps) {
+  const { status, copy } = useCopy(value);
   return (
     <Button
       type="button"
@@ -41,18 +62,8 @@ export function CopyButton({ value, label }: CopyButtonProps) {
       aria-label={label}
       onClick={() => void copy()}
     >
-      {status === "copied" ? (
-        <Check aria-hidden />
-      ) : status === "failed" ? (
-        <X aria-hidden />
-      ) : (
-        <Copy aria-hidden />
-      )}
-      {status === "copied"
-        ? "Copied"
-        : status === "failed"
-          ? "Copy failed"
-          : "Copy"}
+      <CopyStatusIcon status={status} />
+      {copyStatusText(status)}
     </Button>
   );
 }

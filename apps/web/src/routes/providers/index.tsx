@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/table";
 import { ProviderForm, type ProviderFormResult } from "./ProviderForm";
 import {
+  blankAuth,
   PROVIDER_MODES,
   type ProviderKindInfo,
   type ProviderMode,
@@ -97,7 +98,12 @@ export function ProvidersScreen() {
     setMode.mutate({
       name: p.name,
       body: {
-        provider: { ...p, mode, enabled: mode !== "disabled" },
+        provider: {
+          ...p,
+          auth: p.auth && blankAuth(p.auth),
+          mode,
+          enabled: mode !== "disabled",
+        },
         keep_stored_auth: true,
       },
     });
