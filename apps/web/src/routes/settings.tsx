@@ -63,6 +63,7 @@ export function SettingsScreen() {
     draft && edit({ ...draft, ...patch });
 
   const save = () => {
+    if (managed) return;
     if (!draft || !server) return;
     revealErrors();
     if (portError(draft.port)) return;

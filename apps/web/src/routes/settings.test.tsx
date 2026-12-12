@@ -72,6 +72,39 @@ describe("Settings screen", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("does not save an edit made before the status resolved to container-managed", async () => {
+    let managed = false;
+    const user = userEvent.setup();
+    const bodies: Settings[] = [];
+    const view = renderApp("/ui/settings", {
+      "GET /admin/config": () => json<ConfigPayload>(current),
+      "GET /admin/status": () => json({ managed_by_container: managed }),
+      "PUT /admin/settings": async (req) => {
+        const body = (await req.clone().json()) as Settings;
+        bodies.push(body);
+        return json<ConfigPayload>({ ...current, ...body });
+      },
+    });
+
+    // Edit while the screen is not yet known to be container-managed.
+    const port = await screen.findByLabelText("Port");
+    await user.clear(port);
+    await user.type(port, "9000");
+
+    // The status then resolves to container-managed; the fields become
+    // read-only but the draft is still dirty, so Save stays enabled.
+    managed = true;
+    await view.queryClient.refetchQueries({ queryKey: ["status"] });
+    expect(
+      await screen.findByText(/managed by the Docker setup/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Port")).toBeDisabled();
+
+    await user.click(save());
+
+    expect(bodies).toHaveLength(0);
+  });
+
   it("shows a restart notice after saving a changed port", async () => {
     const { user, bodies } = setup();
     const port = await screen.findByLabelText("Port");
