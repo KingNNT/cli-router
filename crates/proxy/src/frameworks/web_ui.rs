@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use crate::frameworks::host_guard::loopback_host_guard;
 
 #[derive(RustEmbed)]
-#[folder = "$CARGO_MANIFEST_DIR/../../apps/web/dist"]
+#[folder = "../../apps/web/dist"]
 #[allow_missing = true]
 struct WebAssets;
 
