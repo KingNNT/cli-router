@@ -44,38 +44,72 @@ Release binaries land at `target/release/{cli-router-proxy,cli-router-analysis,c
 
 ## Mise tasks
 
-Development, install, and service workflows are exposed as [mise](https://mise.jdx.dev/) file tasks in `mise/tasks/`:
+Development, install, and Docker workflows are exposed as [mise](https://mise.jdx.dev/) file tasks in `mise/tasks/`:
 
 ```bash
-# Development
+# Development (the dev proxy runs in Docker; see "Running in Docker" below)
 mise run dev:init          # clone prod DB into dev with port override
-mise run dev:proxy         # run proxy in foreground against dev DB
-mise run dev:proxy-tui     # run proxy-tui pointed at dev proxy
-mise run dev:reset         # delete dev DBs and re-clone from prod
+mise run dev:proxy-tui     # run proxy-tui pointed at the dev proxy
+mise run dev:reset         # delete dev DBs, then re-clone from prod
 mise run dev:paths         # print resolved dev paths and ports
-mise run dev:seed-requests # insert mock requests into dev DB
-mise run dev:web           # web UI dev server (Vite) proxied to the dev proxy
-mise run web:build         # build apps/web/dist (embedded by the proxy; run before installing it)
+mise run dev:seed-requests # insert mock requests into the dev DB
 
-# Apps (production install into ~/.cargo/bin)
-mise run prod:apps:install         # install proxy, proxy-tui, and analysis
-mise run prod:apps:install-proxy   # install proxy binary (restarts service if loaded)
-mise run prod:apps:uninstall       # uninstall all binaries
-mise run prod:deploy               # uninstall service + binaries, then reinstall all and register service
+# Local (dev) Docker stack — proxy + Caddy + Vite, dev DB, hot reload
+mise run local:docker:up      # start the dev stack (http://127.0.0.1:8788/ui/)
+mise run local:docker:down    # stop the dev stack
+mise run local:docker:logs    # tail dev stack logs
+mise run local:docker:clean   # tear down the dev stack + its images/anon volumes
 
-# Service (LaunchAgent on macOS, systemd --user on Linux)
-# OS is auto-detected at the top of every service script.
-mise run prod:service:install   # build proxy, install, and register service
-mise run prod:service:uninstall # stop and remove the service
-mise run prod:service:restart   # restart the proxy service
-mise run prod:service:status    # show service status
-mise run prod:service:logs      # tail service logs (log files on macOS, journalctl on Linux)
+# Production Docker stack — the real service (prod DB, port 8787)
+mise run prod:docker:up       # start the prod stack (replaces the old LaunchAgent)
+mise run prod:docker:down     # stop the prod stack
+mise run prod:docker:logs     # tail prod stack logs
+mise run prod:docker:status   # stack status + a curl of /admin/status
+mise run prod:docker:restart  # restart the prod proxy container
+
+# Host binaries (the TUI apps stay on the host; they are not containerized)
+mise run prod:apps:install            # install proxy-tui + analysis, then start the prod stack
+mise run prod:apps:install-proxy-tui  # install proxy-tui into ~/.cargo/bin
+mise run prod:apps:install-analysis   # install analysis into ~/.cargo/bin
+mise run prod:apps:uninstall          # uninstall all cli-router binaries
+mise run prod:deploy                  # install TUI binaries, then start the prod stack
+
+# One-time migration from the old LaunchAgent/systemd service to Docker
+mise run prod:service:uninstall   # stop and remove the old proxy service (run before prod:docker:up)
 
 # Shell tests for the mise task helpers
 mise run test                   # run all mise/tasks/tests/*.sh
 ```
 
-Run `mise tasks` for the full list and short aliases (e.g., `mise run dp` for `dev:proxy`).
+Run `mise tasks` for the full list and short aliases.
+
+## Running in Docker
+
+The proxy and its web UI run in Docker containers behind Caddy (see
+`docs/superpowers/specs/2026-12-12-proxy-docker-design.md`). `mise run local:docker:up`
+starts the dev stack (dev DB, host port 8788, hot reload) and `mise run prod:docker:up`
+the real service (prod DB, host port 8787, replacing the old LaunchAgent/systemd unit).
+
+**Stack layout:**
+- `docker-compose.yml` — base (prod): `proxy` + `caddy`, project `cli-router`, no host ports.
+- `docker-compose.override.yml` — dev overrides: project `cli-router-dev`, `dev` build targets, `web` (Vite), bind mounts.
+- `.docker/compose/ports/*.yml` — published host ports, added only when their `HOST_MACHINE_<SERVICE>_PORT` variable is set. Defaults live in `mise.toml` `[env]` (`HOST_MACHINE_CADDY_PORT=8788`, `HOST_MACHINE_PROD_CADDY_PORT=8787`); `mise.local.toml.example` documents `false` to unpublish.
+- `.docker/caddy/Caddyfile` — single entrypoint: serves `/ui` (static in prod, Vite in dev) and reverse-proxies everything else to the proxy.
+- `crates/proxy/Dockerfile` and `apps/web/Dockerfile` — `dev` / `builder` / `runner` stages.
+
+**Live-DB rule.** `proxy.db` runs in WAL mode, and a host process cannot safely
+open it while a container holds it. Never copy a live WAL DB on the host. While a
+stack is up, only its container opens that stack's `proxy.db`; for ad-hoc SQL against
+a live DB, run sqlite3 in the container instead:
+
+```bash
+docker compose -p cli-router exec -T proxy sqlite3 ~/.local/share/cli-router/proxy.db ".backup /tmp/proxy-backup.db"
+```
+
+**One-time migration** from the old LaunchAgent/systemd service: run
+`mise run prod:service:uninstall`, then `mise run prod:docker:up`. The old
+`~/.cargo/bin/cli-router-proxy` binary can be removed with `cargo uninstall proxy`
+(optional).
 
 Tests live alongside code (`#[cfg(test)] mod tests`), as crate-level integration tests under `crates/<crate>/tests/`, and as `///` doc examples on public value-object constructors.
 
@@ -105,10 +139,10 @@ crates/
 │       ├── lib.rs          library root (shared types for tests)
 │       └── main.rs         composition root
 │
-├── apps/web/            # Vite + React SPA served by the proxy at /ui
+├── apps/web/            # Vite + React SPA served by Caddy at /ui
 │   ├── src/                routes, screens, shadcn/ui components
 │   ├── openapi.json        snapshot of the proxy OpenAPI spec (types are generated from it)
-│   └── dist/               build output embedded by the proxy (placeholder page when unbuilt)
+│   └── dist/               build output served by Caddy (built by apps/web/Dockerfile)
 │
 ├── proxy-admin-api/     # library — shared DTOs for admin API
 │   └── src/lib.rs          AuthPayload, ConfigPayload, StatusResponse, etc.
@@ -180,7 +214,7 @@ crates/
         │                   `/v1/messages/count_tokens`, `/v1/chat/completions`,
         │                   `/admin/*`), admin handler glue, openapi (utoipa spec,
         │                   Swagger UI, ReDoc), TeedStream, ProxyError IntoResponse,
-        │                   host_guard (loopback Host check)
+        │                   host_guard (loopback Host check for /admin)
         │                   Config-editing admin routes (serialized under one write lock):
         │                   `POST /admin/providers`, `PUT|DELETE /admin/providers/{name}`,
         │                   `PUT /admin/routing`, `PUT /admin/quota`, `PUT /admin/settings`,
@@ -286,5 +320,6 @@ Detailed conventions live in `.claude/rules/`:
 - **OpenCode Go provider** — spec `docs/superpowers/specs/2026-08-14-opencode-go-provider-design.md`, plan `docs/superpowers/plans/2026-08-14-opencode-go-provider.md`.
 - **Muse Code provider (device login)** — spec `docs/superpowers/specs/2026-12-11-muse-provider-design.md`.
 - **Proxy web UI** — spec `docs/superpowers/specs/2026-12-12-proxy-web-ui-design.md`, plan `docs/superpowers/plans/2026-12-12-proxy-web-ui.md`.
+- **Proxy in Docker** — spec `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`, plan `docs/superpowers/plans/2026-12-12-proxy-docker.md`.
 
 Consult these for motivation before changing data shapes, ring boundaries, or proxy contracts.

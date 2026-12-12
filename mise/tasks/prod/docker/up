@@ -45,5 +45,5 @@ docker compose up -d --build --wait
 if [ -n "${HOST_MACHINE_CADDY_PORT:-}" ] && [ "${HOST_MACHINE_CADDY_PORT:-}" != "false" ]; then
     echo "prod stack up: http://127.0.0.1:$HOST_MACHINE_CADDY_PORT/ui/"
 else
-    echo "warning: the caddy port is not published (HOST_MACHINE_PROD_CADDY_PORT unset) — the UI and API are unreachable from the host." >&2
+    echo "warning: the caddy port is not published (HOST_MACHINE_PROD_CADDY_PORT unset or false) — the UI and API are unreachable from the host." >&2
 fi

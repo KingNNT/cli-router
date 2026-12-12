@@ -93,6 +93,8 @@ Add one when a second appears (e.g. the `analysis` web UI). *(my call)*
 
 ### Serving (Rust side)
 
+Superseded by 2026-12-12-proxy-docker-design.md (Caddy serves /ui).
+
 - New module `crates/proxy/src/frameworks/web_ui.rs`, merged in
   `build_router` next to `build_docs_app()`.
 - Routes: `GET /ui` and `GET /ui/*path`. Existing file → serve it with the
