@@ -8,6 +8,9 @@ ROOT_TASKS="$(cd "$(dirname "$0")/../.." && pwd)"
 # shellcheck source=_lib.sh
 . "$ROOT_TASKS/_lib.sh"
 
+# The proxy embeds apps/web/dist at compile time; a failed web build must abort.
+mise run web:build
+
 CARGO="${CARGO:-cargo}"
 "$CARGO" install --locked --force --path crates/proxy
 

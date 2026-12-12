@@ -53,6 +53,8 @@ mise run dev:proxy-tui     # run proxy-tui pointed at dev proxy
 mise run dev:reset         # delete dev DBs and re-clone from prod
 mise run dev:paths         # print resolved dev paths and ports
 mise run dev:seed-requests # insert mock requests into dev DB
+mise run dev:web           # web UI dev server (Vite) proxied to the dev proxy
+mise run web:build         # build apps/web/dist (embedded by the proxy; run before installing it)
 
 # Apps (production install into ~/.cargo/bin)
 mise run prod:apps:install         # install proxy, proxy-tui, and analysis
