@@ -110,6 +110,40 @@ pub struct ConfigPayload {
     pub pricing_db: Option<String>,
 }
 
+/// Body of a single-provider update. With `keep_stored_auth`, the server keeps
+/// the auth it currently holds and ignores `provider.auth`, so a stale client
+/// copy can't overwrite tokens refreshed in the background.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ProviderUpdateRequest {
+    pub provider: ProviderPayload,
+    #[serde(default)]
+    pub keep_stored_auth: bool,
+}
+
+/// Routing section of the config: rules plus affinity settings.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RoutingSectionPayload {
+    pub routing: Vec<RoutingRulePayload>,
+    #[serde(default)]
+    pub affinity: AffinityPayload,
+}
+
+/// Quota section of the config.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct QuotaSectionPayload {
+    pub quota: Vec<QuotaPayload>,
+}
+
+/// Daemon-level settings. A `None` path keeps the current value.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SettingsPayload {
+    pub port: u16,
+    #[serde(default)]
+    pub proxy_db: Option<String>,
+    #[serde(default)]
+    pub pricing_db: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ProviderPayload {
     pub name: String,

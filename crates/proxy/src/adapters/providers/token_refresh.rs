@@ -271,8 +271,11 @@ async fn refresh_expiring(
             .as_millis() as u64;
         let expires_at_ms = now_ms + expires_in.unwrap_or(3600) * 1000;
 
-        // Update in-memory config.
-        let new_cfg = {
+        // Update in-memory config, persist, and rebuild the provider tree all
+        // under the write lock so a concurrent admin config patch can't read
+        // the old tokens and commit over the refreshed ones. Only sync calls
+        // happen while the (non-`Send`) guard is held.
+        let committed = {
             let mut cfg = match config.write() {
                 Ok(c) => c,
                 Err(e) => {
@@ -299,20 +302,22 @@ async fn refresh_expiring(
                     },
                 };
             }
-            cfg.clone()
+
+            // Persist to DB — skip for CodexAuto (CodexAuto never writes
+            // tokens to config).
+            if !matches!(kind, OAuthKind::CodexAuto)
+                && let Err(e) = config_repo.save(&cfg)
+            {
+                tracing::warn!(provider = %name, error = %e, "token refresh: save config failed");
+                false
+            } else if let Err(e) = live.reload(&cfg, http.clone()) {
+                tracing::warn!(provider = %name, error = %e, "token refresh: provider reload failed");
+                false
+            } else {
+                true
+            }
         }; // Write lock dropped here.
-
-        // Persist to DB and rebuild provider tree — skip for CodexAuto
-        // (CodexAuto never writes tokens to config).
-        if !matches!(kind, OAuthKind::CodexAuto)
-            && let Err(e) = config_repo.save(&new_cfg)
-        {
-            tracing::warn!(provider = %name, error = %e, "token refresh: save config failed");
-            continue;
-        }
-
-        if let Err(e) = live.reload(&new_cfg, http.clone()) {
-            tracing::warn!(provider = %name, error = %e, "token refresh: provider reload failed");
+        if !committed {
             continue;
         }
 
