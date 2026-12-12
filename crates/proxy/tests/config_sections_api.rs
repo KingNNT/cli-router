@@ -12,9 +12,7 @@ use proxy::application::ports::{ConfigRepository, Provider, RequestLogReadPort};
 use proxy::application::use_cases::*;
 use proxy::config::Config;
 use proxy::frameworks::{AdminState, build_admin_router};
-use proxy_admin_api::{
-    AuthPayload, ConfigPayload, ProviderPayload, ProviderUpdateRequest, RoutingSectionPayload,
-};
+use proxy_admin_api::{AuthPayload, ConfigPayload, ProviderPayload, ProviderUpdateRequest};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -251,10 +249,6 @@ async fn invalid_routing_glob_returns_400_with_message() {
         serde_json::to_value(&before).unwrap(),
         serde_json::to_value(&after).unwrap()
     );
-    let _ = RoutingSectionPayload {
-        routing: vec![],
-        affinity: before.affinity,
-    };
 }
 
 #[tokio::test]
@@ -270,4 +264,18 @@ async fn put_admin_config_still_works() {
         .unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(get_config(&base).await.providers.len(), 2);
+}
+
+#[tokio::test]
+async fn error_envelope_matches_proxy_error_wire_body() {
+    let base = start().await;
+    let r = reqwest::Client::new()
+        .delete(format!("{base}/admin/providers/missing"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    let env: proxy_admin_api::ErrorEnvelope = r.json().await.unwrap();
+    assert_eq!(env.error.r#type, "bad_request");
+    assert!(!env.error.message.is_empty());
 }

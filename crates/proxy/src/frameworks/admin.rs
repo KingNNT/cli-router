@@ -17,7 +17,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use proxy_admin_api::{
     AccountUsageResponse, ApiError, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload,
-    ProviderPayload, ProviderUpdateRequest, QuotaSectionPayload, QuotaStatusListDto,
+    ErrorEnvelope, ProviderPayload, ProviderUpdateRequest, QuotaSectionPayload, QuotaStatusListDto,
     RecentRequestsResponse, RoutingSectionPayload, SettingsPayload, StartOAuthRequest,
     StartOAuthResponse, StatusResponse, TestProviderRequest, TestProviderResponse,
     UsageSummaryResponse,
@@ -150,7 +150,7 @@ async fn update_config_handler(
     request_body = ProviderPayload,
     responses(
         (status = 200, description = "Provider created, returns new config", body = ConfigPayload),
-        (status = 400, description = "Rejected change", body = ApiError),
+        (status = 400, description = "Rejected change", body = ErrorEnvelope),
     ),
     tag = "Admin"
 )]
@@ -170,7 +170,7 @@ async fn create_provider_handler(
     request_body = ProviderUpdateRequest,
     responses(
         (status = 200, description = "Provider updated, returns new config", body = ConfigPayload),
-        (status = 400, description = "Rejected change", body = ApiError),
+        (status = 400, description = "Rejected change", body = ErrorEnvelope),
     ),
     tag = "Admin"
 )]
@@ -191,7 +191,7 @@ async fn update_provider_handler(
     params(("name" = String, Path, description = "Provider name")),
     responses(
         (status = 200, description = "Provider deleted, returns new config", body = ConfigPayload),
-        (status = 400, description = "Rejected change", body = ApiError),
+        (status = 400, description = "Rejected change", body = ErrorEnvelope),
     ),
     tag = "Admin"
 )]
@@ -210,7 +210,7 @@ async fn delete_provider_handler(
     request_body = RoutingSectionPayload,
     responses(
         (status = 200, description = "Routing updated, returns new config", body = ConfigPayload),
-        (status = 400, description = "Rejected change", body = ApiError),
+        (status = 400, description = "Rejected change", body = ErrorEnvelope),
     ),
     tag = "Admin"
 )]
@@ -227,7 +227,7 @@ async fn update_routing_handler(
     request_body = QuotaSectionPayload,
     responses(
         (status = 200, description = "Quota updated, returns new config", body = ConfigPayload),
-        (status = 400, description = "Rejected change", body = ApiError),
+        (status = 400, description = "Rejected change", body = ErrorEnvelope),
     ),
     tag = "Admin"
 )]
@@ -244,7 +244,7 @@ async fn update_quota_handler(
     request_body = SettingsPayload,
     responses(
         (status = 200, description = "Settings updated, returns new config", body = ConfigPayload),
-        (status = 400, description = "Rejected change", body = ApiError),
+        (status = 400, description = "Rejected change", body = ErrorEnvelope),
     ),
     tag = "Admin"
 )]

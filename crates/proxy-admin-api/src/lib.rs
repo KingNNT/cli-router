@@ -288,6 +288,19 @@ pub struct TestProviderResponse {
     pub error: Option<String>,
 }
 
+/// Wire body of every `ProxyError` response: `{"error":{"type":...,"message":...}}`.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ErrorEnvelope {
+    pub error: ErrorDetail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ErrorDetail {
+    #[serde(rename = "type")]
+    pub r#type: String,
+    pub message: String,
+}
+
 /// Minimal error envelope returned on failure.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ApiError {
