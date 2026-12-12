@@ -250,6 +250,10 @@ pub enum AuthInputKind {
     OAuthAnthropic,
     /// Same OAuth flow but for OpenAI providers.
     OAuthOpenAi,
+    /// Meta Muse Code device login: the user approves a code in the browser
+    /// with their Meta web account; stored auth becomes `Bearer` with the
+    /// minted subscription key.
+    LoginMuse,
 }
 
 impl AuthInputKind {
@@ -260,6 +264,7 @@ impl AuthInputKind {
             AuthInputKind::Bearer => "bearer",
             AuthInputKind::OAuthAnthropic => "oauth (anthropic)",
             AuthInputKind::OAuthOpenAi => "oauth (openai)",
+            AuthInputKind::LoginMuse => "login (muse)",
         }
     }
 
@@ -269,8 +274,28 @@ impl AuthInputKind {
             AuthInputKind::ApiKey => AuthInputKind::Bearer,
             AuthInputKind::Bearer => AuthInputKind::OAuthAnthropic,
             AuthInputKind::OAuthAnthropic => AuthInputKind::OAuthOpenAi,
-            AuthInputKind::OAuthOpenAi => AuthInputKind::Passthrough,
+            AuthInputKind::OAuthOpenAi => AuthInputKind::LoginMuse,
+            AuthInputKind::LoginMuse => AuthInputKind::Passthrough,
         }
+    }
+
+    pub fn cycle_back(self) -> Self {
+        match self {
+            AuthInputKind::Passthrough => AuthInputKind::LoginMuse,
+            AuthInputKind::ApiKey => AuthInputKind::Passthrough,
+            AuthInputKind::Bearer => AuthInputKind::ApiKey,
+            AuthInputKind::OAuthAnthropic => AuthInputKind::Bearer,
+            AuthInputKind::OAuthOpenAi => AuthInputKind::OAuthAnthropic,
+            AuthInputKind::LoginMuse => AuthInputKind::OAuthOpenAi,
+        }
+    }
+
+    /// Kinds that run a browser login instead of taking a pasted value.
+    pub fn is_browser_login(self) -> bool {
+        matches!(
+            self,
+            AuthInputKind::OAuthAnthropic | AuthInputKind::OAuthOpenAi | AuthInputKind::LoginMuse
+        )
     }
 
     pub fn from_payload(a: &AuthPayload) -> Self {
@@ -295,6 +320,7 @@ pub enum ProviderKind {
     Minimax,
     Kimi,
     OpencodeGo,
+    Muse,
 }
 
 impl ProviderKind {
@@ -308,6 +334,7 @@ impl ProviderKind {
             ProviderKind::Minimax => "minimax",
             ProviderKind::Kimi => "kimi",
             ProviderKind::OpencodeGo => "opencode_go",
+            ProviderKind::Muse => "muse",
         }
     }
     pub fn cycle_next(self) -> Self {
@@ -319,12 +346,14 @@ impl ProviderKind {
             ProviderKind::Codex => ProviderKind::Minimax,
             ProviderKind::Minimax => ProviderKind::Kimi,
             ProviderKind::Kimi => ProviderKind::OpencodeGo,
-            ProviderKind::OpencodeGo => ProviderKind::Anthropic,
+            ProviderKind::OpencodeGo => ProviderKind::Muse,
+            ProviderKind::Muse => ProviderKind::Anthropic,
         }
     }
     pub fn cycle_prev(self) -> Self {
         match self {
-            ProviderKind::Anthropic => ProviderKind::OpencodeGo,
+            ProviderKind::Anthropic => ProviderKind::Muse,
+            ProviderKind::Muse => ProviderKind::OpencodeGo,
             ProviderKind::Zai => ProviderKind::Anthropic,
             ProviderKind::DeepSeek => ProviderKind::Zai,
             ProviderKind::OpenAi => ProviderKind::DeepSeek,
@@ -343,6 +372,7 @@ impl ProviderKind {
             "minimax" => ProviderKind::Minimax,
             "kimi" | "moonshot" => ProviderKind::Kimi,
             "opencode_go" | "opencode-go" => ProviderKind::OpencodeGo,
+            "muse" => ProviderKind::Muse,
             _ => ProviderKind::Anthropic,
         }
     }
@@ -373,6 +403,7 @@ impl ProviderKind {
                 Some("https://opencode.ai/zen/go"),
                 Some("https://opencode.ai/zen/go/v1"),
             ),
+            ProviderKind::Muse => (Some("https://api.meta.ai"), Some("https://api.meta.ai/v1")),
         }
     }
 
@@ -454,7 +485,7 @@ impl ThinkingLevelInput {
             ProviderKind::DeepSeek => &[High, Max],
             ProviderKind::Kimi => &[Low, High, Max],
             ProviderKind::Minimax => &[Off, Adaptive],
-            ProviderKind::OpencodeGo => &[],
+            ProviderKind::OpencodeGo | ProviderKind::Muse => &[],
         }
     }
 
@@ -760,6 +791,8 @@ pub enum FormState {
         authorization_url: String,
         state_id: String,
         code_input: String,
+        /// Device-code flows (Muse) only: the code to enter on the page.
+        user_code: Option<String>,
     },
     OAuthExchanging,
     Failed(String),
@@ -1614,15 +1647,11 @@ mod form_field_tests {
         assert_eq!(ProviderKind::Codex.cycle_next(), ProviderKind::Minimax);
         assert_eq!(ProviderKind::Minimax.cycle_next(), ProviderKind::Kimi);
         assert_eq!(ProviderKind::Kimi.cycle_next(), ProviderKind::OpencodeGo);
-        assert_eq!(
-            ProviderKind::OpencodeGo.cycle_next(),
-            ProviderKind::Anthropic
-        );
+        assert_eq!(ProviderKind::OpencodeGo.cycle_next(), ProviderKind::Muse);
+        assert_eq!(ProviderKind::Muse.cycle_next(), ProviderKind::Anthropic);
         // prev direction
-        assert_eq!(
-            ProviderKind::Anthropic.cycle_prev(),
-            ProviderKind::OpencodeGo
-        );
+        assert_eq!(ProviderKind::Anthropic.cycle_prev(), ProviderKind::Muse);
+        assert_eq!(ProviderKind::Muse.cycle_prev(), ProviderKind::OpencodeGo);
         assert_eq!(ProviderKind::OpencodeGo.cycle_prev(), ProviderKind::Kimi);
         assert_eq!(ProviderKind::Kimi.cycle_prev(), ProviderKind::Minimax);
         assert_eq!(ProviderKind::Minimax.cycle_prev(), ProviderKind::Codex);
@@ -1630,6 +1659,34 @@ mod form_field_tests {
         assert_eq!(ProviderKind::OpenAi.cycle_prev(), ProviderKind::DeepSeek);
         assert_eq!(ProviderKind::DeepSeek.cycle_prev(), ProviderKind::Zai);
         assert_eq!(ProviderKind::Zai.cycle_prev(), ProviderKind::Anthropic);
+    }
+
+    #[test]
+    fn auth_kind_cycles_both_ways_through_every_kind() {
+        let mut k = AuthInputKind::Passthrough;
+        let mut seen = vec![];
+        for _ in 0..6 {
+            seen.push(k);
+            assert_eq!(k.cycle().cycle_back(), k);
+            k = k.cycle();
+        }
+        assert_eq!(k, AuthInputKind::Passthrough);
+        assert!(seen.contains(&AuthInputKind::LoginMuse));
+        assert!(AuthInputKind::LoginMuse.is_browser_login());
+        assert!(!AuthInputKind::Bearer.is_browser_login());
+    }
+
+    #[test]
+    fn muse_kind_prefills_meta_urls_and_offers_no_thinking_levels() {
+        assert_eq!(
+            ProviderKind::from_str_or_default("muse"),
+            ProviderKind::Muse
+        );
+        assert_eq!(
+            ProviderKind::Muse.default_urls(),
+            (Some("https://api.meta.ai"), Some("https://api.meta.ai/v1"))
+        );
+        assert!(ThinkingLevelInput::levels_for(ProviderKind::Muse).is_empty());
     }
 
     #[test]
@@ -1672,14 +1729,8 @@ mod form_field_tests {
     #[test]
     fn cycle_includes_opencode_go() {
         assert_eq!(ProviderKind::Kimi.cycle_next(), ProviderKind::OpencodeGo);
-        assert_eq!(
-            ProviderKind::OpencodeGo.cycle_next(),
-            ProviderKind::Anthropic
-        );
-        assert_eq!(
-            ProviderKind::Anthropic.cycle_prev(),
-            ProviderKind::OpencodeGo
-        );
+        assert_eq!(ProviderKind::OpencodeGo.cycle_next(), ProviderKind::Muse);
+        assert_eq!(ProviderKind::Muse.cycle_prev(), ProviderKind::OpencodeGo);
         assert_eq!(ProviderKind::OpencodeGo.cycle_prev(), ProviderKind::Kimi);
         assert_eq!(
             ProviderKind::from_str_or_default("opencode_go"),

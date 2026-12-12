@@ -1355,6 +1355,42 @@ fn draw_form_modal(f: &mut Frame, m: &ProviderFormModal) {
         }
         FormState::OAuthAwaitingCode {
             authorization_url,
+            user_code: Some(user_code),
+            ..
+        } => {
+            lines.push(Line::from(Span::styled(
+                "1. Open this page (your browser should have opened it):",
+                Style::default().add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(Span::styled(
+                authorization_url.clone(),
+                Style::default().fg(Color::Cyan),
+            )));
+            lines.push(Line::from(Span::styled(
+                "   (click anywhere in this modal to re-open, or copy the URL above)",
+                Style::default().fg(Color::DarkGray),
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "2. Sign in with your Meta account and enter this code:",
+                Style::default().add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(Span::styled(
+                format!("   {user_code}"),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "3. After you approve, press Enter here.",
+                Style::default().add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from("Enter: check approval  Esc: cancel"));
+        }
+        FormState::OAuthAwaitingCode {
+            authorization_url,
             code_input,
             ..
         } => {
@@ -2193,6 +2229,28 @@ mod tests {
         assert!(output.contains("https://api.anthropic.com"));
         assert!(output.contains("OpenAI URL:"));
         assert!(output.contains("https://api.openai.com/v1"));
+    }
+
+    #[test]
+    fn muse_device_login_shows_the_code_to_enter() {
+        let mut state = AppState::new();
+        let mut modal = crate::app::ProviderFormModal::new_for_add();
+        modal.kind = crate::app::ProviderKind::Muse;
+        modal.auth_kind = crate::app::AuthInputKind::LoginMuse;
+        modal.state = crate::app::FormState::OAuthAwaitingCode {
+            authorization_url: "https://auth.meta.com/oauth/device/".into(),
+            state_id: "s1".into(),
+            code_input: String::new(),
+            user_code: Some("ABCD-EFGH".into()),
+        };
+        state.modal = Modal::ProviderForm(modal);
+
+        let output = render_state(&state, 120, 40);
+
+        assert!(output.contains("https://auth.meta.com/oauth/device/"));
+        assert!(output.contains("ABCD-EFGH"));
+        assert!(output.contains("Enter: check approval"));
+        assert!(!output.contains("<paste here>"));
     }
 
     #[test]

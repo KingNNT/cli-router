@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use proxy::adapters::oauth::OAuthSessionStore;
+use proxy::adapters::oauth::muse::{MuseEndpoints, MuseSessionStore};
 use proxy::adapters::oauth::openai::OAuthSessionStore as OpenAiOAuthSessionStore;
 use proxy::adapters::providers::{LiveProvider, build_leaves, build_routing_provider};
 use proxy::adapters::quota::InMemoryQuota;
@@ -13,9 +14,9 @@ use proxy::application::ports::{
     ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort,
 };
 use proxy::application::use_cases::{
-    CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
-    GetStatus, GetUsageSummary, HandleMessages, StartAnthropicOAuth, StartOpenAiOAuth,
-    TestProvider, UpdateConfig,
+    CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus,
+    GetRecentRequests, GetStatus, GetUsageSummary, HandleMessages, StartAnthropicOAuth,
+    StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
 };
 use proxy::frameworks::AdminState;
 use rusqlite::Connection;
@@ -240,6 +241,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         request_read.clone(),
     ));
 
+    let muse_sessions = Arc::new(MuseSessionStore::new());
     let admin = AdminState {
         get_status: Arc::new(GetStatus::new(
             request_read.clone(),
@@ -258,6 +260,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         start_oauth: Arc::new(StartAnthropicOAuth::new(oauth_sessions.clone())),
         complete_oauth: Arc::new(CompleteAnthropicOAuth::new(
             oauth_sessions,
+            http.clone(),
+            cfg_lock.clone(),
+            config_repo.clone(),
+            live.clone(),
+        )),
+        start_muse_login: Arc::new(StartMuseLogin::new(
+            muse_sessions.clone(),
+            MuseEndpoints::default(),
+            http.clone(),
+        )),
+        complete_muse_login: Arc::new(CompleteMuseLogin::new(
+            muse_sessions,
+            MuseEndpoints::default(),
             http.clone(),
             cfg_lock.clone(),
             config_repo.clone(),

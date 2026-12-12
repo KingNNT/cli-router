@@ -115,6 +115,8 @@ pub struct CountTokensRequest {
         crate::frameworks::admin::oauth_complete_handler,
         crate::frameworks::admin::openai_oauth_start_handler,
         crate::frameworks::admin::openai_oauth_complete_handler,
+        crate::frameworks::admin::muse_login_start_handler,
+        crate::frameworks::admin::muse_login_complete_handler,
     ),
     components(
         schemas(

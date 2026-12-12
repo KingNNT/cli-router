@@ -60,7 +60,10 @@ pub fn quirks_for(
             rename_max_tokens: true,
             ..Quirks::none()
         },
-        ProviderKind::Anthropic | ProviderKind::Zai | ProviderKind::OpencodeGo => Quirks::none(),
+        ProviderKind::Anthropic
+        | ProviderKind::Zai
+        | ProviderKind::OpencodeGo
+        | ProviderKind::Muse => Quirks::none(),
         // Codex is bespoke and never built as an UpstreamProvider.
         ProviderKind::Codex => Quirks::none(),
     }
@@ -89,6 +92,7 @@ pub fn default_urls(kind: ProviderKind) -> (Option<&'static str>, Option<&'stati
             Some("https://opencode.ai/zen/go"),
             Some("https://opencode.ai/zen/go/v1"),
         ),
+        ProviderKind::Muse => (Some("https://api.meta.ai"), Some("https://api.meta.ai/v1")),
     }
 }
 
@@ -965,6 +969,10 @@ mod tests {
 
     #[test]
     fn opencode_go_preset_serves_both_bases_and_seeds_rules() {
+        assert_eq!(
+            default_urls(ProviderKind::Muse),
+            (Some("https://api.meta.ai"), Some("https://api.meta.ai/v1"))
+        );
         let (anthropic, openai) = default_urls(ProviderKind::OpencodeGo);
         assert_eq!(anthropic, Some("https://opencode.ai/zen/go"));
         assert_eq!(openai, Some("https://opencode.ai/zen/go/v1"));

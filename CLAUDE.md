@@ -10,8 +10,8 @@ A Rust workspace named **`cli-router`** with **3 binary apps** and **2 library c
   `~/.local/share/opencode/opencode.db`, Claude Code's JSONL session files, and Codex CLI's
   rollout JSONL files at `~/.codex/sessions/`, then renders token/cost usage as a
   ccusage-style dashboard. Menu-driven, not argv-driven. Has both `lib` and `bin` targets.
-- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax). Multi-provider routing with glob-based model matching, `provider/model` namespace overrides, round-robin load balancing with 429 cooldown, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts both Anthropic (`POST /v1/messages`) and OpenAI (`POST /v1/chat/completions`) formats, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI.
-- **`proxy-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config, manage providers, test connectivity, and initiate OAuth flows (Anthropic and OpenAI).
+- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Multi-provider routing with glob-based model matching, `provider/model` namespace overrides, round-robin load balancing with 429 cooldown, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts both Anthropic (`POST /v1/messages`) and OpenAI (`POST /v1/chat/completions`) formats, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI.
+- **`proxy-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config, manage providers, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
 
 Shared libraries:
 - **`shared`** — domain types, ports, and pricing adapters used by both apps.
@@ -147,7 +147,8 @@ crates/
     │   │                        DeepSeekAccountUsage, CodexAccountUsage,
     │   │                        MinimaxAccountUsage, KimiAccountUsage,
     │   │                        OpencodeGoAccountUsage, NoopAccountUsage
-    │   ├── oauth/      anthropic (PKCE flow), openai (OAuth flow)
+    │   ├── oauth/      anthropic (PKCE flow), openai (OAuth flow),
+    │   │               muse (Meta device-code login → minted bearer key)
     │   ├── storage/    SqliteRequestLogRepository, DbConfigRepository
     │   │               (SQLite-backed config, single source of truth),
     │   │               schema migrations
@@ -157,7 +158,7 @@ crates/
     │   │                 stream_wrap
     │   └── quota/      quota enforcement
     ├── config.rs        config types (ProviderKind: anthropic, zai, deepseek,
-    │                   openai, codex, minimax, kimi; AuthConfig: Passthrough, ApiKey,
+    │                   openai, codex, minimax, kimi, opencode_go, muse; AuthConfig: Passthrough, ApiKey,
     │                   Bearer, AnthropicOAuth, OpenAiOAuth, CodexAuto; routing rules;
     │                   docs_port, docs_enabled; per-provider
     │                   thinking_level/thinking_force and thinking_mode fields.
@@ -269,5 +270,6 @@ Detailed conventions live in `.claude/rules/`:
 - **MiniMax thinking mode config** — plan `docs/superpowers/plans/2026-06-05-minimax-thinking-mode-config.md`.
 - **Codex usage source** — spec `docs/superpowers/specs/2026-08-08-codex-usage-source-design.md`, plan `docs/superpowers/plans/2026-08-08-codex-usage-source.md`.
 - **OpenCode Go provider** — spec `docs/superpowers/specs/2026-08-14-opencode-go-provider-design.md`, plan `docs/superpowers/plans/2026-08-14-opencode-go-provider.md`.
+- **Muse Code provider (device login)** — spec `docs/superpowers/specs/2026-12-11-muse-provider-design.md`.
 
 Consult these for motivation before changing data shapes, ring boundaries, or proxy contracts.

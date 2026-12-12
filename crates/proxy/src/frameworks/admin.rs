@@ -7,15 +7,15 @@
 
 use crate::application::errors::ProxyError;
 use crate::application::use_cases::{
-    CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetAccountUsage, GetConfig, GetQuotaStatus,
-    GetRecentRequests, GetStatus, GetUsageSummary, StartAnthropicOAuth, StartOpenAiOAuth,
-    TestProvider, UpdateConfig,
+    CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetAccountUsage, GetConfig,
+    GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, StartAnthropicOAuth,
+    StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
 };
 use axum::extract::{FromRef, Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use proxy_admin_api::{
-    AccountUsageResponse, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload,
+    AccountUsageResponse, ApiError, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload,
     QuotaStatusListDto, RecentRequestsResponse, StartOAuthRequest, StartOAuthResponse,
     StatusResponse, TestProviderRequest, TestProviderResponse, UsageSummaryResponse,
 };
@@ -33,6 +33,8 @@ pub struct AdminState {
     pub complete_oauth: Arc<CompleteAnthropicOAuth>,
     pub start_openai_oauth: Arc<StartOpenAiOAuth>,
     pub complete_openai_oauth: Arc<CompleteOpenAiOAuth>,
+    pub start_muse_login: Arc<StartMuseLogin>,
+    pub complete_muse_login: Arc<CompleteMuseLogin>,
     pub usage_summary: Arc<GetUsageSummary>,
     pub quota_status: Arc<GetQuotaStatus>,
     pub account_usage: Arc<GetAccountUsage>,
@@ -74,6 +76,11 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route(
             "/admin/oauth/openai/complete",
             post(openai_oauth_complete_handler),
+        )
+        .route("/admin/oauth/muse/start", post(muse_login_start_handler))
+        .route(
+            "/admin/oauth/muse/complete",
+            post(muse_login_complete_handler),
         )
         .with_state(state)
 }
@@ -259,6 +266,48 @@ async fn openai_oauth_complete_handler(
     Json(req): Json<CompleteOAuthRequest>,
 ) -> Json<CompleteOAuthResponse> {
     Json(s.complete_openai_oauth.execute(req).await)
+}
+
+#[utoipa::path(
+    post,
+    path = "/admin/oauth/muse/start",
+    request_body = StartOAuthRequest,
+    responses(
+        (status = 200, description = "Device login started: open `authorization_url` and enter `user_code`", body = StartOAuthResponse),
+        (status = 502, description = "Meta refused or was unreachable", body = ApiError),
+    ),
+    tag = "OAuth"
+)]
+async fn muse_login_start_handler(
+    State(s): State<AdminState>,
+    Json(_req): Json<StartOAuthRequest>,
+) -> Result<Json<StartOAuthResponse>, (axum::http::StatusCode, Json<ApiError>)> {
+    s.start_muse_login
+        .execute()
+        .await
+        .map(Json)
+        .map_err(|error| {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                Json(ApiError { error }),
+            )
+        })
+}
+
+#[utoipa::path(
+    post,
+    path = "/admin/oauth/muse/complete",
+    request_body = CompleteOAuthRequest,
+    responses(
+        (status = 200, description = "Device login result; `pending` means not approved yet", body = CompleteOAuthResponse),
+    ),
+    tag = "OAuth"
+)]
+async fn muse_login_complete_handler(
+    State(s): State<AdminState>,
+    Json(req): Json<CompleteOAuthRequest>,
+) -> Json<CompleteOAuthResponse> {
+    Json(s.complete_muse_login.execute(req).await)
 }
 
 #[utoipa::path(

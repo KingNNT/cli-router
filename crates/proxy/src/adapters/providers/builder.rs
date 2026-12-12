@@ -279,7 +279,9 @@ pub fn build_account_usage(
                     let token = resolve_auth_token(&p.auth);
                     Arc::new(DeepSeekAccountUsage::new(p.name.clone(), token))
                 }
-                ProviderKind::OpenAi => Arc::new(super::account_usage::noop::NoopAccountUsage),
+                ProviderKind::OpenAi | ProviderKind::Muse => {
+                    Arc::new(super::account_usage::noop::NoopAccountUsage)
+                }
                 ProviderKind::Codex => Arc::new(CodexAccountUsage::new(
                     p.name.clone(),
                     p.openai_base_url.clone(),

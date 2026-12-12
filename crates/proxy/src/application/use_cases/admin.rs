@@ -328,6 +328,7 @@ impl StartAnthropicOAuth {
         let state_id = codes.state.clone();
         self.sessions.insert(codes);
         proxy_admin_api::StartOAuthResponse {
+            user_code: None,
             authorization_url: url,
             state_id,
         }
@@ -340,6 +341,154 @@ pub struct CompleteAnthropicOAuth {
     config: Arc<RwLock<Config>>,
     config_repo: Arc<dyn ConfigRepository>,
     live: Arc<crate::adapters::providers::LiveProvider>,
+}
+
+// ---- Device login (Meta Muse Code) ----
+
+/// Begins a Muse Code device login: asks Meta for a user code the user
+/// approves in the browser with their web account.
+pub struct StartMuseLogin {
+    sessions: Arc<crate::adapters::oauth::muse::MuseSessionStore>,
+    endpoints: crate::adapters::oauth::muse::MuseEndpoints,
+    http: reqwest::Client,
+}
+
+impl StartMuseLogin {
+    pub fn new(
+        sessions: Arc<crate::adapters::oauth::muse::MuseSessionStore>,
+        endpoints: crate::adapters::oauth::muse::MuseEndpoints,
+        http: reqwest::Client,
+    ) -> Self {
+        Self {
+            sessions,
+            endpoints,
+            http,
+        }
+    }
+
+    /// `Err` carries a user-facing reason (Meta unreachable or refusing).
+    pub async fn execute(&self) -> Result<proxy_admin_api::StartOAuthResponse, String> {
+        let auth = crate::adapters::oauth::muse::start_device(&self.http, &self.endpoints)
+            .await
+            .map_err(|e| e.to_string())?;
+        let state_id = self.sessions.insert(&auth);
+        Ok(proxy_admin_api::StartOAuthResponse {
+            authorization_url: auth.verification_url,
+            state_id,
+            user_code: Some(auth.user_code),
+        })
+    }
+}
+
+/// Checks a started Muse login once. When approved, mints the subscription's
+/// API key and stores it on the named provider as `bearer`.
+pub struct CompleteMuseLogin {
+    sessions: Arc<crate::adapters::oauth::muse::MuseSessionStore>,
+    endpoints: crate::adapters::oauth::muse::MuseEndpoints,
+    http: reqwest::Client,
+    config: Arc<RwLock<Config>>,
+    config_repo: Arc<dyn ConfigRepository>,
+    live: Arc<crate::adapters::providers::LiveProvider>,
+}
+
+impl CompleteMuseLogin {
+    pub fn new(
+        sessions: Arc<crate::adapters::oauth::muse::MuseSessionStore>,
+        endpoints: crate::adapters::oauth::muse::MuseEndpoints,
+        http: reqwest::Client,
+        config: Arc<RwLock<Config>>,
+        config_repo: Arc<dyn ConfigRepository>,
+        live: Arc<crate::adapters::providers::LiveProvider>,
+    ) -> Self {
+        Self {
+            sessions,
+            endpoints,
+            http,
+            config,
+            config_repo,
+            live,
+        }
+    }
+
+    pub async fn execute(
+        &self,
+        req: proxy_admin_api::CompleteOAuthRequest,
+    ) -> proxy_admin_api::CompleteOAuthResponse {
+        use crate::adapters::oauth::muse::{PollOutcome, mint_key, poll_token};
+
+        let fail = |error: String| proxy_admin_api::CompleteOAuthResponse {
+            success: false,
+            error: Some(error),
+            config: None,
+            pending: false,
+        };
+        if !self
+            .config
+            .read()
+            .expect("config rwlock poisoned")
+            .providers
+            .iter()
+            .any(|p| p.name == req.provider_name)
+        {
+            return fail(format!(
+                "provider '{}' not in current config",
+                req.provider_name
+            ));
+        }
+        let device_code = match self.sessions.device_code(&req.state_id) {
+            Ok(c) => c,
+            Err(e) => return fail(e.to_string()),
+        };
+        let account_token = match poll_token(&self.http, &self.endpoints, &device_code).await {
+            Ok(PollOutcome::Approved(t)) => t,
+            Ok(PollOutcome::Pending) => {
+                return proxy_admin_api::CompleteOAuthResponse {
+                    success: false,
+                    error: Some("not approved yet — approve in the browser, then retry".into()),
+                    config: None,
+                    pending: true,
+                };
+            }
+            Err(e) => {
+                self.sessions.remove(&req.state_id);
+                return fail(e.to_string());
+            }
+        };
+        // The device code is spent once approved, whatever the mint does.
+        self.sessions.remove(&req.state_id);
+        let key = match mint_key(&self.http, &self.endpoints, &account_token).await {
+            Ok(k) => k,
+            Err(e) => return fail(e.to_string()),
+        };
+
+        let (new_payload, new_cfg) = {
+            let mut cur = self.config.write().expect("config rwlock poisoned");
+            let Some(prov) = cur
+                .providers
+                .iter_mut()
+                .find(|p| p.name == req.provider_name)
+            else {
+                return fail(format!(
+                    "provider '{}' not in current config",
+                    req.provider_name
+                ));
+            };
+            prov.auth = AuthConfig::Bearer { value: key };
+            (config_to_payload(&cur), cur.clone())
+        };
+        if let Err(e) = self.config_repo.save(&new_cfg) {
+            return fail(format!("save config: {e}"));
+        }
+        if let Err(e) = self.live.reload(&new_cfg, self.http.clone()) {
+            return fail(format!("provider rebuild: {e}"));
+        }
+        proxy_admin_api::CompleteOAuthResponse {
+            success: true,
+            error: None,
+            config: Some(new_payload),
+            pending: false,
+        }
+    }
 }
 
 // ---- OAuth (OpenAI / Codex) ----
@@ -364,6 +513,7 @@ impl StartOpenAiOAuth {
             Err(_) => "No ~/.codex/auth.json found. Run `codex login` in your terminal first.",
         };
         proxy_admin_api::StartOAuthResponse {
+            user_code: None,
             authorization_url: msg.to_string(),
             state_id: String::new(),
         }
@@ -405,6 +555,7 @@ impl CompleteOpenAiOAuth {
             Ok(t) => t,
             Err(e) => {
                 return proxy_admin_api::CompleteOAuthResponse {
+                    pending: false,
                     success: false,
                     error: Some(format!("{e}")),
                     config: None,
@@ -422,6 +573,7 @@ impl CompleteOpenAiOAuth {
                 Some(p) => p,
                 None => {
                     return proxy_admin_api::CompleteOAuthResponse {
+                        pending: false,
                         success: false,
                         error: Some(format!(
                             "provider '{}' not in current config",
@@ -450,6 +602,7 @@ impl CompleteOpenAiOAuth {
         // Write back to DB.
         if let Err(e) = self.config_repo.save(&new_cfg_clone) {
             return proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
                 success: false,
                 error: Some(format!("save config: {e}")),
                 config: None,
@@ -458,12 +611,14 @@ impl CompleteOpenAiOAuth {
         // Hot reload providers so the new token is used immediately.
         if let Err(e) = self.live.reload(&new_cfg_clone, self.http.clone()) {
             return proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
                 success: false,
                 error: Some(format!("provider rebuild: {e}")),
                 config: None,
             };
         }
         proxy_admin_api::CompleteOAuthResponse {
+            pending: false,
             success: true,
             error: None,
             config: Some(new_payload),
@@ -496,6 +651,7 @@ impl CompleteAnthropicOAuth {
             Some(c) => c,
             None => {
                 return proxy_admin_api::CompleteOAuthResponse {
+                    pending: false,
                     success: false,
                     error: Some("unknown or expired state_id".into()),
                     config: None,
@@ -519,6 +675,7 @@ impl CompleteAnthropicOAuth {
             Ok(t) => t,
             Err(e) => {
                 return proxy_admin_api::CompleteOAuthResponse {
+                    pending: false,
                     success: false,
                     error: Some(format!("{e}")),
                     config: None,
@@ -537,6 +694,7 @@ impl CompleteAnthropicOAuth {
                 Some(p) => p,
                 None => {
                     return proxy_admin_api::CompleteOAuthResponse {
+                        pending: false,
                         success: false,
                         error: Some(format!(
                             "provider '{}' not in current config",
@@ -565,6 +723,7 @@ impl CompleteAnthropicOAuth {
         // Write back to DB.
         if let Err(e) = self.config_repo.save(&new_cfg_clone) {
             return proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
                 success: false,
                 error: Some(format!("save config: {e}")),
                 config: None,
@@ -573,12 +732,14 @@ impl CompleteAnthropicOAuth {
         // Hot reload providers so the new bearer token is used immediately.
         if let Err(e) = self.live.reload(&new_cfg_clone, self.http.clone()) {
             return proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
                 success: false,
                 error: Some(format!("provider rebuild: {e}")),
                 config: None,
             };
         }
         proxy_admin_api::CompleteOAuthResponse {
+            pending: false,
             success: true,
             error: None,
             config: Some(new_payload),
@@ -925,6 +1086,7 @@ fn kind_to_str(k: ProviderKind) -> &'static str {
         ProviderKind::Minimax => "minimax",
         ProviderKind::Kimi => "kimi",
         ProviderKind::OpencodeGo => "opencode_go",
+        ProviderKind::Muse => "muse",
     }
 }
 
@@ -938,6 +1100,7 @@ fn str_to_kind(s: &str) -> Result<ProviderKind, ProxyError> {
         "minimax" => Ok(ProviderKind::Minimax),
         "kimi" | "moonshot" => Ok(ProviderKind::Kimi),
         "opencode_go" | "opencode-go" => Ok(ProviderKind::OpencodeGo),
+        "muse" => Ok(ProviderKind::Muse),
         other => Err(ProxyError::BadRequest(format!(
             "unknown provider kind: {other}"
         ))),
