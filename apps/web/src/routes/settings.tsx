@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useConfig, useUpdateSettings } from "@/api/queries";
+import { useConfig, useStatus, useUpdateSettings } from "@/api/queries";
 import type { components } from "@/api/schema";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { SaveBar } from "@/components/SaveBar";
@@ -47,8 +47,10 @@ function portError(port: string) {
 
 export function SettingsScreen() {
   const config = useConfig();
+  const status = useStatus();
   const update = useUpdateSettings();
   const [restart, setRestart] = useState<Restart | null>(null);
+  const managed = status.data?.managed_by_container === true;
 
   const server = useMemo(
     () => (config.data ? toDraft(config.data) : null),
@@ -116,6 +118,12 @@ export function SettingsScreen() {
         <p className="text-muted-foreground text-sm">Loading…</p>
       )}
 
+      {managed && (
+        <p className="text-muted-foreground text-sm">
+          Port and database paths are managed by the Docker setup.
+        </p>
+      )}
+
       {draft && (
         <div className="grid max-w-xl gap-4">
           <Field label="Port" error={error}>
@@ -125,6 +133,7 @@ export function SettingsScreen() {
                 aria-describedby={describedBy}
                 type="number"
                 value={draft.port}
+                disabled={managed}
                 onChange={(e) => change({ port: e.target.value })}
               />
             )}
@@ -138,6 +147,7 @@ export function SettingsScreen() {
                 id={id}
                 aria-describedby={describedBy}
                 value={draft.proxyDb}
+                disabled={managed}
                 onChange={(e) => change({ proxyDb: e.target.value })}
               />
             )}
@@ -151,6 +161,7 @@ export function SettingsScreen() {
                 id={id}
                 aria-describedby={describedBy}
                 value={draft.pricingDb}
+                disabled={managed}
                 onChange={(e) => change({ pricingDb: e.target.value })}
               />
             )}
