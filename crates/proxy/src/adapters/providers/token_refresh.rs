@@ -34,6 +34,51 @@ pub fn spawn(
     })
 }
 
+/// Write refreshed tokens into `name`'s auth, but only if it still holds the
+/// auth variant the refresh was started for (an admin edit may have switched
+/// the provider to another auth type, or removed it, while the refresh was in
+/// flight). Returns `false` — nothing written — in that case.
+fn apply_refreshed_auth(
+    cfg: &mut crate::config::Config,
+    name: &str,
+    kind: &OAuthKind,
+    access_token: String,
+    refresh_token: Option<String>,
+    old_rt: &str,
+    expires_at_ms: u64,
+) -> bool {
+    let Some(prov) = cfg.providers.iter_mut().find(|p| p.name == name) else {
+        return false;
+    };
+    let still_matches = matches!(
+        (kind, &prov.auth),
+        (OAuthKind::Anthropic, AuthConfig::AnthropicOAuth { .. })
+            | (OAuthKind::OpenAi, AuthConfig::OpenAiOAuth { .. })
+            | (OAuthKind::CodexAuto, AuthConfig::CodexAuto)
+    );
+    if !still_matches {
+        return false;
+    }
+    prov.auth = match kind {
+        OAuthKind::Anthropic => AuthConfig::AnthropicOAuth {
+            access_token,
+            refresh_token: refresh_token.unwrap_or_else(|| old_rt.to_string()),
+            expires_at_ms,
+        },
+        OAuthKind::OpenAi => AuthConfig::OpenAiOAuth {
+            access_token,
+            refresh_token: refresh_token.unwrap_or_else(|| old_rt.to_string()),
+            expires_at_ms,
+        },
+        OAuthKind::CodexAuto => AuthConfig::OpenAiOAuth {
+            access_token,
+            refresh_token: refresh_token.unwrap_or_default(),
+            expires_at_ms,
+        },
+    };
+    true
+}
+
 enum OAuthKind {
     Anthropic,
     OpenAi,
@@ -283,24 +328,20 @@ async fn refresh_expiring(
                     return;
                 }
             };
-            if let Some(prov) = cfg.providers.iter_mut().find(|p| p.name == name) {
-                prov.auth = match kind {
-                    OAuthKind::Anthropic => AuthConfig::AnthropicOAuth {
-                        access_token,
-                        refresh_token: refresh_token.clone().unwrap_or(old_rt.clone()),
-                        expires_at_ms,
-                    },
-                    OAuthKind::OpenAi => AuthConfig::OpenAiOAuth {
-                        access_token,
-                        refresh_token: refresh_token.clone().unwrap_or(old_rt.clone()),
-                        expires_at_ms,
-                    },
-                    OAuthKind::CodexAuto => AuthConfig::OpenAiOAuth {
-                        access_token,
-                        refresh_token: refresh_token.clone().unwrap_or_default(),
-                        expires_at_ms,
-                    },
-                };
+            if !apply_refreshed_auth(
+                &mut cfg,
+                &name,
+                &kind,
+                access_token,
+                refresh_token,
+                &old_rt,
+                expires_at_ms,
+            ) {
+                tracing::warn!(
+                    provider = %name,
+                    "background refresh: provider removed or auth type changed mid-refresh — skipping"
+                );
+                continue;
             }
 
             // Persist to DB — skip for CodexAuto (CodexAuto never writes
@@ -329,6 +370,136 @@ async fn refresh_expiring(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cfg_with_auth(auth: AuthConfig) -> crate::config::Config {
+        crate::config::Config {
+            port: 8787,
+            proxy_db: std::path::PathBuf::from("/tmp/proxy.db"),
+            pricing_db: std::path::PathBuf::from("/tmp/pricing.db"),
+            providers: vec![crate::config::ProviderConfig {
+                thinking_level: crate::config::ThinkingLevel::Unset,
+                thinking_force: false,
+                name: "p".into(),
+                kind: crate::config::ProviderKind::Anthropic,
+                auth,
+                anthropic_base_url: None,
+                openai_base_url: None,
+                thinking_mode: crate::config::ThinkingMode::SplitOnly,
+                format_mode: crate::config::FormatMode::Both,
+                max_concurrent: None,
+                sanitize_empty_tools: false,
+                mode: crate::config::ProviderMode::Enabled,
+                model_formats: None,
+            }],
+            routing: vec![],
+            affinity: Default::default(),
+            quota: vec![],
+        }
+    }
+
+    fn anthropic_oauth(token: &str) -> AuthConfig {
+        AuthConfig::AnthropicOAuth {
+            access_token: token.into(),
+            refresh_token: "rt".into(),
+            expires_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn refreshed_tokens_overwrite_matching_oauth_variant() {
+        let mut cfg = cfg_with_auth(anthropic_oauth("old"));
+        let applied = apply_refreshed_auth(
+            &mut cfg,
+            "p",
+            &OAuthKind::Anthropic,
+            "new".into(),
+            None,
+            "rt",
+            99,
+        );
+        assert!(applied);
+        match &cfg.providers[0].auth {
+            AuthConfig::AnthropicOAuth {
+                access_token,
+                refresh_token,
+                expires_at_ms,
+            } => {
+                assert_eq!(access_token, "new");
+                assert_eq!(refresh_token, "rt");
+                assert_eq!(*expires_at_ms, 99);
+            }
+            other => panic!("unexpected auth {other:?}"),
+        }
+    }
+
+    #[test]
+    fn refreshed_tokens_skip_provider_whose_auth_type_changed() {
+        let mut cfg = cfg_with_auth(AuthConfig::ApiKey { value: "k".into() });
+        let applied = apply_refreshed_auth(
+            &mut cfg,
+            "p",
+            &OAuthKind::Anthropic,
+            "new".into(),
+            None,
+            "rt",
+            99,
+        );
+        assert!(!applied);
+        assert!(matches!(
+            &cfg.providers[0].auth,
+            AuthConfig::ApiKey { value } if value == "k"
+        ));
+    }
+
+    #[test]
+    fn refreshed_openai_tokens_skip_anthropic_oauth() {
+        let mut cfg = cfg_with_auth(anthropic_oauth("old"));
+        assert!(!apply_refreshed_auth(
+            &mut cfg,
+            "p",
+            &OAuthKind::OpenAi,
+            "new".into(),
+            None,
+            "rt",
+            99,
+        ));
+        assert!(matches!(
+            &cfg.providers[0].auth,
+            AuthConfig::AnthropicOAuth { access_token, .. } if access_token == "old"
+        ));
+    }
+
+    #[test]
+    fn codex_auto_refresh_still_writes_openai_oauth_in_memory() {
+        let mut cfg = cfg_with_auth(AuthConfig::CodexAuto);
+        assert!(apply_refreshed_auth(
+            &mut cfg,
+            "p",
+            &OAuthKind::CodexAuto,
+            "new".into(),
+            None,
+            "",
+            99,
+        ));
+        assert!(matches!(
+            &cfg.providers[0].auth,
+            AuthConfig::OpenAiOAuth { access_token, .. } if access_token == "new"
+        ));
+    }
+
+    #[test]
+    fn refreshed_tokens_skip_missing_provider() {
+        let mut cfg = cfg_with_auth(anthropic_oauth("old"));
+        assert!(!apply_refreshed_auth(
+            &mut cfg,
+            "gone",
+            &OAuthKind::Anthropic,
+            "new".into(),
+            None,
+            "rt",
+            99,
+        ));
+    }
     use crate::adapters::oauth::anthropic::OAuthError;
 
     #[test]

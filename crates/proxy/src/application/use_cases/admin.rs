@@ -246,6 +246,31 @@ fn commit_locked(
     Ok(())
 }
 
+/// Set `provider`'s auth, persist, and hot-reload — all under one config write
+/// guard so no other writer (background refresh, config patch) can interleave.
+/// The in-memory auth is updated even if the save or reload then fails, as
+/// before this was serialized.
+fn commit_provider_auth(
+    config: &RwLock<Config>,
+    repo: &dyn ConfigRepository,
+    live: &crate::adapters::providers::LiveProvider,
+    http: &reqwest::Client,
+    provider: &str,
+    auth: AuthConfig,
+) -> Result<ConfigPayload, String> {
+    let mut cur = config.write().expect("config rwlock poisoned");
+    let prov = cur
+        .providers
+        .iter_mut()
+        .find(|p| p.name == provider)
+        .ok_or_else(|| format!("provider '{provider}' not in current config"))?;
+    prov.auth = auth;
+    repo.save(&cur).map_err(|e| format!("save config: {e}"))?;
+    live.reload(&cur, http.clone())
+        .map_err(|e| format!("provider rebuild: {e}"))?;
+    Ok(config_to_payload(&cur))
+}
+
 // ---- PatchConfig ----
 
 /// One section-scoped change to the config.
@@ -327,7 +352,12 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
                 .find(|p| p.name == name)
                 .ok_or_else(|| ProxyError::BadRequest(format!("provider '{name}' not found")))?;
             let mut provider = req.provider;
-            if req.keep_stored_auth {
+            // Changing the auth *type* always replaces the auth block;
+            // `keep_stored_auth` only protects same-type secrets (e.g.
+            // refreshed OAuth tokens) from a stale client copy.
+            if req.keep_stored_auth
+                && std::mem::discriminant(&provider.auth) == std::mem::discriminant(&slot.auth)
+            {
                 provider.auth = std::mem::take(&mut slot.auth);
             }
             *slot = provider;
@@ -594,32 +624,24 @@ impl CompleteMuseLogin {
             Err(e) => return fail(e.to_string()),
         };
 
-        let (new_payload, new_cfg) = {
-            let mut cur = self.config.write().expect("config rwlock poisoned");
-            let Some(prov) = cur
-                .providers
-                .iter_mut()
-                .find(|p| p.name == req.provider_name)
-            else {
-                return fail(format!(
-                    "provider '{}' not in current config",
-                    req.provider_name
-                ));
-            };
-            prov.auth = AuthConfig::Bearer { value: key };
-            (config_to_payload(&cur), cur.clone())
-        };
-        if let Err(e) = self.config_repo.save(&new_cfg) {
-            return fail(format!("save config: {e}"));
-        }
-        if let Err(e) = self.live.reload(&new_cfg, self.http.clone()) {
-            return fail(format!("provider rebuild: {e}"));
-        }
-        proxy_admin_api::CompleteOAuthResponse {
-            success: true,
-            error: None,
-            config: Some(new_payload),
-            pending: false,
+        // Persist the minted key as Bearer auth and reload, all under one
+        // config write guard.
+        let auth = AuthConfig::Bearer { value: key };
+        match commit_provider_auth(
+            &self.config,
+            self.config_repo.as_ref(),
+            &self.live,
+            &self.http,
+            &req.provider_name,
+            auth,
+        ) {
+            Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
+                success: true,
+                error: None,
+                config: Some(payload),
+            },
+            Err(e) => fail(e),
         }
     }
 }
@@ -696,65 +718,41 @@ impl CompleteOpenAiOAuth {
             }
         };
 
-        let (new_payload, new_cfg_clone) = {
-            let mut cur = self.config.write().expect("config rwlock poisoned");
-            let prov = match cur
-                .providers
-                .iter_mut()
-                .find(|p| p.name == req.provider_name)
-            {
-                Some(p) => p,
-                None => {
-                    return proxy_admin_api::CompleteOAuthResponse {
-                        pending: false,
-                        success: false,
-                        error: Some(format!(
-                            "provider '{}' not in current config",
-                            req.provider_name
-                        )),
-                        config: None,
-                    };
-                }
-            };
-            let expires_at_ms = {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let expires_in_ms = tokens.expires_in.unwrap_or(3600) * 1000;
-                now_ms + expires_in_ms
-            };
-            prov.auth = AuthConfig::OpenAiOAuth {
-                access_token: tokens.access_token.clone(),
-                refresh_token: tokens.refresh_token.clone().unwrap_or_default(),
-                expires_at_ms,
-            };
-            (config_to_payload(&cur), cur.clone())
+        let expires_at_ms = {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let expires_in_ms = tokens.expires_in.unwrap_or(3600) * 1000;
+            now_ms + expires_in_ms
         };
-
-        // Write back to DB.
-        if let Err(e) = self.config_repo.save(&new_cfg_clone) {
-            return proxy_admin_api::CompleteOAuthResponse {
+        let auth = AuthConfig::OpenAiOAuth {
+            access_token: tokens.access_token.clone(),
+            refresh_token: tokens.refresh_token.clone().unwrap_or_default(),
+            expires_at_ms,
+        };
+        // Persist and hot-reload under the same write guard so the new token
+        // is used immediately and can't interleave with other config writers.
+        match commit_provider_auth(
+            &self.config,
+            self.config_repo.as_ref(),
+            &self.live,
+            &self.http,
+            &req.provider_name,
+            auth,
+        ) {
+            Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
+                success: true,
+                error: None,
+                config: Some(payload),
+            },
+            Err(e) => proxy_admin_api::CompleteOAuthResponse {
                 pending: false,
                 success: false,
-                error: Some(format!("save config: {e}")),
+                error: Some(e),
                 config: None,
-            };
-        }
-        // Hot reload providers so the new token is used immediately.
-        if let Err(e) = self.live.reload(&new_cfg_clone, self.http.clone()) {
-            return proxy_admin_api::CompleteOAuthResponse {
-                pending: false,
-                success: false,
-                error: Some(format!("provider rebuild: {e}")),
-                config: None,
-            };
-        }
-        proxy_admin_api::CompleteOAuthResponse {
-            pending: false,
-            success: true,
-            error: None,
-            config: Some(new_payload),
+            },
         }
     }
 }
@@ -815,67 +813,42 @@ impl CompleteAnthropicOAuth {
                 };
             }
         };
-        // Persist: update the named provider's auth to Bearer + capture new
-        // config snapshot for the response and reload.
-        let (new_payload, new_cfg_clone) = {
-            let mut cur = self.config.write().expect("config rwlock poisoned");
-            let prov = match cur
-                .providers
-                .iter_mut()
-                .find(|p| p.name == req.provider_name)
-            {
-                Some(p) => p,
-                None => {
-                    return proxy_admin_api::CompleteOAuthResponse {
-                        pending: false,
-                        success: false,
-                        error: Some(format!(
-                            "provider '{}' not in current config",
-                            req.provider_name
-                        )),
-                        config: None,
-                    };
-                }
-            };
-            // Compute expires_at_ms: now + expires_in (default 8 hours).
-            let expires_at_ms = {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let expires_in_ms = tokens.expires_in.unwrap_or(28800) * 1000;
-                now_ms + expires_in_ms
-            };
-            prov.auth = AuthConfig::AnthropicOAuth {
-                access_token: tokens.access_token.clone(),
-                refresh_token: tokens.refresh_token.clone().unwrap_or_default(),
-                expires_at_ms,
-            };
-            (config_to_payload(&cur), cur.clone())
+        // Compute expires_at_ms: now + expires_in (default 8 hours).
+        let expires_at_ms = {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let expires_in_ms = tokens.expires_in.unwrap_or(28800) * 1000;
+            now_ms + expires_in_ms
         };
-        // Write back to DB.
-        if let Err(e) = self.config_repo.save(&new_cfg_clone) {
-            return proxy_admin_api::CompleteOAuthResponse {
+        let auth = AuthConfig::AnthropicOAuth {
+            access_token: tokens.access_token.clone(),
+            refresh_token: tokens.refresh_token.clone().unwrap_or_default(),
+            expires_at_ms,
+        };
+        // Persist and hot-reload under the same write guard so the new token
+        // is used immediately and can't interleave with other config writers.
+        match commit_provider_auth(
+            &self.config,
+            self.config_repo.as_ref(),
+            &self.live,
+            &self.http,
+            &req.provider_name,
+            auth,
+        ) {
+            Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
+                success: true,
+                error: None,
+                config: Some(payload),
+            },
+            Err(e) => proxy_admin_api::CompleteOAuthResponse {
                 pending: false,
                 success: false,
-                error: Some(format!("save config: {e}")),
+                error: Some(e),
                 config: None,
-            };
-        }
-        // Hot reload providers so the new bearer token is used immediately.
-        if let Err(e) = self.live.reload(&new_cfg_clone, self.http.clone()) {
-            return proxy_admin_api::CompleteOAuthResponse {
-                pending: false,
-                success: false,
-                error: Some(format!("provider rebuild: {e}")),
-                config: None,
-            };
-        }
-        proxy_admin_api::CompleteOAuthResponse {
-            pending: false,
-            success: true,
-            error: None,
-            config: Some(new_payload),
+            },
         }
     }
 }
@@ -2496,10 +2469,65 @@ mod tests {
             let err = uc
                 .execute(ConfigPatch::DeleteProvider("a".into()))
                 .unwrap_err();
-            let _ = bad_request(err);
+            let msg = bad_request(err);
+            assert!(msg.contains("referenced by routing rule"), "{msg}");
             let cfg = config.read().unwrap();
             assert_eq!(cfg.providers.len(), 2);
             assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn delete_provider_referenced_as_fallback_is_rejected() {
+            let (config, repo, uc) = patch_fixture();
+            {
+                let mut cfg = config.write().unwrap();
+                cfg.routing[0].fallback = vec!["b".into()];
+            }
+            let err = uc
+                .execute(ConfigPatch::DeleteProvider("b".into()))
+                .unwrap_err();
+            let msg = bad_request(err);
+            assert!(msg.contains("referenced by routing rule"), "{msg}");
+            assert_eq!(config.read().unwrap().providers.len(), 2);
+            assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn update_provider_with_new_auth_type_replaces_even_when_keeping() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut provider = snapshot(&config).providers[0].clone();
+            provider.auth = AuthPayload::ApiKey {
+                value: "switched".into(),
+            };
+            uc.execute(ConfigPatch::UpdateProvider {
+                name: "a".into(),
+                req: ProviderUpdateRequest {
+                    provider,
+                    keep_stored_auth: true,
+                },
+            })
+            .unwrap();
+            match &config.read().unwrap().providers[0].auth {
+                AuthConfig::ApiKey { value } => assert_eq!(value, "switched"),
+                other => panic!("unexpected auth {other:?}"),
+            }
+        }
+
+        #[test]
+        fn settings_patch_overrides_db_paths() {
+            let (config, _repo, uc) = patch_fixture();
+            let out = uc
+                .execute(ConfigPatch::Settings(SettingsPayload {
+                    port: 8787,
+                    proxy_db: Some("/tmp/other-proxy.db".into()),
+                    pricing_db: Some("/tmp/other-pricing.db".into()),
+                }))
+                .unwrap();
+            assert_eq!(out.proxy_db.as_deref(), Some("/tmp/other-proxy.db"));
+            assert_eq!(out.pricing_db.as_deref(), Some("/tmp/other-pricing.db"));
+            let cfg = config.read().unwrap();
+            assert_eq!(cfg.proxy_db, PathBuf::from("/tmp/other-proxy.db"));
+            assert_eq!(cfg.pricing_db, PathBuf::from("/tmp/other-pricing.db"));
         }
 
         #[test]
