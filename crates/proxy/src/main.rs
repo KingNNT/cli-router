@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,6 +18,7 @@ use proxy::application::use_cases::{
     StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
 };
 use proxy::frameworks::AdminState;
+use proxy::frameworks::listen::{resolve_listen_addr, running_in_container};
 use rusqlite::Connection;
 use shared::adapters::clock::SystemClock;
 use shared::adapters::gateways::CompositePricingRepository;
@@ -55,6 +55,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|_| EnvFilter::new("info,proxy=debug")),
         )
         .init();
+
+    // Env-driven listen address and container mode (read once, passed in).
+    let cli_router_bind = std::env::var("CLI_ROUTER_BIND").ok();
+    let cli_router_port = std::env::var("CLI_ROUTER_PORT").ok();
+    let managed_by_container =
+        running_in_container(std::env::var("CLI_ROUTER_CONTAINER").ok().as_deref());
 
     // Open DB, run migrations
     let db_path = std::path::PathBuf::from(&args.db);
@@ -247,6 +253,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             request_read.clone(),
             now_epoch_ms(),
             cfg_lock.clone(),
+            managed_by_container,
         )),
         get_config: Arc::new(GetConfig::new(cfg_lock.clone())),
         get_recent: Arc::new(GetRecentRequests::new(request_read)),
@@ -298,7 +305,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         account_usage,
     };
 
-    let addr: SocketAddr = format!("127.0.0.1:{port}").parse()?;
+    let addr = resolve_listen_addr(cli_router_bind.as_deref(), cli_router_port.as_deref(), port)?;
+    tracing::info!(address = %addr, "proxy listening on {addr}");
     proxy::serve(addr, use_case, admin).await?;
     Ok(())
 }

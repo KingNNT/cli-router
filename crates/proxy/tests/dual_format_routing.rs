@@ -102,7 +102,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
         Arc::new(proxy::adapters::quota::NoopQuota),
     ));
     proxy::frameworks::AdminState {
-        get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg.clone())),
+        get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg.clone(), false)),
         get_config: Arc::new(GetConfig::new(cfg.clone())),
         get_recent: Arc::new(GetRecentRequests::new(read.clone())),
         update_config: Arc::new(UpdateConfig::new(

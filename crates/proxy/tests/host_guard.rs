@@ -89,7 +89,7 @@ async fn start() -> std::net::SocketAddr {
     let openai = || Arc::new(proxy::adapters::oauth::openai::OAuthSessionStore::new());
     let muse = || Arc::new(proxy::adapters::oauth::muse::MuseSessionStore::new());
     let admin = AdminState {
-        get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg.clone())),
+        get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg.clone(), false)),
         get_config: Arc::new(GetConfig::new(cfg.clone())),
         get_recent: Arc::new(GetRecentRequests::new(read.clone())),
         update_config: Arc::new(UpdateConfig::new(

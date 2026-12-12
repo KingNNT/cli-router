@@ -824,6 +824,11 @@ export interface components {
             /** @description Current affinity (sticky-auth) configuration. */
             affinity: components["schemas"]["AffinityStatus"];
             /**
+             * @description True when a container (Docker) manages this proxy process
+             *     (`CLI_ROUTER_CONTAINER=1`).
+             */
+            managed_by_container?: boolean;
+            /**
              * @description Per-provider counts. Key is the provider name as written to the DB
              *     (currently `"router"`, `"anthropic"`, `"zai"` — Phase 1 limitation).
              */

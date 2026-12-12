@@ -27,6 +27,10 @@ pub struct StatusResponse {
     pub translations_failed: u64,
     /// Per-direction translation counts (e.g. `"anthropic→openai"` → 3).
     pub translation_directions: BTreeMap<String, u64>,
+    /// True when a container (Docker) manages this proxy process
+    /// (`CLI_ROUTER_CONTAINER=1`).
+    #[serde(default)]
+    pub managed_by_container: bool,
 }
 
 /// Affinity (sticky-auth) status reported by `GET /admin/status`.

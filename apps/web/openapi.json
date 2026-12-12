@@ -2136,6 +2136,10 @@
             "$ref": "#/components/schemas/AffinityStatus",
             "description": "Current affinity (sticky-auth) configuration."
           },
+          "managed_by_container": {
+            "type": "boolean",
+            "description": "True when a container (Docker) manages this proxy process\n(`CLI_ROUTER_CONTAINER=1`)."
+          },
           "requests_by_provider": {
             "type": "object",
             "description": "Per-provider counts. Key is the provider name as written to the DB\n(currently `\"router\"`, `\"anthropic\"`, `\"zai\"` — Phase 1 limitation).",
