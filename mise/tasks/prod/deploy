@@ -1,25 +1,19 @@
 #!/usr/bin/env bash
-#MISE description="Ship to production: tear down the old service + binaries, then install fresh"
+#MISE description="Ship to production: install TUI binaries and start the prod Docker stack"
 #MISE alias="prod"
 
 set -euo pipefail
 
-# Steps run sequentially on purpose — `depends` would let mise interleave them,
-# and the teardown has to finish before anything is reinstalled.
+# The old LaunchAgent/systemd service is replaced by the prod Docker stack.
+# If the service unit is still loaded, prod:docker:up refuses and tells you
+# to run `mise run prod:service:uninstall` (the one-time migration). We do
+# not remove it here silently.
 
-echo "==> [1/4] removing existing service"
-mise run prod:service:uninstall
-
-echo "==> [2/4] uninstalling existing binaries"
-mise run prod:apps:uninstall
-
-echo "==> [3/4] installing proxy-tui + analysis"
+echo "==> [1/2] installing proxy-tui + analysis"
 mise run prod:apps:install-proxy-tui
 mise run prod:apps:install-analysis
 
-# service:install builds + installs the proxy binary itself, then registers the
-# LaunchAgent — so proxy is deliberately absent from step 3.
-echo "==> [4/4] installing proxy + registering service"
-mise run prod:service:install
+echo "==> [2/2] starting the prod Docker stack"
+mise run prod:docker:up
 
 echo "Production deployment complete."

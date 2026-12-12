@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-#MISE description="Install all cli-router binaries globally"
+#MISE description="Install the TUI binaries and start the prod Docker stack"
 #MISE alias="iall"
-#MISE depends=["prod:apps:install-proxy", "prod:apps:install-proxy-tui", "prod:apps:install-analysis"]
 
 set -euo pipefail
 
-echo "All cli-router binaries installed."
+echo "==> installing TUI binaries (proxy-tui + analysis)"
+mise run prod:apps:install-proxy-tui
+mise run prod:apps:install-analysis
+
+echo "==> starting the prod Docker stack"
+mise run prod:docker:up
+
+echo "All cli-router apps installed and the prod stack is up."
