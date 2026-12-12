@@ -29,7 +29,7 @@ export function MuseLoginDialog({ providerName, onClose }: LoginDialogProps) {
     setPoll({ delay: MUSE_POLL_MS }),
   );
   const session = start.data;
-  const failure = complete.error ?? loginFailure(complete.data);
+  const failure = loginFailure(complete);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -46,9 +46,9 @@ export function MuseLoginDialog({ providerName, onClose }: LoginDialogProps) {
           code: "",
           provider_name: providerName,
         });
-        if (cancelled) return;
-        if (result.success) onCloseRef.current();
-        else if (result.pending) timer = setTimeout(check, MUSE_POLL_MS);
+        // Success closes via the effect below, even after Stop.
+        if (cancelled || result.success) return;
+        if (result.pending) timer = setTimeout(check, MUSE_POLL_MS);
         else setPoll(null);
       } catch {
         if (!cancelled) setPoll(null);
@@ -60,6 +60,11 @@ export function MuseLoginDialog({ providerName, onClose }: LoginDialogProps) {
       clearTimeout(timer);
     };
   }, [poll, session, providerName, checkOnce]);
+
+  // An approval closes the dialog even if it lands after "Stop checking".
+  useEffect(() => {
+    if (complete.data?.success) onCloseRef.current();
+  }, [complete.data]);
 
   const startOver = () => {
     complete.reset();
@@ -107,7 +112,7 @@ export function MuseLoginDialog({ providerName, onClose }: LoginDialogProps) {
                 <CopyButton value={session.user_code} label="Copy code" />
               </div>
             )}
-            {failure ? (
+            {failure != null ? (
               <>
                 <ErrorBanner error={failure} title="Sign-in failed" />
                 <div className="flex justify-end">
@@ -130,7 +135,12 @@ export function MuseLoginDialog({ providerName, onClose }: LoginDialogProps) {
                 <span className="text-muted-foreground">
                   Not checking for approval.
                 </span>
-                <Button onClick={() => setPoll({ delay: 0 })}>
+                {/* One check at a time: a second request on the same
+                    state_id could race the first and lose an approval. */}
+                <Button
+                  disabled={complete.isPending}
+                  onClick={() => setPoll({ delay: 0 })}
+                >
                   Check again
                 </Button>
               </div>

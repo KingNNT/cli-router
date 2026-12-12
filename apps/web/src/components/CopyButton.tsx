@@ -1,4 +1,4 @@
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
@@ -10,19 +10,27 @@ type CopyButtonProps = {
   label: string;
 };
 
-/** Copies `value` to the clipboard and briefly shows "Copied". */
+/**
+ * Copies `value` to the clipboard and briefly shows "Copied", or "Copy failed"
+ * when the clipboard is missing or refuses (e.g. an insecure origin).
+ */
 export function CopyButton({ value, label }: CopyButtonProps) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
 
   useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    if (status === "idle") return;
+    const timer = setTimeout(() => setStatus("idle"), COPIED_MS);
     return () => clearTimeout(timer);
-  }, [copied]);
+  }, [status]);
 
   const copy = async () => {
-    await navigator.clipboard?.writeText(value);
-    setCopied(true);
+    try {
+      if (!navigator.clipboard) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(value);
+      setStatus("copied");
+    } catch {
+      setStatus("failed");
+    }
   };
 
   return (
@@ -33,8 +41,18 @@ export function CopyButton({ value, label }: CopyButtonProps) {
       aria-label={label}
       onClick={() => void copy()}
     >
-      {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-      {copied ? "Copied" : "Copy"}
+      {status === "copied" ? (
+        <Check aria-hidden />
+      ) : status === "failed" ? (
+        <X aria-hidden />
+      ) : (
+        <Copy aria-hidden />
+      )}
+      {status === "copied"
+        ? "Copied"
+        : status === "failed"
+          ? "Copy failed"
+          : "Copy"}
     </Button>
   );
 }

@@ -424,6 +424,65 @@ describe("Muse device sign in", () => {
     expect(await within(dialog).findByText("ABCD-EFGH")).toBeInTheDocument();
   });
 
+  it("keeps Check again disabled while a stopped check is still in flight", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const inFlight: Array<(r: Response) => void> = [];
+    const bodies: CompleteRequest[] = [];
+    const { user } = renderSignIn(
+      {
+        "POST /admin/oauth/muse/start": museStart().handler,
+        "POST /admin/oauth/muse/complete": async (req) => {
+          bodies.push((await req.json()) as CompleteRequest);
+          return new Promise<Response>((resolve) => inFlight.push(resolve));
+        },
+      },
+      { fakeTimers: true },
+    );
+
+    const dialog = await clickSignIn(user, "muse-main");
+    await within(dialog).findByText("ABCD-EFGH");
+    await act(() => vi.advanceTimersByTimeAsync(MUSE_POLL_MS));
+    await waitFor(() => expect(inFlight).toHaveLength(1));
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Stop checking" }),
+    );
+    const checkAgain = within(dialog).getByRole("button", {
+      name: "Check again",
+    });
+    expect(checkAgain).toBeDisabled();
+
+    await act(async () => inFlight[0]?.(json<CompleteResponse>(pending)));
+    await waitFor(() => expect(checkAgain).toBeEnabled());
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("closes when a check that finished after Stop was approved", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const inFlight: Array<(r: Response) => void> = [];
+    const { user } = renderSignIn(
+      {
+        "POST /admin/oauth/muse/start": museStart().handler,
+        "POST /admin/oauth/muse/complete": () =>
+          new Promise<Response>((resolve) => inFlight.push(resolve)),
+      },
+      { fakeTimers: true },
+    );
+
+    const dialog = await clickSignIn(user, "muse-main");
+    await within(dialog).findByText("ABCD-EFGH");
+    await act(() => vi.advanceTimersByTimeAsync(MUSE_POLL_MS));
+    await waitFor(() => expect(inFlight).toHaveLength(1));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Stop checking" }),
+    );
+
+    await act(async () => inFlight[0]?.(json<CompleteResponse>(success)));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+  });
+
   it("stops and shows the message when the login fails", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const complete = capture<CompleteRequest>(() =>

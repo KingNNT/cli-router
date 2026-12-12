@@ -168,10 +168,16 @@ export function useCompleteLogin(flow: LoginFlow) {
   });
 }
 
-/** Display text for a finished login that failed, or null. */
-export function loginFailure(
-  result: Schemas["CompleteOAuthResponse"] | undefined,
-): string | null {
+/**
+ * Why a login attempt failed, or null: the request's error, or the text of a
+ * finished `success: false` answer (a pending answer is not a failure).
+ */
+export function loginFailure(complete: {
+  error: unknown;
+  data: Schemas["CompleteOAuthResponse"] | undefined;
+}): unknown {
+  if (complete.error) return complete.error;
+  const result = complete.data;
   if (!result || result.success || result.pending) return null;
   return result.error ?? "Sign-in failed";
 }

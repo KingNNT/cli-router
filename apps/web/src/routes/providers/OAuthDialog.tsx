@@ -74,7 +74,7 @@ export function AnthropicOAuthDialog({
     (session) => window.open(session.authorization_url, "_blank", "noopener"),
   );
   const session = start.data;
-  const failure = complete.error ?? loginFailure(complete.data);
+  const failure = loginFailure(complete);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -136,9 +136,11 @@ export function AnthropicOAuthDialog({
                 onChange={(e) => setPasted(e.target.value)}
               />
             </div>
-            {failure && <ErrorBanner error={failure} title="Sign-in failed" />}
+            {failure != null && (
+              <ErrorBanner error={failure} title="Sign-in failed" />
+            )}
             <div className="flex justify-end gap-2">
-              {failure && (
+              {failure != null && (
                 <Button type="button" variant="outline" onClick={startOver}>
                   Start over
                 </Button>
@@ -166,7 +168,7 @@ export function OpenAiOAuthDialog({ providerName, onClose }: LoginDialogProps) {
   const complete = useCompleteLogin("openai");
   const { start, restart } = useStartOnOpen("openai", providerName);
   const session = start.data;
-  const failure = complete.error ?? loginFailure(complete.data);
+  const failure = loginFailure(complete);
 
   const importToken = () => {
     if (!session) return;
@@ -199,7 +201,9 @@ export function OpenAiOAuthDialog({ providerName, onClose }: LoginDialogProps) {
             <p className="rounded-md bg-muted p-2 text-sm">
               {session.authorization_url}
             </p>
-            {failure && <ErrorBanner error={failure} title="Import failed" />}
+            {failure != null && (
+              <ErrorBanner error={failure} title="Import failed" />
+            )}
             <div className="flex justify-end">
               <Button onClick={importToken} disabled={complete.isPending}>
                 {complete.isPending
