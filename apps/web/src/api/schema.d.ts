@@ -515,7 +515,8 @@ export interface components {
             requests: number;
         };
         ErrorDetail: {
-            message: string;
+            /** @description Absent for opaque failures (`internal`, `upstream_unavailable`). */
+            message?: string | null;
             type: string;
         };
         /** @description Wire body of every `ProxyError` response: `{"error":{"type":...,"message":...}}`. */

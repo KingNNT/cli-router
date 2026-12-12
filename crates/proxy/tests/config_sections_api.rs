@@ -278,7 +278,7 @@ async fn error_envelope_matches_proxy_error_wire_body() {
     assert_eq!(r.status(), 400);
     let env: proxy_admin_api::ErrorEnvelope = r.json().await.unwrap();
     assert_eq!(env.error.r#type, "bad_request");
-    assert!(!env.error.message.is_empty());
+    assert!(env.error.message.is_some_and(|m| !m.is_empty()));
 }
 
 #[tokio::test]

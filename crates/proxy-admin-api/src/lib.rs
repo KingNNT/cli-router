@@ -334,7 +334,9 @@ pub struct ErrorEnvelope {
 pub struct ErrorDetail {
     #[serde(rename = "type")]
     pub r#type: String,
-    pub message: String,
+    /// Absent for opaque failures (`internal`, `upstream_unavailable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// Minimal error envelope returned on failure.

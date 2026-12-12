@@ -1268,12 +1268,15 @@
       "ErrorDetail": {
         "type": "object",
         "required": [
-          "type",
-          "message"
+          "type"
         ],
         "properties": {
           "message": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent for opaque failures (`internal`, `upstream_unavailable`)."
           },
           "type": {
             "type": "string"
