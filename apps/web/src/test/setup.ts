@@ -15,6 +15,9 @@ globalThis.Request = class extends NativeRequest {
   }
 };
 
+// jsdom doesn't implement scrolling; the router calls it on navigation.
+window.scrollTo = () => {};
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

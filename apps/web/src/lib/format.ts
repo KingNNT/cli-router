@@ -16,5 +16,5 @@ export function formatNumber(n: number): string {
 }
 
 export function formatDateTime(epochMs: number): string {
-  return new Date(epochMs).toLocaleString();
+  return new Date(epochMs).toLocaleString("en-US");
 }

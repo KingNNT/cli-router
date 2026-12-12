@@ -11,7 +11,8 @@
     "test": "vitest run",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "gen:api": "openapi-typescript openapi.json -o src/api/schema.d.ts"
+    "gen:api": "openapi-typescript openapi.json -o src/api/schema.d.ts",
+    "check:api": "openapi-typescript openapi.json -o node_modules/.tmp/schema.check.d.ts && diff -q src/api/schema.d.ts node_modules/.tmp/schema.check.d.ts || { echo \"src/api/schema.d.ts is stale: run bun run gen:api\" >&2; exit 1; }"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

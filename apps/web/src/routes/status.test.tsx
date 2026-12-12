@@ -1,9 +1,12 @@
 import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import type { components } from "@/api/schema";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
 
-const status = {
+type StatusResponse = components["schemas"]["StatusResponse"];
+
+const status: StatusResponse = {
   started_at_ms: 1_765_000_000_000,
   uptime_seconds: 3725,
   total_requests: 42,
@@ -17,7 +20,9 @@ const status = {
 
 describe("Status screen", () => {
   it("renders uptime and total requests", async () => {
-    renderApp("/ui/status", { "GET /admin/status": () => json(status) });
+    renderApp("/ui/status", {
+      "GET /admin/status": () => json<StatusResponse>(status),
+    });
 
     expect(await screen.findByText("1h 2m")).toBeInTheDocument();
     expect(screen.getByText("42")).toBeInTheDocument();
@@ -26,7 +31,7 @@ describe("Status screen", () => {
   it("shows an error banner when the request fails", async () => {
     renderApp("/ui/status", {
       "GET /admin/status": () =>
-        json(
+        json<components["schemas"]["ErrorEnvelope"]>(
           { error: { type: "internal", message: "database is locked" } },
           { status: 500 },
         ),
@@ -38,7 +43,7 @@ describe("Status screen", () => {
 
   it("redirects /ui to /ui/status", async () => {
     const { router } = renderApp("/ui", {
-      "GET /admin/status": () => json(status),
+      "GET /admin/status": () => json<StatusResponse>(status),
     });
 
     expect(await screen.findByText("1h 2m")).toBeInTheDocument();
