@@ -40,13 +40,18 @@ fn resolve(path: &str, lookup: impl Fn(&str) -> Option<Asset>) -> Response {
     if !path.is_empty()
         && let Some(asset) = lookup(path)
     {
-        return respond(asset.bytes, &asset.mime, IMMUTABLE);
+        let cache = if path.starts_with("assets/") {
+            IMMUTABLE
+        } else {
+            "no-cache"
+        };
+        return respond(asset.bytes, &asset.mime, cache);
     }
     if is_asset_path {
         return StatusCode::NOT_FOUND.into_response();
     }
     match lookup("index.html") {
-        Some(index) => respond(index.bytes, "text/html", "no-cache"),
+        Some(index) => respond(index.bytes, "text/html; charset=utf-8", "no-cache"),
         None => respond(
             Cow::Borrowed(PLACEHOLDER.as_bytes()),
             "text/html; charset=utf-8",
@@ -92,6 +97,10 @@ mod tests {
                 bytes: Cow::Borrowed(b"console.log(1)"),
                 mime: "text/javascript".into(),
             }),
+            "favicon.ico" => Some(Asset {
+                bytes: Cow::Borrowed(b"ico"),
+                mime: "image/x-icon".into(),
+            }),
             "index.html" => Some(Asset {
                 bytes: Cow::Borrowed(b"<html>spa</html>"),
                 mime: "text/html".into(),
@@ -119,9 +128,23 @@ mod tests {
     async fn spa_route_falls_back_to_index() {
         let r = resolve("providers/edit", fake);
         assert_eq!(r.status(), 200);
-        assert_eq!(r.headers()["content-type"], "text/html");
+        assert_eq!(r.headers()["content-type"], "text/html; charset=utf-8");
         assert_eq!(r.headers()["cache-control"], "no-cache");
         assert_eq!(body(r).await, "<html>spa</html>");
+    }
+
+    #[tokio::test]
+    async fn direct_index_html_is_no_cache() {
+        let r = resolve("index.html", fake);
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["cache-control"], "no-cache");
+    }
+
+    #[tokio::test]
+    async fn unhashed_root_file_is_no_cache() {
+        let r = resolve("favicon.ico", fake);
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["cache-control"], "no-cache");
     }
 
     #[tokio::test]

@@ -175,3 +175,17 @@ async fn ui_route_responds_html() {
             .contains("text/html")
     );
 }
+
+#[tokio::test]
+async fn ui_rejects_foreign_host() {
+    let addr = start().await;
+    for path in ["/ui", "/ui/", "/ui/foo"] {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: evil.com\r\nConnection: close\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        assert_eq!(text.split_whitespace().nth(1), Some("403"), "{path}");
+    }
+}
