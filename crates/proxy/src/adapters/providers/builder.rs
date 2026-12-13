@@ -221,6 +221,28 @@ pub fn build_routing_provider(
             .rule_named(pattern, rule.strategy, named)
             .map_err(|e| BuildError::BadPattern(pattern.into(), e.to_string()))?;
     }
+    for alias in &cfg.models {
+        let mut targets = Vec::with_capacity(alias.targets.len());
+        for t in &alias.targets {
+            if parked.contains(t.provider.as_str()) {
+                continue;
+            }
+            let leaf = leaves
+                .get(&t.provider)
+                .cloned()
+                .ok_or_else(|| BuildError::UnknownProvider(t.provider.clone()))?;
+            targets.push((t.provider.clone(), leaf, t.model.clone()));
+        }
+        if targets.is_empty() {
+            // Requests for the alias fall through to namespaces and rules.
+            tracing::warn!(
+                model = %alias.name,
+                "model alias skipped: every target is in monitor mode"
+            );
+            continue;
+        }
+        builder = builder.alias(&alias.name, alias.strategy, targets);
+    }
     Ok(Arc::new(
         builder
             .leaves(leaves.clone())

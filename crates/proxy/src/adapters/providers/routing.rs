@@ -81,8 +81,13 @@ const DEFAULT_MAX_CONCURRENT: usize = 64;
 
 struct PoolEntry {
     provider: Arc<dyn Provider>,
-    /// Stable identifier — provider name from config. Used for affinity scoring.
+    /// Provider name from config. Keys quota, concurrency and attribution.
     id: String,
+    /// Upstream model override (alias targets). `None` sends the client's model.
+    model: Option<String>,
+    /// Affinity identity: `id`, or `id/model` for alias targets so two targets
+    /// on one provider score independently.
+    affinity_id: String,
     /// Epoch millis when cooldown expires. 0 = healthy.
     cooldown_until: AtomicU64,
     /// Limits in-flight upstream requests. Prevents thundering herd and helps
@@ -91,12 +96,28 @@ struct PoolEntry {
 }
 
 impl PoolEntry {
+    #[cfg(test)]
     fn with_concurrency(provider: Arc<dyn Provider>, id: String, max: usize) -> Self {
+        Self::targeting(provider, id, None, Arc::new(Semaphore::new(max)))
+    }
+
+    fn targeting(
+        provider: Arc<dyn Provider>,
+        id: String,
+        model: Option<String>,
+        semaphore: Arc<Semaphore>,
+    ) -> Self {
+        let affinity_id = match &model {
+            Some(m) => format!("{id}/{m}"),
+            None => id.clone(),
+        };
         Self {
             provider,
             id,
+            model,
+            affinity_id,
             cooldown_until: AtomicU64::new(0),
-            semaphore: Arc::new(Semaphore::new(max)),
+            semaphore,
         }
     }
 
@@ -140,8 +161,11 @@ impl PoolEntry {
 }
 
 impl super::affinity::PoolMember for PoolEntry {
+    // Affinity identity, not the provider name: alias targets sharing a
+    // provider must score independently.
+    #[allow(clippy::misnamed_getters)]
     fn id(&self) -> &str {
-        &self.id
+        &self.affinity_id
     }
 
     fn healthy(&self) -> bool {
@@ -169,6 +193,8 @@ fn rewrite_model_in_body(body: &[u8], new_model: &str) -> Result<Vec<u8>, String
 
 pub struct RoutingProvider {
     rules: Vec<Route>,
+    /// Model aliases by exact name; checked before namespaces and rules.
+    aliases: std::collections::HashMap<String, Route>,
     /// Counter for round-robin rotation. Incremented per request.
     rr_counter: AtomicUsize,
     /// Name → provider map for namespace routing (e.g. "zai" → its `UpstreamProvider`).
@@ -202,6 +228,10 @@ impl RoutingProvider {
 
 pub struct RoutingProviderBuilder {
     rules: Vec<Route>,
+    aliases: std::collections::HashMap<String, Route>,
+    /// One semaphore per provider name, shared by every pool entry for it, so
+    /// `max_concurrent` caps the provider as a whole.
+    semaphores: std::collections::HashMap<String, Arc<Semaphore>>,
     leaves: std::collections::HashMap<String, Arc<dyn Provider>>,
     affinity: crate::config::AffinityConfig,
     quota: Arc<dyn QuotaPort>,
@@ -215,6 +245,8 @@ impl Default for RoutingProviderBuilder {
     fn default() -> Self {
         Self {
             rules: Vec::new(),
+            aliases: std::collections::HashMap::new(),
+            semaphores: std::collections::HashMap::new(),
             leaves: std::collections::HashMap::new(),
             affinity: Default::default(),
             quota: Arc::new(crate::adapters::quota::NoopQuota),
@@ -285,8 +317,8 @@ impl RoutingProviderBuilder {
         let pool = chain
             .into_iter()
             .map(|(id, provider)| {
-                let max = self.concurrency_for(&id);
-                PoolEntry::with_concurrency(provider, id, max)
+                let sem = self.semaphore_for(&id);
+                PoolEntry::targeting(provider, id, None, sem)
             })
             .collect();
         self.rules.push(Route {
@@ -297,9 +329,48 @@ impl RoutingProviderBuilder {
         Ok(self)
     }
 
+    /// Add a model alias served by `targets` — `(provider config name, leaf,
+    /// upstream model)` in order. A later alias with the same name replaces
+    /// an earlier one.
+    pub fn alias(
+        mut self,
+        name: &str,
+        strategy: RoutingStrategy,
+        targets: Vec<(String, Arc<dyn Provider>, String)>,
+    ) -> Self {
+        let pool = targets
+            .into_iter()
+            .map(|(id, provider, model)| {
+                let sem = self.semaphore_for(&id);
+                PoolEntry::targeting(provider, id, Some(model), sem)
+            })
+            .collect();
+        let matcher = Glob::new(&globset::escape(name))
+            .expect("an escaped literal is a valid glob")
+            .compile_matcher();
+        self.aliases.insert(
+            name.to_string(),
+            Route {
+                matcher,
+                strategy,
+                pool,
+            },
+        );
+        self
+    }
+
+    fn semaphore_for(&mut self, name: &str) -> Arc<Semaphore> {
+        let max = self.concurrency_for(name);
+        self.semaphores
+            .entry(name.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(max)))
+            .clone()
+    }
+
     pub fn build(self) -> RoutingProvider {
         RoutingProvider {
             rules: self.rules,
+            aliases: self.aliases,
             rr_counter: AtomicUsize::new(0),
             leaves: self.leaves,
             affinity: self.affinity,
@@ -382,6 +453,14 @@ impl RoutingProvider {
     ) -> Result<UpstreamResponse, ProxyError> {
         let model = messages_protocol::parse_model(&body).map_err(ProxyError::BadRequest)?;
 
+        // Aliases match the exact name first, so an alias may contain `/` or
+        // shadow a glob rule.
+        if let Some(route) = self.aliases.get(&model) {
+            return self
+                .dispatch(route, &model, path, headers, body, streaming, client_format)
+                .await;
+        }
+
         // Namespace routing: `provider/model` goes straight to the named provider.
         if let Some((namespace, _)) = split_namespace(&model) {
             let Some((namespace, provider, bare_model)) = self.resolve_provider(&model) else {
@@ -425,15 +504,31 @@ impl RoutingProvider {
         let route = self.select(&model).ok_or_else(|| {
             ProxyError::BadRequest(format!("no routing rule matches model '{model}'"))
         })?;
+        self.dispatch(route, &model, path, headers, body, streaming, client_format)
+            .await
+    }
+
+    /// Forward through `route`'s pool according to its strategy.
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch(
+        &self,
+        route: &Route,
+        model: &str,
+        path: &str,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+        client_format: ApiFormat,
+    ) -> Result<UpstreamResponse, ProxyError> {
         match route.strategy {
             RoutingStrategy::Failover => {
-                self.forward_failover(route, &model, path, headers, body, streaming, client_format)
+                self.forward_failover(route, model, path, headers, body, streaming, client_format)
                     .await
             }
             RoutingStrategy::RoundRobin => {
                 self.forward_round_robin(
                     route,
-                    &model,
+                    model,
                     path,
                     headers,
                     body,
@@ -442,6 +537,23 @@ impl RoutingProvider {
                 )
                 .await
             }
+        }
+    }
+
+    /// The model and body to send to `entry`: its alias target model (body
+    /// rewritten) or the client's own.
+    fn target<'e>(
+        entry: &'e PoolEntry,
+        model: &'e str,
+        body: &Bytes,
+    ) -> Result<(&'e str, Bytes), ProxyError> {
+        match &entry.model {
+            Some(target) => {
+                let rewritten =
+                    rewrite_model_in_body(body, target).map_err(ProxyError::BadRequest)?;
+                Ok((target.as_str(), Bytes::from(rewritten)))
+            }
+            None => Ok((model, body.clone())),
         }
     }
 
@@ -669,7 +781,7 @@ impl RoutingProvider {
             let mut scored: Vec<(usize, u64)> = pool
                 .iter()
                 .enumerate()
-                .map(|(i, e)| (i, super::affinity::score_for(&e.id, hash)))
+                .map(|(i, e)| (i, super::affinity::score_for(&e.affinity_id, hash)))
                 .collect();
             scored.sort_by_key(|b| std::cmp::Reverse(b.1));
             return scored.into_iter().map(|(i, _)| i).collect();
@@ -729,6 +841,7 @@ impl RoutingProvider {
                 }
             };
 
+            let (model, body) = Self::target(entry, model, &body)?;
             let (direction, upstream_format, native_path, send_body) =
                 Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
             let raw_resp = Self::send(
@@ -856,6 +969,7 @@ impl RoutingProvider {
                 }
             };
 
+            let (model, body) = Self::target(entry, model, &body)?;
             let (direction, upstream_format, native_path, send_body) =
                 Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
             let raw_resp = Self::send(
@@ -1066,6 +1180,27 @@ mod tests {
             .build();
         let route = p.select("anything").unwrap();
         assert_eq!(route.pool[0].semaphore.available_permits(), 3);
+    }
+
+    #[test]
+    fn rules_and_aliases_share_one_semaphore_per_provider() {
+        let mut map = std::collections::HashMap::new();
+        map.insert("anthropic".to_string(), 2usize);
+        let p = RoutingProvider::builder()
+            .concurrency(map)
+            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
+            .unwrap()
+            .alias(
+                "smart",
+                RoutingStrategy::Failover,
+                vec![("anthropic".into(), dummy(), "m".into())],
+            )
+            .build();
+        let rule_sem = &p.select("x").unwrap().pool[0].semaphore;
+        let alias_entry = &p.aliases["smart"].pool[0];
+        assert!(Arc::ptr_eq(rule_sem, &alias_entry.semaphore));
+        assert_eq!(alias_entry.semaphore.available_permits(), 2);
+        assert_eq!(alias_entry.affinity_id, "anthropic/m");
     }
 
     #[test]
