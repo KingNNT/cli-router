@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
+import { chooseOption } from "@/test/select";
 import { config } from "./providers/fixtures";
 
 type Schemas = components["schemas"];
@@ -48,12 +49,12 @@ describe("Models screen", () => {
     expect(await screen.findByLabelText("Alias name, model 1")).toHaveValue(
       "smart",
     );
-    expect(screen.getByLabelText("Strategy, model 1")).toHaveValue(
-      "round_robin",
+    expect(screen.getByLabelText("Strategy, model 1")).toHaveTextContent(
+      "Round robin",
     );
-    expect(screen.getByLabelText("Provider, model 1 target 2")).toHaveValue(
-      "zai-coder",
-    );
+    expect(
+      screen.getByLabelText("Provider, model 1 target 2"),
+    ).toHaveTextContent("zai-coder");
     expect(
       screen.getByLabelText("Upstream model, model 1 target 2"),
     ).toHaveValue("glm-5");
@@ -73,7 +74,8 @@ describe("Models screen", () => {
 
     await user.click(screen.getByRole("button", { name: "Add model" }));
     await user.type(screen.getByLabelText("Alias name, model 1"), "fast");
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Provider, model 1 target 1"),
       "zai-coder",
     );
@@ -84,7 +86,8 @@ describe("Models screen", () => {
     await user.click(
       screen.getByRole("button", { name: "Add target, model 1" }),
     );
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Provider, model 1 target 2"),
       "main-anthropic",
     );
@@ -95,6 +98,7 @@ describe("Models screen", () => {
     await user.click(save());
 
     await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(await screen.findByText("Models saved")).toBeInTheDocument();
     expect(bodies[0]).toEqual({
       models: [
         {

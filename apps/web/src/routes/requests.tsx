@@ -1,15 +1,23 @@
-import { RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { ArrowLeftRight, ChevronRight, RefreshCw } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useRecentRequests } from "@/api/queries";
 import type { components } from "@/api/schema";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { ListEmpty } from "@/components/ListEmpty";
+import { OptionSelect } from "@/components/OptionSelect";
+import { PageHeader } from "@/components/PageHeader";
+import { PageSkeleton } from "@/components/PageSkeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import {
   Table,
   TableBody,
@@ -45,9 +53,9 @@ function modelLabel(item: Item) {
     : item.model;
 }
 
-function RequestRow({ item }: { item: Item }) {
+function RequestRow({ item, onOpen }: { item: Item; onOpen: () => void }) {
   return (
-    <TableRow>
+    <TableRow className="cursor-pointer" onClick={onOpen}>
       <TableCell className="whitespace-nowrap">
         {formatDateTime(item.started_at_ms)}
       </TableCell>
@@ -82,7 +90,122 @@ function RequestRow({ item }: { item: Item }) {
       <TableCell className="text-muted-foreground text-xs">
         {item.translation_direction ?? ""}
       </TableCell>
+      <TableCell className="w-8 p-0">
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={`Details for ${item.id}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen();
+          }}
+        >
+          <ChevronRight aria-hidden />
+        </Button>
+      </TableCell>
     </TableRow>
+  );
+}
+
+function DetailRow({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[8rem_1fr] gap-2 py-1.5 text-sm">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="break-words">{value}</dd>
+    </div>
+  );
+}
+
+function RequestDetails({
+  item,
+  onClose,
+}: {
+  item: Item | undefined;
+  onClose: () => void;
+}) {
+  return (
+    <Sheet
+      open={item !== undefined}
+      onOpenChange={(open) => !open && onClose()}
+    >
+      <SheetContent className="w-full overflow-y-auto sm:max-w-md">
+        {item && (
+          <>
+            <SheetHeader>
+              <SheetTitle>Request</SheetTitle>
+              <SheetDescription className="font-mono text-xs">
+                {item.id}
+              </SheetDescription>
+            </SheetHeader>
+            <dl className="divide-y px-4">
+              <DetailRow
+                label="Status"
+                value={<StatusBadge status={item.status} />}
+              />
+              <DetailRow
+                label="Started"
+                value={formatDateTime(item.started_at_ms)}
+              />
+              <DetailRow
+                label="Finished"
+                value={
+                  item.finished_at_ms == null
+                    ? "-"
+                    : formatDateTime(item.finished_at_ms)
+                }
+              />
+              <DetailRow label="Provider" value={item.provider} />
+              <DetailRow
+                label="Model"
+                value={<span className="font-mono">{item.model}</span>}
+              />
+              <DetailRow
+                label="Upstream model"
+                value={
+                  <span className="font-mono">
+                    {item.upstream_model ?? "-"}
+                  </span>
+                }
+              />
+              <DetailRow
+                label="Translation"
+                value={item.translation_direction ?? "none"}
+              />
+              <DetailRow
+                label="Input tokens"
+                value={tokens(item.input_tokens)}
+              />
+              <DetailRow
+                label="Output tokens"
+                value={tokens(item.output_tokens)}
+              />
+              <DetailRow
+                label="Cache read"
+                value={tokens(item.cache_read_tokens)}
+              />
+              <DetailRow
+                label="Cache write"
+                value={tokens(item.cache_creation_tokens)}
+              />
+              <DetailRow
+                label="Cost"
+                value={item.cost_usd == null ? "-" : formatCost(item.cost_usd)}
+              />
+              {item.error_message && (
+                <DetailRow
+                  label="Error"
+                  value={
+                    <pre className="whitespace-pre-wrap font-mono text-destructive text-xs">
+                      {item.error_message}
+                    </pre>
+                  }
+                />
+              )}
+            </dl>
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
   );
 }
 
@@ -91,6 +214,7 @@ export function RequestsScreen() {
   const [provider, setProvider] = useState("");
   const [status, setStatus] = useState("");
   const [model, setModel] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } =
     useRecentRequests(REQUESTS_PAGE_SIZE, offset);
 
@@ -133,57 +257,59 @@ export function RequestsScreen() {
 
   return (
     <div className="space-y-4">
-      <header className="flex items-baseline justify-between gap-4">
-        <h1 className="font-semibold text-2xl">Requests</h1>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void refetch()}
-          disabled={isFetching}
-        >
-          <RefreshCw aria-hidden className={isFetching ? "animate-spin" : ""} />
-          Refresh
-        </Button>
-      </header>
+      <PageHeader
+        title="Requests"
+        description="Every request the proxy served, newest first."
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+          >
+            <RefreshCw
+              aria-hidden
+              className={isFetching ? "animate-spin" : ""}
+            />
+            Refresh
+          </Button>
+        }
+      />
 
       {error && <ErrorBanner error={error} onRetry={() => void refetch()} />}
-      {isPending && !error && (
-        <p className="text-muted-foreground text-sm">Loading…</p>
-      )}
+      {isPending && !error && <PageSkeleton rows={2} />}
 
       {data && total === 0 && (
-        <p className="text-muted-foreground text-sm">
-          No requests yet. They appear here once the proxy serves traffic.
-        </p>
+        <ListEmpty
+          icon={ArrowLeftRight}
+          title="No requests yet"
+          description="They appear here once the proxy serves traffic."
+        />
       )}
 
       {data && total > 0 && (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <NativeSelect
-              aria-label="Provider"
+            <OptionSelect
+              label="Provider"
+              className="w-44"
               value={provider}
-              onChange={(e) => setProvider(e.target.value)}
-            >
-              <NativeSelectOption value="">All providers</NativeSelectOption>
-              {providers.map((p) => (
-                <NativeSelectOption key={p} value={p}>
-                  {p}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            <NativeSelect
-              aria-label="Status"
+              options={[
+                { value: "", label: "All providers" },
+                ...providers.map((p) => ({ value: p, label: p })),
+              ]}
+              onChange={setProvider}
+            />
+            <OptionSelect
+              label="Status"
+              className="w-40"
               value={status}
-              onChange={(e) => setStatus(e.target.value)}
-            >
-              <NativeSelectOption value="">All statuses</NativeSelectOption>
-              {STATUSES.map((s) => (
-                <NativeSelectOption key={s} value={s}>
-                  {s}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+              options={[
+                { value: "", label: "All statuses" },
+                ...STATUSES.map((st) => ({ value: st, label: st })),
+              ]}
+              onChange={setStatus}
+            />
             <Input
               aria-label="Model"
               placeholder="Model contains…"
@@ -201,26 +327,35 @@ export function RequestsScreen() {
               No requests match the filters on this page.
             </p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Started</TableHead>
-                  <TableHead>Provider</TableHead>
-                  <TableHead>Model</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Input</TableHead>
-                  <TableHead className="text-right">Output</TableHead>
-                  <TableHead className="text-right">Cache</TableHead>
-                  <TableHead className="text-right">Cost</TableHead>
-                  <TableHead>Translation</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visible.map((item) => (
-                  <RequestRow key={item.id} item={item} />
-                ))}
-              </TableBody>
-            </Table>
+            <Card className="py-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Started</TableHead>
+                    <TableHead>Provider</TableHead>
+                    <TableHead>Model</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Input</TableHead>
+                    <TableHead className="text-right">Output</TableHead>
+                    <TableHead className="text-right">Cache</TableHead>
+                    <TableHead className="text-right">Cost</TableHead>
+                    <TableHead>Translation</TableHead>
+                    <TableHead>
+                      <span className="sr-only">Details</span>
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visible.map((item) => (
+                    <RequestRow
+                      key={item.id}
+                      item={item}
+                      onOpen={() => setOpenId(item.id)}
+                    />
+                  ))}
+                </TableBody>
+              </Table>
+            </Card>
           )}
 
           <div className="flex items-center justify-between gap-4">
@@ -255,6 +390,11 @@ export function RequestsScreen() {
           </div>
         </>
       )}
+
+      <RequestDetails
+        item={items?.find((i) => i.id === openId)}
+        onClose={() => setOpenId(null)}
+      />
     </div>
   );
 }

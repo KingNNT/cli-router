@@ -1,17 +1,18 @@
-import { Plus, Trash2 } from "lucide-react";
+import { Gauge, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useConfig, useUpdateQuota } from "@/api/queries";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { ListEmpty } from "@/components/ListEmpty";
+import { notifySaved, notifySaveFailed } from "@/components/notify";
+import { OptionSelect } from "@/components/OptionSelect";
+import { PageHeader } from "@/components/PageHeader";
+import { PageSkeleton } from "@/components/PageSkeleton";
 import { ProviderSelect } from "@/components/ProviderSelect";
 import { SaveBar } from "@/components/SaveBar";
 import { UnsavedGuard } from "@/components/UnsavedGuard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
 import { useSectionDraft } from "@/components/useSectionDraft";
 import {
   CALENDAR_UNITS,
@@ -57,23 +58,30 @@ export function QuotaScreen() {
         onSuccess: () => {
           saved(rules);
           setRestartNeeded(true);
+          notifySaved("Quota");
         },
+        onError: (e) => notifySaveFailed("Quota", e),
       },
     );
   };
 
   return (
-    <div className="space-y-6">
+    <>
       <UnsavedGuard dirty={dirty} />
-      <header className="flex items-center justify-between gap-4">
-        <h1 className="font-semibold text-2xl">Quota</h1>
-        <SaveBar
-          dirty={dirty}
-          pending={update.isPending}
-          onSave={save}
-          onDiscard={discard}
-        />
-      </header>
+      <PageHeader
+        title="Quota"
+        description="Cap how much each provider is used per time window. Leave a limit empty for unlimited."
+        actions={
+          rules && (
+            <Button
+              onClick={() => edit([...rules, newQuota(providers[0] ?? "")])}
+            >
+              <Plus aria-hidden />
+              Add quota rule
+            </Button>
+          )
+        }
+      />
 
       {config.error && (
         <ErrorBanner error={config.error} onRetry={() => config.refetch()} />
@@ -89,45 +97,38 @@ export function QuotaScreen() {
           </AlertDescription>
         </Alert>
       )}
-      {config.isPending && !config.error && (
-        <p className="text-muted-foreground text-sm">Loading…</p>
+      {config.isPending && !config.error && <PageSkeleton />}
+
+      {rules && rules.length === 0 && (
+        <ListEmpty
+          icon={Gauge}
+          title="No quota rules yet"
+          description="Add one to cap a provider's usage."
+        />
+      )}
+      {rules && rules.length > 0 && (
+        <ol className="space-y-4">
+          {rules.map((rule, i) => (
+            <QuotaRow
+              key={rule.key}
+              rule={rule}
+              index={i}
+              providers={providers}
+              error={showErrors ? errors[i] : undefined}
+              onChange={(patch) => editRule(i, patch)}
+              onDelete={() => edit(rules.filter((_, j) => j !== i))}
+            />
+          ))}
+        </ol>
       )}
 
-      {rules && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-muted-foreground text-sm">
-              Leave a limit empty to leave it unlimited.
-            </p>
-            <Button
-              variant="outline"
-              onClick={() => edit([...rules, newQuota(providers[0] ?? "")])}
-            >
-              <Plus aria-hidden />
-              Add quota rule
-            </Button>
-          </div>
-          {rules.length === 0 && (
-            <p className="text-muted-foreground text-sm">
-              No quota rules yet. Add one to cap a provider's usage.
-            </p>
-          )}
-          <ol className="space-y-3">
-            {rules.map((rule, i) => (
-              <QuotaRow
-                key={rule.key}
-                rule={rule}
-                index={i}
-                providers={providers}
-                error={showErrors ? errors[i] : undefined}
-                onChange={(patch) => editRule(i, patch)}
-                onDelete={() => edit(rules.filter((_, j) => j !== i))}
-              />
-            ))}
-          </ol>
-        </section>
-      )}
-    </div>
+      <SaveBar
+        dirty={dirty}
+        pending={update.isPending}
+        onSave={save}
+        onDiscard={discard}
+      />
+    </>
   );
 }
 
@@ -162,7 +163,7 @@ function QuotaRow({
     />
   );
   return (
-    <li className="space-y-3 rounded-lg border p-3">
+    <li className="space-y-3 rounded-xl border bg-card p-4 text-card-foreground">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto_auto_auto]">
         <ProviderSelect
           label={`Provider, rule ${n}`}
@@ -170,23 +171,21 @@ function QuotaRow({
           providers={providers}
           onChange={(provider) => onChange({ provider })}
         />
-        <NativeSelect
-          aria-label={`Window, rule ${n}`}
+        <OptionSelect
+          label={`Window, rule ${n}`}
+          className="w-36"
           value={rule.windowKind}
-          onChange={(e) =>
-            onChange({
-              windowKind: e.target.value as QuotaDraft["windowKind"],
-            })
+          options={[
+            ...(rule.windowKind === "custom"
+              ? [{ value: "custom", label: `custom: ${rule.rawWindow}` }]
+              : []),
+            { value: "rolling", label: "Rolling" },
+            { value: "calendar", label: "Calendar" },
+          ]}
+          onChange={(v) =>
+            onChange({ windowKind: v as QuotaDraft["windowKind"] })
           }
-        >
-          {rule.windowKind === "custom" && (
-            <NativeSelectOption value="custom">
-              custom: {rule.rawWindow}
-            </NativeSelectOption>
-          )}
-          <NativeSelectOption value="rolling">Rolling</NativeSelectOption>
-          <NativeSelectOption value="calendar">Calendar</NativeSelectOption>
-        </NativeSelect>
+        />
         {rule.windowKind === "custom" ? (
           <span aria-hidden />
         ) : rule.windowKind === "rolling" ? (
@@ -198,19 +197,13 @@ function QuotaRow({
             onChange={(e) => onChange({ rolling: e.target.value })}
           />
         ) : (
-          <NativeSelect
-            aria-label={`Calendar unit, rule ${n}`}
+          <OptionSelect
+            label={`Calendar unit, rule ${n}`}
+            className="w-28"
             value={rule.calendar}
-            onChange={(e) =>
-              onChange({ calendar: e.target.value as CalendarUnit })
-            }
-          >
-            {CALENDAR_UNITS.map((u) => (
-              <NativeSelectOption key={u} value={u}>
-                {u}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+            options={CALENDAR_UNITS.map((u) => ({ value: u, label: u }))}
+            onChange={(v) => onChange({ calendar: v as CalendarUnit })}
+          />
         )}
         <Button
           size="icon"

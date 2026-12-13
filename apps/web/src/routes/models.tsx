@@ -1,17 +1,23 @@
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Boxes, Plus, Trash2, X } from "lucide-react";
 import { useMemo } from "react";
 import { useConfig, useUpdateModels } from "@/api/queries";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { ListEmpty } from "@/components/ListEmpty";
+import { notifySaved, notifySaveFailed } from "@/components/notify";
+import { OptionSelect } from "@/components/OptionSelect";
+import { PageHeader } from "@/components/PageHeader";
+import { PageSkeleton } from "@/components/PageSkeleton";
 import { ProviderSelect } from "@/components/ProviderSelect";
 import { SaveBar } from "@/components/SaveBar";
 import { UnsavedGuard } from "@/components/UnsavedGuard";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { useSectionDraft } from "@/components/useSectionDraft";
 import {
   type AliasDraft,
@@ -43,71 +49,75 @@ export function ModelsScreen() {
     if (!draft) return;
     revealErrors();
     if (errors.some(Boolean)) return;
-    update.mutate(toModelsSection(draft), { onSuccess: () => saved(draft) });
+    update.mutate(toModelsSection(draft), {
+      onSuccess: () => {
+        saved(draft);
+        notifySaved("Models");
+      },
+      onError: (e) => notifySaveFailed("Models", e),
+    });
   };
 
+  const addAlias = () =>
+    draft && edit([...draft, newAlias(providers[0] ?? "")]);
+
   return (
-    <div className="space-y-6">
+    <>
       <UnsavedGuard dirty={dirty} />
-      <header className="flex items-center justify-between gap-4">
-        <h1 className="font-semibold text-2xl">Models</h1>
-        <SaveBar
-          dirty={dirty}
-          pending={update.isPending}
-          onSave={save}
-          onDiscard={discard}
-        />
-      </header>
+      <PageHeader
+        title="Models"
+        description="An alias is a model name clients can ask for. The proxy sends it to the targets in order, rewriting the model for each one. Aliases are checked before routing rules."
+        actions={
+          draft && (
+            <Button onClick={addAlias}>
+              <Plus aria-hidden />
+              Add model
+            </Button>
+          )
+        }
+      />
 
       {config.error && (
         <ErrorBanner error={config.error} onRetry={() => config.refetch()} />
       )}
       {update.isError && <ErrorBanner error={update.error} title="Not saved" />}
-      {config.isPending && !config.error && (
-        <p className="text-muted-foreground text-sm">Loading…</p>
+      {config.isPending && !config.error && <PageSkeleton />}
+
+      {draft && draft.length === 0 && (
+        <ListEmpty
+          icon={Boxes}
+          title="No model aliases yet"
+          description="Give clients one name, like “smart”, and serve it from one or more providers."
+        />
       )}
 
-      {draft && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-muted-foreground text-sm">
-              An alias is a model name clients can ask for. The proxy sends it
-              to the targets below, rewriting the model for each one. Aliases
-              are checked before routing rules.
-            </p>
-            <Button
-              variant="outline"
-              onClick={() => edit([...draft, newAlias(providers[0] ?? "")])}
-            >
-              <Plus aria-hidden />
-              Add model
-            </Button>
-          </div>
-          {draft.length === 0 && (
-            <p className="text-muted-foreground text-sm">
-              No model aliases yet.
-            </p>
-          )}
-          <ol className="space-y-3">
-            {draft.map((alias, i) => (
-              <AliasRow
-                key={alias.key}
-                alias={alias}
-                index={i}
-                providers={providers}
-                error={showErrors ? errors[i] : undefined}
-                onChange={(patch) => editAlias(i, patch)}
-                onDelete={() => edit(draft.filter((_, j) => j !== i))}
-              />
-            ))}
-          </ol>
-        </section>
+      {draft && draft.length > 0 && (
+        <ol className="space-y-4">
+          {draft.map((alias, i) => (
+            <AliasCard
+              key={alias.key}
+              alias={alias}
+              index={i}
+              providers={providers}
+              error={showErrors ? errors[i] : undefined}
+              onChange={(patch) => editAlias(i, patch)}
+              onDelete={() => edit(draft.filter((_, j) => j !== i))}
+            />
+          ))}
+        </ol>
       )}
-    </div>
+
+      <SaveBar
+        dirty={dirty}
+        pending={update.isPending}
+        onSave={save}
+        onDiscard={discard}
+      />
+    </>
   );
 }
 
-type AliasRowProps = {
+type AliasCardProps = {
   alias: AliasDraft;
   index: number;
   providers: readonly string[];
@@ -116,119 +126,132 @@ type AliasRowProps = {
   onDelete: () => void;
 };
 
-function AliasRow({
+function AliasCard({
   alias,
   index,
   providers,
   error,
   onChange,
   onDelete,
-}: AliasRowProps) {
+}: AliasCardProps) {
   const n = index + 1;
   const editTarget = (t: number, patch: Partial<TargetDraft>) =>
     onChange({
       targets: alias.targets.map((x, j) => (j === t ? { ...x, ...patch } : x)),
     });
   return (
-    <li className="space-y-3 rounded-lg border p-3">
-      <div className="flex items-center gap-2">
-        <Badge variant="outline">{n}</Badge>
-        <Input
-          aria-label={`Alias name, model ${n}`}
-          placeholder="Alias, e.g. smart"
-          value={alias.name}
-          onChange={(e) => onChange({ name: e.target.value })}
-        />
-        <NativeSelect
-          aria-label={`Strategy, model ${n}`}
-          value={alias.strategy}
-          onChange={(e) => onChange({ strategy: e.target.value as Strategy })}
-        >
-          {STRATEGIES.map((s) => (
-            <NativeSelectOption key={s.value} value={s.value}>
-              {s.label}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label={`Delete model ${n}`}
-          onClick={onDelete}
-        >
-          <Trash2 aria-hidden />
-        </Button>
-      </div>
-      <ol className="space-y-2">
-        {alias.targets.map((target, t) => {
-          const label = `model ${n} target ${t + 1}`;
-          return (
-            <li
-              key={target.key}
-              className="grid grid-cols-[1fr_1fr_auto_auto_auto] items-center gap-2"
-            >
-              <ProviderSelect
-                label={`Provider, ${label}`}
-                value={target.provider}
-                providers={providers}
-                onChange={(provider) => editTarget(t, { provider })}
-              />
-              <Input
-                aria-label={`Upstream model, ${label}`}
-                placeholder="Upstream model, e.g. glm-5"
-                value={target.model}
-                onChange={(e) => editTarget(t, { model: e.target.value })}
-              />
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={`Move target ${t + 1} up, model ${n}`}
-                disabled={t === 0}
-                onClick={() =>
-                  onChange({ targets: moveItem(alias.targets, t, -1) })
-                }
-              >
-                <ArrowUp aria-hidden />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={`Move target ${t + 1} down, model ${n}`}
-                disabled={t === alias.targets.length - 1}
-                onClick={() =>
-                  onChange({ targets: moveItem(alias.targets, t, 1) })
-                }
-              >
-                <ArrowDown aria-hidden />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={`Remove target ${t + 1}, model ${n}`}
-                onClick={() =>
-                  onChange({
-                    targets: alias.targets.filter((_, j) => j !== t),
-                  })
-                }
-              >
-                <X aria-hidden />
-              </Button>
-            </li>
-          );
-        })}
-      </ol>
-      <Button
-        variant="outline"
-        size="sm"
-        aria-label={`Add target, model ${n}`}
-        onClick={() =>
-          onChange({ targets: [...alias.targets, newTarget(providers[0])] })
-        }
-      >
-        <Plus aria-hidden />
-        Add target
-      </Button>
-      {error && <p className="text-destructive text-sm">{error}</p>}
+    <li>
+      <Card>
+        <CardHeader className="flex flex-row items-center gap-2">
+          <Input
+            aria-label={`Alias name, model ${n}`}
+            placeholder="Alias, e.g. smart"
+            className="max-w-xs font-mono font-medium"
+            value={alias.name}
+            onChange={(e) => onChange({ name: e.target.value })}
+          />
+          <OptionSelect
+            label={`Strategy, model ${n}`}
+            className="w-40"
+            value={alias.strategy}
+            options={STRATEGIES}
+            onChange={(strategy) =>
+              onChange({ strategy: strategy as Strategy })
+            }
+          />
+          <Button
+            size="icon"
+            variant="ghost"
+            className="ml-auto"
+            aria-label={`Delete model ${n}`}
+            onClick={onDelete}
+          >
+            <Trash2 aria-hidden />
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <ol className="space-y-2">
+            {alias.targets.map((target, t) => {
+              const label = `model ${n} target ${t + 1}`;
+              return (
+                <li
+                  key={target.key}
+                  className="grid grid-cols-[1.5rem_1fr_1fr_auto] items-center gap-2"
+                >
+                  <span className="text-right text-muted-foreground text-xs tabular-nums">
+                    {t + 1}
+                  </span>
+                  <ProviderSelect
+                    label={`Provider, ${label}`}
+                    value={target.provider}
+                    providers={providers}
+                    onChange={(provider) => editTarget(t, { provider })}
+                  />
+                  <Input
+                    aria-label={`Upstream model, ${label}`}
+                    placeholder="Upstream model, e.g. glm-5"
+                    className="font-mono"
+                    value={target.model}
+                    onChange={(e) => editTarget(t, { model: e.target.value })}
+                  />
+                  <div className="flex">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={`Move target ${t + 1} up, model ${n}`}
+                      disabled={t === 0}
+                      onClick={() =>
+                        onChange({ targets: moveItem(alias.targets, t, -1) })
+                      }
+                    >
+                      <ArrowUp aria-hidden />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={`Move target ${t + 1} down, model ${n}`}
+                      disabled={t === alias.targets.length - 1}
+                      onClick={() =>
+                        onChange({ targets: moveItem(alias.targets, t, 1) })
+                      }
+                    >
+                      <ArrowDown aria-hidden />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={`Remove target ${t + 1}, model ${n}`}
+                      onClick={() =>
+                        onChange({
+                          targets: alias.targets.filter((_, j) => j !== t),
+                        })
+                      }
+                    >
+                      <X aria-hidden />
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+          {error && <p className="mt-3 text-destructive text-sm">{error}</p>}
+        </CardContent>
+        <CardFooter>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`Add target, model ${n}`}
+            onClick={() =>
+              onChange({
+                targets: [...alias.targets, newTarget(providers[0])],
+              })
+            }
+          >
+            <Plus aria-hidden />
+            Add target
+          </Button>
+        </CardFooter>
+      </Card>
     </li>
   );
 }

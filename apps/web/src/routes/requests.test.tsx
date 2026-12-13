@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
+import { chooseOption } from "@/test/select";
 
 type Schemas = components["schemas"];
 type Item = Schemas["RecentRequestItem"];
@@ -86,20 +87,43 @@ describe("Requests screen", () => {
     expect(await screen.findByText("glm-5")).toBeInTheDocument();
     expect(screen.getByText(/filters this page/i)).toBeInTheDocument();
 
-    await user.selectOptions(screen.getByLabelText("Provider"), "zai");
+    await chooseOption(user, screen.getByLabelText("Provider"), "zai");
     expect(screen.queryByText("claude-sonnet")).not.toBeInTheDocument();
     expect(screen.getByText("glm-4")).toBeInTheDocument();
 
-    await user.selectOptions(screen.getByLabelText("Status"), "errored");
+    await chooseOption(user, screen.getByLabelText("Status"), "errored");
     expect(screen.queryByText("glm-4")).not.toBeInTheDocument();
     expect(screen.getByText("glm-5")).toBeInTheDocument();
 
-    await user.selectOptions(screen.getByLabelText("Status"), "");
+    await chooseOption(user, screen.getByLabelText("Status"), "All statuses");
     await user.type(screen.getByLabelText("Model"), "glm-4");
     expect(screen.queryByText("glm-5")).not.toBeInTheDocument();
     const row = screen.getByText("glm-4").closest("tr");
     expect(row).not.toBeNull();
     expect(within(row as HTMLElement).getByText("boom")).toBeInTheDocument();
+  });
+
+  it("opens a request's details from its row", async () => {
+    const { user } = setup(1, [
+      item(1, {
+        model: "smart",
+        upstream_model: "glm-5",
+        provider: "zai",
+        status: "errored",
+        error_message: "upstream exploded",
+        translation_direction: "anthropic→openai",
+        cache_read_tokens: 40,
+      }),
+    ]);
+    await user.click(
+      await screen.findByRole("button", { name: "Details for req-1" }),
+    );
+    const sheet = within(await screen.findByRole("dialog"));
+    expect(sheet.getByText("req-1")).toBeInTheDocument();
+    expect(sheet.getByText("upstream exploded")).toBeInTheDocument();
+    expect(sheet.getByText("glm-5")).toBeInTheDocument();
+    expect(sheet.getByText("anthropic→openai")).toBeInTheDocument();
+    expect(sheet.getByText("40")).toBeInTheDocument();
   });
 
   it("clears filters when the page changes", async () => {
@@ -108,10 +132,12 @@ describe("Requests screen", () => {
     );
     const { user } = setup(120, first);
     await screen.findByText("Showing 1-50 of 120");
-    await user.selectOptions(screen.getByLabelText("Provider"), "zai");
+    await chooseOption(user, screen.getByLabelText("Provider"), "zai");
     await user.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByText("Showing 51-100 of 120");
-    expect(screen.getByLabelText("Provider")).toHaveValue("");
+    expect(screen.getByLabelText("Provider")).toHaveTextContent(
+      "All providers",
+    );
     expect(screen.getAllByRole("row")).toHaveLength(51);
   });
 

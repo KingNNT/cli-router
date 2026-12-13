@@ -1,4 +1,4 @@
-import { FlaskConical, Pencil, Plus, Trash2 } from "lucide-react";
+import { FlaskConical, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useState } from "react";
 import {
   useConfig,
@@ -9,9 +9,14 @@ import {
 } from "@/api/queries";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { ListEmpty } from "@/components/ListEmpty";
+import { OptionSelect } from "@/components/OptionSelect";
+import { PageHeader } from "@/components/PageHeader";
+import { PageSkeleton } from "@/components/PageSkeleton";
 import { SecretField } from "@/components/SecretField";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -19,10 +24,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
 import {
   Table,
   TableBody,
@@ -118,16 +119,19 @@ export function ProvidersScreen() {
 
   return (
     <div className="space-y-6">
-      <header className="flex items-center justify-between gap-4">
-        <h1 className="font-semibold text-2xl">Providers</h1>
-        <Button
-          disabled={kinds.length === 0}
-          onClick={() => openForm({ mode: "create" })}
-        >
-          <Plus aria-hidden />
-          Add provider
-        </Button>
-      </header>
+      <PageHeader
+        title="Providers"
+        description="Upstream accounts the proxy can send requests to. Mode controls whether a provider takes traffic, is only monitored, or is off."
+        actions={
+          <Button
+            disabled={kinds.length === 0}
+            onClick={() => openForm({ mode: "create" })}
+          >
+            <Plus aria-hidden />
+            Add provider
+          </Button>
+        }
+      />
 
       {loadError && (
         <ErrorBanner
@@ -142,47 +146,49 @@ export function ProvidersScreen() {
         <ErrorBanner error={setMode.error} title="Mode not changed" />
       )}
 
-      {config.isPending && !loadError && (
-        <p className="text-muted-foreground text-sm">Loading…</p>
-      )}
+      {config.isPending && !loadError && <PageSkeleton rows={2} />}
 
       {config.data && providers.length === 0 && (
-        <p className="text-muted-foreground text-sm">
-          No providers yet. Add one to start routing requests.
-        </p>
+        <ListEmpty
+          icon={Server}
+          title="No providers yet"
+          description="Add one to start routing requests."
+        />
       )}
 
       {providers.length > 0 && (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Kind</TableHead>
-              <TableHead>Mode</TableHead>
-              <TableHead>Auth</TableHead>
-              <TableHead>Last test</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {providers.map((p) => (
-              <ProviderRow
-                key={p.name}
-                provider={p}
-                kind={kindOf(p)}
-                lastTest={lastTests[p.name]}
-                modeBusy={setMode.isPending}
-                onMode={(mode) => changeMode(p, mode)}
-                onEdit={() => openForm({ mode: "edit", name: p.name })}
-                onTest={() => setTestTarget(p.name)}
-                onDelete={() => {
-                  remove.reset();
-                  setDeleteTarget(p.name);
-                }}
-              />
-            ))}
-          </TableBody>
-        </Table>
+        <Card className="py-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Kind</TableHead>
+                <TableHead>Mode</TableHead>
+                <TableHead>Auth</TableHead>
+                <TableHead>Last test</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {providers.map((p) => (
+                <ProviderRow
+                  key={p.name}
+                  provider={p}
+                  kind={kindOf(p)}
+                  lastTest={lastTests[p.name]}
+                  modeBusy={setMode.isPending}
+                  onMode={(mode) => changeMode(p, mode)}
+                  onEdit={() => openForm({ mode: "edit", name: p.name })}
+                  onTest={() => setTestTarget(p.name)}
+                  onDelete={() => {
+                    remove.reset();
+                    setDeleteTarget(p.name);
+                  }}
+                />
+              ))}
+            </TableBody>
+          </Table>
+        </Card>
       )}
 
       <Dialog
@@ -271,19 +277,18 @@ function ProviderRow({
       <TableCell className="font-medium">{p.name}</TableCell>
       <TableCell>{kind?.label ?? p.kind}</TableCell>
       <TableCell>
-        <NativeSelect
+        <OptionSelect
           size="sm"
-          aria-label={`Mode for ${p.name}`}
+          className="w-32"
+          label={`Mode for ${p.name}`}
           value={providerMode(p)}
           disabled={modeBusy}
-          onChange={(e) => onMode(e.target.value as ProviderMode)}
-        >
-          {PROVIDER_MODES.map((m) => (
-            <NativeSelectOption key={m} value={m}>
-              {MODE_LABELS[m]}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          options={PROVIDER_MODES.map((m) => ({
+            value: m,
+            label: MODE_LABELS[m],
+          }))}
+          onChange={(m) => onMode(m as ProviderMode)}
+        />
       </TableCell>
       <TableCell>
         <AuthSummary provider={p} />

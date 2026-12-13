@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
+import { chooseOption, optionTexts } from "@/test/select";
 import { config, kinds } from "./providers/fixtures";
 
 type Schemas = components["schemas"];
@@ -52,9 +53,11 @@ describe("Routing screen", () => {
       "claude-*",
     );
     expect(screen.getByLabelText("Match model, rule 2")).toHaveValue("glm-*");
-    expect(screen.getByLabelText("Provider, rule 2")).toHaveValue("zai-coder");
-    expect(screen.getByLabelText("Strategy, rule 2")).toHaveValue(
-      "round_robin",
+    expect(screen.getByLabelText("Provider, rule 2")).toHaveTextContent(
+      "zai-coder",
+    );
+    expect(screen.getByLabelText("Strategy, rule 2")).toHaveTextContent(
+      "Round robin",
     );
     expect(screen.getByLabelText("Priority, rule 2")).toHaveValue("2");
     expect(screen.getByLabelText("Affinity headers")).toHaveValue("x-session");
@@ -63,19 +66,15 @@ describe("Routing screen", () => {
   });
 
   it("offers only existing providers for provider and fallback", async () => {
-    setup(twoRules);
+    const { user } = setup(twoRules);
     const provider = await screen.findByLabelText("Provider, rule 1");
+    expect(await optionTexts(user, provider)).toEqual([
+      "main-anthropic",
+      "zai-coder",
+    ]);
     expect(
-      within(provider)
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["main-anthropic", "zai-coder"]);
-    const fallback = screen.getByLabelText("Add fallback, rule 1");
-    expect(
-      within(fallback)
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["Add fallback…", "zai-coder"]);
+      await optionTexts(user, screen.getByLabelText("Add fallback, rule 1")),
+    ).toEqual(["zai-coder"]);
   });
 
   it("adds a rule and saves the whole section", async () => {
@@ -85,17 +84,20 @@ describe("Routing screen", () => {
     await user.click(screen.getByRole("button", { name: "Add rule" }));
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
     await user.type(screen.getByLabelText("Match model, rule 3"), "gpt-*");
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Provider, rule 3"),
       "zai-coder",
     );
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Add fallback, rule 3"),
       "main-anthropic",
     );
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Strategy, rule 3"),
-      "round_robin",
+      "Round robin",
     );
     await user.click(screen.getByLabelText("Sticky sessions"));
     await user.type(screen.getByLabelText("Affinity headers"), "\nx-other");
@@ -132,6 +134,7 @@ describe("Routing screen", () => {
     await waitFor(() =>
       expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
     );
+    expect(await screen.findByText("Routing saved")).toBeInTheDocument();
   });
 
   it("edits retries and the request timeout", async () => {
@@ -217,6 +220,7 @@ describe("Routing screen", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "invalid glob: [",
     );
+    expect(await screen.findByText("Routing not saved")).toBeInTheDocument();
     expect(bodies).toHaveLength(1);
     expect(screen.getByLabelText("Match model, rule 1")).toHaveValue("[");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
