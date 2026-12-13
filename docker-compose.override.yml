@@ -12,6 +12,10 @@ services:
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     volumes:
       - .:/app
+      # Hide the huge host-only dirs from the container (macOS target/ and
+      # git worktrees); the container builds into the cargo-target volume.
+      - /app/target
+      - /app/.worktrees
       - cargo-registry:/usr/local/cargo/registry
       - cargo-target:/cargo-target
     restart: "no"

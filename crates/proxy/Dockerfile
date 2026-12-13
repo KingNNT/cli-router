@@ -26,7 +26,9 @@ RUN mkdir -p /usr/local/cargo/registry /cargo-target \
 
 ENV CARGO_TARGET_DIR=/cargo-target
 
-CMD cargo watch -x "run -p proxy -- --db $DB"
+# -w limits watching to Rust sources; without it cargo-watch scans the whole
+# bind-mounted checkout (host target/, .worktrees/) and is very slow on macOS.
+CMD cargo watch -w crates -w Cargo.toml -w Cargo.lock -x "run -p proxy -- --db $DB"
 
 # ---- builder ------------------------------------------------------
 # Build the proxy in release mode. BuildKit cache mounts keep the cargo
