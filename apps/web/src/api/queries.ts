@@ -198,6 +198,11 @@ export const useUpdateRouting = () =>
     unwrap(await api.PUT("/admin/routing", { body })),
   );
 
+export const useUpdateModels = () =>
+  useConfigPayloadMutation(async (body: Schemas["ModelsSectionPayload"]) =>
+    unwrap(await api.PUT("/admin/models", { body })),
+  );
+
 export const useUpdateQuota = () =>
   useConfigPayloadMutation(async (body: Schemas["QuotaSectionPayload"]) =>
     unwrap(await api.PUT("/admin/quota", { body })),
