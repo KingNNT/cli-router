@@ -164,6 +164,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
             Arc::new(std::collections::HashMap::new()),
             read.clone(),
         )),
+        metrics: Arc::new(proxy::adapters::metrics::Metrics::new()),
     }
 }
 

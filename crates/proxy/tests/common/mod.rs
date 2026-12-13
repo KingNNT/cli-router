@@ -142,7 +142,10 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
         .unwrap();
     let repo = Arc::new(SqliteRequestLogRepository::new(Arc::new(Mutex::new(conn))));
     let read: Arc<dyn RequestLogReadPort> = repo.clone();
-    let request_log: Arc<dyn RequestLogPort> = repo;
+    let metrics = Arc::new(proxy::adapters::metrics::Metrics::new());
+    let request_log: Arc<dyn RequestLogPort> = Arc::new(
+        proxy::adapters::metrics::MetricsRequestLog::new(repo, metrics.clone()),
+    );
 
     let http = reqwest::Client::new();
     let quota: Arc<dyn QuotaPort> = Arc::new(InMemoryQuota::new(vec![]));
@@ -210,6 +213,7 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
             Arc::new(std::collections::HashMap::new()),
             read.clone(),
         )),
+        metrics,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let use_case = Arc::new(HandleMessages::new(

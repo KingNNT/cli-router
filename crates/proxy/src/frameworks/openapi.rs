@@ -139,6 +139,7 @@ pub struct CountTokensRequest {
         crate::frameworks::admin::update_routing_handler,
         crate::frameworks::admin::update_quota_handler,
         crate::frameworks::admin::update_models_handler,
+        crate::frameworks::admin::metrics_handler,
         crate::frameworks::admin::update_settings_handler,
         crate::frameworks::admin::recent_handler,
         crate::frameworks::admin::usage_summary_handler,
