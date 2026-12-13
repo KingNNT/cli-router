@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, BarChart3, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   Bar,
@@ -12,6 +12,9 @@ import {
 import { useUsageSummary } from "@/api/queries";
 import type { components } from "@/api/schema";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { ListEmpty } from "@/components/ListEmpty";
+import { PageHeader } from "@/components/PageHeader";
+import { PageSkeleton } from "@/components/PageSkeleton";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -28,6 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { formatCompact, formatCost, formatNumber } from "@/lib/format";
 
 type Summary = components["schemas"]["UsageSummaryResponse"];
@@ -234,44 +238,50 @@ export function UsageScreen() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="font-semibold text-2xl">Usage</h1>
-        <div className="flex items-center gap-2">
-          <fieldset aria-label="Range" className="flex gap-1">
-            {RANGES.map((r) => (
-              <Button
-                key={r}
-                size="sm"
-                variant={r === range ? "default" : "outline"}
-                aria-pressed={r === range}
-                onClick={() => setRange(r)}
-              >
-                {r}
-              </Button>
-            ))}
-          </fieldset>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-            aria-label="Refresh"
-          >
-            <RefreshCw
-              aria-hidden
-              className={isFetching ? "animate-spin" : ""}
-            />
-          </Button>
-        </div>
-      </header>
+      <PageHeader
+        title="Usage"
+        description="Requests, tokens and estimated cost served by this proxy."
+        actions={
+          <>
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              aria-label="Range"
+              value={range}
+              onValueChange={(r) => r && setRange(r as Range)}
+            >
+              {RANGES.map((r) => (
+                <ToggleGroupItem key={r} value={r} aria-label={r}>
+                  {r}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+              aria-label="Refresh"
+            >
+              <RefreshCw
+                aria-hidden
+                className={isFetching ? "animate-spin" : ""}
+              />
+            </Button>
+          </>
+        }
+      />
 
       {error && <ErrorBanner error={error} onRetry={() => void refetch()} />}
-      {isPending && !error && (
-        <p className="text-muted-foreground text-sm">Loading…</p>
-      )}
+      {isPending && !error && <PageSkeleton />}
 
       {data && data.daily.length === 0 && data.models.length === 0 && (
-        <p className="text-muted-foreground text-sm">No usage in this range.</p>
+        <ListEmpty
+          icon={BarChart3}
+          title="No usage in this range."
+          description="Pick a longer range, or send some requests through the proxy."
+        />
       )}
 
       {data && (data.daily.length > 0 || data.models.length > 0) && (
@@ -289,7 +299,9 @@ export function UsageScreen() {
               <DailyChart daily={data.daily} />
             </CardContent>
           </Card>
-          <ModelTable models={data.models} />
+          <Card className="py-0">
+            <ModelTable models={data.models} />
+          </Card>
         </>
       )}
     </div>

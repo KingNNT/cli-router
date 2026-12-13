@@ -300,30 +300,34 @@ function RuleRow({
           onChange={(e) => onChange({ priority: e.target.value })}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-muted-foreground text-xs">Fallback</span>
-        {rule.fallback.map((name) => (
-          <RemovableBadge
-            key={name}
-            label={name}
-            removeLabel={`Remove fallback ${name}`}
-            onRemove={() =>
-              onChange({ fallback: rule.fallback.filter((f) => f !== name) })
-            }
-          />
-        ))}
-        {fallbackChoices.length > 0 && (
-          <OptionSelect
-            label={`Add fallback, rule ${n}`}
-            size="sm"
-            className="w-44"
-            placeholder="Add fallback…"
-            value=""
-            options={fallbackChoices.map((p) => ({ value: p, label: p }))}
-            onChange={(p) => p && onChange({ fallback: [...rule.fallback, p] })}
-          />
-        )}
-      </div>
+      {(rule.fallback.length > 0 || fallbackChoices.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted-foreground text-xs">Fallback</span>
+          {rule.fallback.map((name) => (
+            <RemovableBadge
+              key={name}
+              label={name}
+              removeLabel={`Remove fallback ${name}`}
+              onRemove={() =>
+                onChange({ fallback: rule.fallback.filter((f) => f !== name) })
+              }
+            />
+          ))}
+          {fallbackChoices.length > 0 && (
+            <OptionSelect
+              label={`Add fallback, rule ${n}`}
+              size="sm"
+              className="w-44"
+              placeholder="Add fallback…"
+              value=""
+              options={fallbackChoices.map((p) => ({ value: p, label: p }))}
+              onChange={(p) =>
+                p && onChange({ fallback: [...rule.fallback, p] })
+              }
+            />
+          )}
+        </div>
+      )}
       {error && <p className="text-destructive text-sm">{error}</p>}
     </li>
   );

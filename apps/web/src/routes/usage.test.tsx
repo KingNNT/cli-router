@@ -98,7 +98,8 @@ describe("Usage screen", () => {
   it("refetches with a new window when the range changes", async () => {
     const { queries, user } = setup(summary);
     await screen.findByTestId("daily-chart");
-    await user.click(screen.getByRole("button", { name: "All" }));
+    await user.click(screen.getByRole("radio", { name: "All" }));
+    expect(screen.getByRole("radio", { name: "All" })).toBeChecked();
     await screen.findByTestId("daily-chart");
     expect(queries.at(-1)?.get("from")).toBe("0");
   });

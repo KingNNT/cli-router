@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, UserRound } from "lucide-react";
 import {
   ACCOUNT_REFRESH_MS,
   useAccountUsage,
@@ -6,6 +6,9 @@ import {
 } from "@/api/queries";
 import type { components } from "@/api/schema";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { ListEmpty } from "@/components/ListEmpty";
+import { PageHeader } from "@/components/PageHeader";
+import { PageSkeleton } from "@/components/PageSkeleton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -269,38 +272,41 @@ export function AccountScreen() {
 
   return (
     <div className="space-y-6">
-      <header className="flex items-baseline justify-between gap-4">
-        <h1 className="font-semibold text-2xl">Account</h1>
-        <div className="flex items-center gap-3">
-          <p className="text-muted-foreground text-sm">
-            Auto-refreshes every {ACCOUNT_REFRESH_MS / 1000} s
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isFetching}
-            onClick={() => {
-              void refetch();
-              void quota.refetch();
-            }}
-          >
-            <RefreshCw
-              aria-hidden
-              className={isFetching ? "animate-spin" : ""}
-            />
-            Refresh
-          </Button>
-        </div>
-      </header>
+      <PageHeader
+        title="Account"
+        description="Balances, plan limits and quota for each provider account."
+        actions={
+          <>
+            <p className="text-muted-foreground text-sm">
+              Auto-refreshes every {ACCOUNT_REFRESH_MS / 1000} s
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isFetching}
+              onClick={() => {
+                void refetch();
+                void quota.refetch();
+              }}
+            >
+              <RefreshCw
+                aria-hidden
+                className={isFetching ? "animate-spin" : ""}
+              />
+              Refresh
+            </Button>
+          </>
+        }
+      />
 
       {error && <ErrorBanner error={error} onRetry={() => void refetch()} />}
-      {isPending && !error && (
-        <p className="text-muted-foreground text-sm">Loading…</p>
-      )}
+      {isPending && !error && <PageSkeleton rows={2} />}
       {data && data.providers.length === 0 && (
-        <p className="text-muted-foreground text-sm">
-          No providers with account usage.
-        </p>
+        <ListEmpty
+          icon={UserRound}
+          title="No providers with account usage."
+          description="Providers whose kind reports balances or plan limits show up here."
+        />
       )}
       <div className="grid gap-4 lg:grid-cols-2">
         {data?.providers.map((p) => (
