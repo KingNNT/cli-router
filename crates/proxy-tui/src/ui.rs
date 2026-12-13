@@ -2,9 +2,8 @@
 //! layout: tab bar, body for the active view, status line, optional modal.
 
 use crate::app::{
-    ALL_VIEWS, AppMode, AppState, AuthInputKind, ConfigSection, DeleteConfirmModal,
-    DisableConfirmModal, FormField, FormMode, FormState, Modal, ProviderFormModal,
-    ProviderModeInput, QuotaField, QuotaFormModal, RoutingField, RoutingFormModal,
+    ALL_VIEWS, AppMode, AppState, AuthInputKind, ConfigSection, DeleteConfirmModal, FormField,
+    FormMode, FormState, Modal, ProviderFormModal, ProviderModeInput, QuotaField, QuotaFormModal,
     TestProviderModal, TestState, View,
 };
 use chrono::{Local, TimeZone};
@@ -42,9 +41,7 @@ pub fn draw(f: &mut Frame, state: &AppState) {
         Modal::TestProvider(m) => draw_test_modal(f, m),
         Modal::ProviderForm(m) => draw_form_modal(f, m),
         Modal::DeleteConfirm(m) => draw_delete_confirm_modal(f, m),
-        Modal::DisableConfirm(m) => draw_disable_confirm_modal(f, m),
         Modal::Help => draw_help_modal(f),
-        Modal::RoutingForm(m) => draw_routing_form_modal(f, m),
         Modal::QuotaForm(m) => draw_quota_form_modal(f, m),
     }
 }
@@ -300,8 +297,8 @@ fn draw_config(f: &mut Frame, area: Rect, state: &AppState) {
     let content_area = Rect::new(inner.x, inner.y + 1, inner.width, content_height);
 
     match state.config_section {
-        ConfigSection::Providers => draw_providers_content(f, content_area, state),
-        ConfigSection::Routing => draw_routing_content(f, content_area, state),
+        ConfigSection::Credentials => draw_credentials_content(f, content_area, state),
+        ConfigSection::Models => draw_models_content(f, content_area, state),
         ConfigSection::Quotas => draw_quotas_content(f, content_area, state),
         ConfigSection::Settings => draw_settings_content(f, content_area, state),
     }
@@ -358,15 +355,15 @@ fn draw_config_hint(f: &mut Frame, area: Rect, text: String) {
     );
 }
 
-fn provider_summary(cfg: &proxy_admin_api::ConfigPayload) -> String {
+fn credential_summary(cfg: &proxy_admin_api::ConfigPayload) -> String {
     let mut oauth = 0usize;
     let mut api_key = 0usize;
     let mut bearer = 0usize;
     let mut passthrough = 0usize;
     let mut codex_auto = 0usize;
 
-    for provider in &cfg.providers {
-        match provider.auth {
+    for credential in &cfg.credentials {
+        match credential.auth {
             AuthPayload::AnthropicOAuth { .. } | AuthPayload::OpenAiOAuth { .. } => oauth += 1,
             AuthPayload::ApiKey { .. } => api_key += 1,
             AuthPayload::Bearer { .. } => bearer += 1,
@@ -375,7 +372,7 @@ fn provider_summary(cfg: &proxy_admin_api::ConfigPayload) -> String {
         }
     }
 
-    let mut parts = vec![format!("Providers: {} total", cfg.providers.len())];
+    let mut parts = vec![format!("Credentials: {} total", cfg.credentials.len())];
     if oauth > 0 {
         parts.push(format!("{} OAuth", oauth));
     }
@@ -394,7 +391,7 @@ fn provider_summary(cfg: &proxy_admin_api::ConfigPayload) -> String {
     parts.join(" · ")
 }
 
-fn provider_detail_label(auth: &AuthPayload) -> Option<String> {
+fn credential_detail_label(auth: &AuthPayload) -> Option<String> {
     match auth {
         AuthPayload::ApiKey { value } => Some(format!("API key: {}", redact(value))),
         AuthPayload::Bearer { value } => Some(format!("Bearer: {}", redact(value))),
@@ -402,22 +399,22 @@ fn provider_detail_label(auth: &AuthPayload) -> Option<String> {
     }
 }
 
-fn selected_provider_footer(
+fn selected_credential_footer(
     state: &AppState,
     cfg: &proxy_admin_api::ConfigPayload,
 ) -> Option<String> {
-    let provider = cfg.providers.get(state.providers_selected)?;
+    let credential = cfg.credentials.get(state.credentials_selected)?;
     let mut parts = vec![
-        format!("Selected: {}", provider.name),
-        provider.kind.clone(),
+        format!("Selected: {}", credential.name),
+        credential.kind.clone(),
     ];
-    if let Some(auth) = provider_detail_label(&provider.auth) {
+    if let Some(auth) = credential_detail_label(&credential.auth) {
         parts.push(auth);
     }
-    if let Some(url) = provider
+    if let Some(url) = credential
         .anthropic_base_url
         .as_deref()
-        .or(provider.openai_base_url.as_deref())
+        .or(credential.openai_base_url.as_deref())
         .filter(|s| !s.is_empty())
     {
         parts.push(url.to_string());
@@ -426,27 +423,34 @@ fn selected_provider_footer(
     Some(parts.join(" · "))
 }
 
-fn routing_summary(cfg: &proxy_admin_api::ConfigPayload) -> String {
+fn models_summary(cfg: &proxy_admin_api::ConfigPayload) -> String {
     format!(
-        "Routing: {} rules · evaluated top to bottom · default match: *",
-        cfg.routing.len()
+        "Models: {} entries · exact names first, then wildcards top to bottom · read-only (edit in the web UI)",
+        cfg.models.len()
     )
 }
 
-fn selected_route_footer(state: &AppState, cfg: &proxy_admin_api::ConfigPayload) -> Option<String> {
-    let route = cfg.routing.get(state.routing_selected)?;
-    let model = route.r#match.model.as_deref().unwrap_or("*");
-    let fallback = if route.fallback.is_empty() {
-        "—".to_string()
-    } else {
-        route.fallback.join(", ")
-    };
+/// `credential/model` per target, plus any thinking level and forced format.
+fn target_label(t: &proxy_admin_api::ModelTargetPayload) -> String {
+    let mut label = format!("{}/{}", t.credential, t.model);
+    if let Some(level) = t.thinking_level.as_deref().filter(|l| !l.is_empty()) {
+        let force = if t.thinking_force { "!" } else { "" };
+        label.push_str(&format!(" [{level}{force}]"));
+    }
+    if let Some(format) = t.format.as_deref() {
+        label.push_str(&format!(" ({format})"));
+    }
+    label
+}
+
+fn selected_model_footer(state: &AppState, cfg: &proxy_admin_api::ConfigPayload) -> Option<String> {
+    let entry = cfg.models.get(state.models_selected)?;
+    let targets: Vec<String> = entry.targets.iter().map(target_label).collect();
     Some(format!(
-        "Selected: rule {} · {} → {} · fallback: {}",
-        state.routing_selected + 1,
-        model,
-        route.provider,
-        fallback
+        "Selected: {} · {} · {}",
+        entry.name,
+        strategy_label(&entry.strategy),
+        targets.join(" → ")
     ))
 }
 
@@ -504,9 +508,9 @@ fn selected_quota_footer(state: &AppState, cfg: &proxy_admin_api::ConfigPayload)
     Some(parts.join(" · "))
 }
 
-// ---- Providers section (content-only, no outer Block) ----
+// ---- Credentials section (content-only, no outer Block) ----
 
-fn draw_providers_content(f: &mut Frame, area: Rect, state: &AppState) {
+fn draw_credentials_content(f: &mut Frame, area: Rect, state: &AppState) {
     if area.height == 0 {
         return;
     }
@@ -518,18 +522,18 @@ fn draw_providers_content(f: &mut Frame, area: Rect, state: &AppState) {
     };
 
     let summary_area = Rect::new(area.x, area.y, area.width, 1);
-    f.render_widget(Paragraph::new(provider_summary(cfg)), summary_area);
+    f.render_widget(Paragraph::new(credential_summary(cfg)), summary_area);
 
     if area.height < 2 {
         return;
     }
     let toolbar_area = Rect::new(area.x, area.y + 1, area.width, 1);
-    draw_provider_toolbar(f, toolbar_area);
+    draw_credential_toolbar(f, toolbar_area);
 
     if area.height < 4 {
         return;
     }
-    let footer_height = if area.height >= 6 && !cfg.providers.is_empty() {
+    let footer_height = if area.height >= 6 && !cfg.credentials.is_empty() {
         1
     } else {
         0
@@ -537,11 +541,11 @@ fn draw_providers_content(f: &mut Frame, area: Rect, state: &AppState) {
     let table_height = area.height.saturating_sub(3 + footer_height);
     let table_area = Rect::new(area.x, area.y + 3, area.width, table_height);
 
-    if cfg.providers.is_empty() {
+    if cfg.credentials.is_empty() {
         return draw_message(
             f,
             table_area,
-            "No providers configured. Press [a] to add your first provider.",
+            "No credentials configured. Press [a] to add your first credential.",
         );
     }
 
@@ -555,12 +559,12 @@ fn draw_providers_content(f: &mut Frame, area: Rect, state: &AppState) {
     .style(Style::default().add_modifier(Modifier::BOLD));
 
     let rows: Vec<Row> = cfg
-        .providers
+        .credentials
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let mode = ProviderModeInput::from_payload(p.mode.as_deref(), p.enabled);
-            let style = if i == state.providers_selected {
+            let style = if i == state.credentials_selected {
                 Style::default().fg(Color::Black).bg(Color::Yellow)
             } else {
                 match mode {
@@ -599,16 +603,16 @@ fn draw_providers_content(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(table, table_area);
 
     if footer_height > 0
-        && let Some(footer) = selected_provider_footer(state, cfg)
+        && let Some(footer) = selected_credential_footer(state, cfg)
     {
         let footer_area = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
         draw_config_hint(f, footer_area, footer);
     }
 }
 
-// ---- Routing section ----
+// ---- Models section (read-only) ----
 
-fn draw_routing_content(f: &mut Frame, area: Rect, state: &AppState) {
+fn draw_models_content(f: &mut Frame, area: Rect, state: &AppState) {
     if area.height == 0 {
         return;
     }
@@ -620,64 +624,51 @@ fn draw_routing_content(f: &mut Frame, area: Rect, state: &AppState) {
     };
 
     let summary_area = Rect::new(area.x, area.y, area.width, 1);
-    f.render_widget(Paragraph::new(routing_summary(cfg)), summary_area);
+    f.render_widget(Paragraph::new(models_summary(cfg)), summary_area);
 
-    if area.height < 2 {
+    if area.height < 3 {
         return;
     }
-    let toolbar_area = Rect::new(area.x, area.y + 1, area.width, 1);
-    draw_routing_toolbar(f, toolbar_area);
-
-    if area.height < 4 {
-        return;
-    }
-    let footer_height = if area.height >= 6 && !cfg.routing.is_empty() {
+    let footer_height = if area.height >= 5 && !cfg.models.is_empty() {
         1
     } else {
         0
     };
-    let table_height = area.height.saturating_sub(3 + footer_height);
-    let table_area = Rect::new(area.x, area.y + 3, area.width, table_height);
+    let table_height = area.height.saturating_sub(2 + footer_height);
+    let table_area = Rect::new(area.x, area.y + 2, area.width, table_height);
 
-    if cfg.routing.is_empty() {
+    if cfg.models.is_empty() {
         return draw_message(
             f,
             table_area,
-            "No routing rules configured. Press [a] to add one.",
+            "No models configured. Add model entries in the web UI.",
         );
     }
 
     let header = Row::new(vec![
         Cell::from("#"),
-        Cell::from("Model Match"),
-        Cell::from("Primary"),
-        Cell::from("Fallbacks"),
+        Cell::from("Model"),
         Cell::from("Strategy"),
+        Cell::from("Targets"),
     ])
     .style(Style::default().add_modifier(Modifier::BOLD));
 
     let rows: Vec<Row> = cfg
-        .routing
+        .models
         .iter()
         .enumerate()
-        .map(|(i, r)| {
-            let style = if i == state.routing_selected {
+        .map(|(i, m)| {
+            let style = if i == state.models_selected {
                 Style::default().fg(Color::Black).bg(Color::Yellow)
             } else {
                 Style::default()
             };
-            let strategy_str = strategy_label(&r.strategy);
-            let fallback = if r.fallback.is_empty() {
-                "—".to_string()
-            } else {
-                r.fallback.join(", ")
-            };
+            let targets: Vec<String> = m.targets.iter().map(target_label).collect();
             Row::new(vec![
                 Cell::from(format!("{}", i + 1)),
-                Cell::from(r.r#match.model.clone().unwrap_or_else(|| "*".into())),
-                Cell::from(r.provider.clone()),
-                Cell::from(fallback),
-                Cell::from(strategy_str),
+                Cell::from(m.name.clone()),
+                Cell::from(strategy_label(&m.strategy)),
+                Cell::from(targets.join(", ")),
             ])
             .style(style)
         })
@@ -685,24 +676,19 @@ fn draw_routing_content(f: &mut Frame, area: Rect, state: &AppState) {
 
     let widths = [
         Constraint::Length(4),
-        Constraint::Length(20),
-        Constraint::Length(20),
         Constraint::Length(24),
-        Constraint::Min(12),
+        Constraint::Length(12),
+        Constraint::Min(20),
     ];
     let table = Table::new(rows, widths).header(header);
     f.render_widget(table, table_area);
 
     if footer_height > 0
-        && let Some(footer) = selected_route_footer(state, cfg)
+        && let Some(footer) = selected_model_footer(state, cfg)
     {
         let footer_area = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
         draw_config_hint(f, footer_area, footer);
     }
-}
-
-fn draw_routing_toolbar(f: &mut Frame, area: Rect) {
-    draw_config_toolbar(f, area, &["[a] Add", "[e/Enter] Edit", "[d] Delete"]);
 }
 
 // ---- Quotas section ----
@@ -883,7 +869,7 @@ fn draw_settings_content(f: &mut Frame, area: Rect, state: &AppState) {
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
-fn draw_provider_toolbar(f: &mut Frame, area: Rect) {
+fn draw_credential_toolbar(f: &mut Frame, area: Rect) {
     draw_config_toolbar(
         f,
         area,
@@ -1066,7 +1052,7 @@ fn draw_test_modal(f: &mut Frame, m: &TestProviderModal) {
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(format!(" Test '{}' ", m.provider_name));
+        .title(format!(" Test '{}' ", m.credential_name));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -1215,8 +1201,8 @@ fn draw_form_modal(f: &mut Frame, m: &ProviderFormModal) {
     let area = centered_rect(70, 60, f.area());
     f.render_widget(Clear, area);
     let title = match &m.mode {
-        FormMode::Add => " Add provider ".to_string(),
-        FormMode::Edit { original_name, .. } => format!(" Edit provider: {original_name} "),
+        FormMode::Add => " Add credential ".to_string(),
+        FormMode::Edit { original_name, .. } => format!(" Edit credential: {original_name} "),
     };
     let block = Block::default().borders(Borders::ALL).title(title);
     let inner = block.inner(area);
@@ -1263,37 +1249,11 @@ fn draw_form_modal(f: &mut Frame, m: &ProviderFormModal) {
         "OpenAI URL:",
         show_or_placeholder(&m.openai_base_url),
     ));
-    // Shown for the kind that needs it, and for any provider that already has
-    // a value — `validate_provider_form` saves the field on every kind, so a
-    // value set before a kind change must stay visible and editable rather
-    // than staying live behind a row that no longer renders.
-    if m.kind == crate::app::ProviderKind::OpencodeGo || !m.model_formats.is_empty() {
-        lines.push(row(
-            FormField::ModelFormats,
-            "Model Formats:",
-            show_or_placeholder(&m.model_formats),
-        ));
-    }
     if m.kind != crate::app::ProviderKind::Codex {
         lines.push(row(
             FormField::FormatMode,
             "Format Mode:",
             format!("< {} >    [←/→ to cycle]", m.format_mode.label()),
-        ));
-    }
-    lines.push(row(
-        FormField::ThinkingLevel,
-        "Thinking:",
-        format!("< {} >    [←/→ to cycle]", m.thinking_level.label()),
-    ));
-    if m.thinking_level != crate::app::ThinkingLevelInput::Unset {
-        lines.push(row(
-            FormField::ThinkingForce,
-            "Force:",
-            format!(
-                "< {} >    [←/→ to toggle]",
-                if m.thinking_force { "on" } else { "off" }
-            ),
         ));
     }
     if m.kind == crate::app::ProviderKind::Minimax {
@@ -1457,15 +1417,15 @@ fn draw_delete_confirm_modal(f: &mut Frame, m: &DeleteConfirmModal) {
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(format!(" Delete provider: {} ", m.provider_name));
+        .title(format!(" Delete credential: {} ", m.credential_name));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let mut lines: Vec<Line> = Vec::new();
-    if m.blocking_rules.is_empty() {
+    if m.blocking_refs.is_empty() {
         lines.push(Line::from(format!(
-            "Delete provider '{}'?",
-            m.provider_name
+            "Delete credential '{}'?",
+            m.credential_name
         )));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
@@ -1475,60 +1435,24 @@ fn draw_delete_confirm_modal(f: &mut Frame, m: &DeleteConfirmModal) {
     } else {
         lines.push(Line::from(Span::styled(
             format!(
-                "Cannot delete '{}' — referenced by {} routing rule(s):",
-                m.provider_name,
-                m.blocking_rules.len()
+                "Cannot delete '{}' — still referenced by:",
+                m.credential_name
             ),
             Style::default().fg(Color::Red),
         )));
-        for r in &m.blocking_rules {
+        for r in &m.blocking_refs {
             lines.push(Line::from(format!("  • {r}")));
         }
         lines.push(Line::from(""));
-        lines.push(Line::from("Resolve routing rules first."));
+        lines.push(Line::from(
+            "Remove those model targets (web UI) and quota rules first.",
+        ));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "[Esc] close",
             Style::default().add_modifier(Modifier::BOLD),
         )));
     }
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
-
-fn draw_disable_confirm_modal(f: &mut Frame, m: &DisableConfirmModal) {
-    let area = centered_rect(70, 60, f.area());
-    f.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Disable provider ");
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let mut lines: Vec<Line> = Vec::new();
-    lines.push(Line::from(Span::styled(
-        format!(
-            "Provider '{}' is referenced by {} routing rule(s).",
-            m.provider_name,
-            m.rules.len()
-        ),
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::from(""));
-    for rule in &m.rules {
-        lines.push(Line::from(Span::raw(rule.clone())));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::raw("Delete those rules when disabling?")));
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled(
-            "[y] Yes, save and delete",
-            Style::default().fg(Color::Green),
-        ),
-        Span::raw("   "),
-        Span::styled("[n] Back to form", Style::default().fg(Color::Red)),
-    ]));
-
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
@@ -1553,12 +1477,12 @@ fn draw_help_modal(f: &mut Frame) {
         Line::from("  ?                     toggle this help"),
         Line::from("  q / Ctrl+C            quit"),
         Line::from(""),
-        Line::from(Span::styled("Providers tab", bold)),
+        Line::from(Span::styled("Config tab", bold)),
         Line::from(
-            "  ← / →                switch section (Providers / Routing / Quotas / Settings)",
+            "  ← / →                switch section (Credentials / Models / Quotas / Settings)",
         ),
         Line::from("  ↑ / ↓ / j / k         move selection"),
-        Line::from("  a                     add provider"),
+        Line::from("  a                     add credential"),
         Line::from("  e                     edit selected"),
         Line::from("  d                     delete selected"),
         Line::from("  t                     test selected"),
@@ -1591,113 +1515,13 @@ fn draw_help_modal(f: &mut Frame) {
         Line::from(Span::styled("Mouse", bold)),
         Line::from("  click tab             switch view"),
         Line::from("  click section tab      switch config section"),
-        Line::from("  click row             select provider / request"),
+        Line::from("  click row             select credential / request"),
         Line::from("  click button          run action"),
         Line::from("  scroll wheel          scroll / move selection"),
         Line::from("  click OAuth modal     re-open authorization URL"),
         Line::from(""),
         Line::from(Span::styled("[?] / [Esc] close help", bold)),
     ];
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
-
-// ---- Routing form modal ----
-
-fn draw_routing_form_modal(f: &mut Frame, m: &RoutingFormModal) {
-    let area = centered_rect(65, 55, f.area());
-    f.render_widget(Clear, area);
-    let title = match &m.mode {
-        FormMode::Add => " Add routing rule ".to_string(),
-        FormMode::Edit { .. } => " Edit routing rule ".to_string(),
-    };
-    let block = Block::default().borders(Borders::ALL).title(title);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let mut lines: Vec<Line> = Vec::new();
-
-    if let Some(err) = &m.error {
-        lines.push(Line::from(Span::styled(
-            format!("\u{26a0} {err}"),
-            Style::default().fg(Color::Red),
-        )));
-        lines.push(Line::from(""));
-    }
-
-    let row = |field: RoutingField, label: &str, value: String| {
-        let marker = if m.focused == field {
-            "\u{25b6} "
-        } else {
-            "  "
-        };
-        let style = if m.focused == field {
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        };
-        Line::from(vec![
-            Span::styled(format!("{marker}{label:<16}"), style),
-            Span::raw(value),
-        ])
-    };
-
-    lines.push(row(
-        RoutingField::MatchModel,
-        "Match Model:",
-        show_or_placeholder(&m.match_model),
-    ));
-    let provider_display = if m.available_providers.is_empty() {
-        "(no providers configured)".to_string()
-    } else {
-        format!(
-            "< {} >    [←/→ or Enter to cycle]",
-            m.available_providers[m.provider_index]
-        )
-    };
-    lines.push(row(RoutingField::Provider, "Provider:", provider_display));
-
-    let fallback_display = if m.available_providers.is_empty() {
-        "(no providers configured)".to_string()
-    } else {
-        let cursor_name = &m.available_providers[m.fallback_cursor];
-        let selected = if m.fallback.is_empty() {
-            "(none)".to_string()
-        } else {
-            m.fallback.join(", ")
-        };
-        format!(
-            "< {cursor_name} > | selected: [{selected}]    [Enter toggles, Backspace removes last]"
-        )
-    };
-    lines.push(row(RoutingField::Fallback, "Fallback:", fallback_display));
-    let strategy_str = strategy_label(&m.strategy);
-    lines.push(row(
-        RoutingField::Strategy,
-        "Strategy:",
-        format!("< {strategy_str} >    [Enter to cycle]"),
-    ));
-    lines.push(row(
-        RoutingField::Priority,
-        "Priority:",
-        show_or_placeholder(&m.priority),
-    ));
-    lines.push(Line::from(""));
-    lines.push(row(
-        RoutingField::Save,
-        "[ Save ]",
-        "(Enter to submit)".into(),
-    ));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "↑/↓: move  ←/→/Enter: cycle  Enter on Fallback: toggle  Enter on Strategy: cycle",
-        Style::default().fg(Color::DarkGray),
-    )));
-    lines.push(Line::from(Span::styled(
-        "Enter on Save: submit  Esc: cancel",
-        Style::default().fg(Color::DarkGray),
-    )));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
@@ -1799,8 +1623,9 @@ mod tests {
     use super::*;
     use crate::app::{AppState, Modal};
     use proxy_admin_api::{
-        AffinityPayload, AffinityStatus, AuthPayload, ConfigPayload, MatchPayload, ProviderPayload,
-        QuotaPayload, RoutingRulePayload, RoutingStrategyPayload, StatusResponse,
+        AffinityPayload, AffinityStatus, AuthPayload, ConfigPayload, CredentialPayload,
+        ModelEntryPayload, ModelTargetPayload, QuotaPayload, RouterSettingsPayload,
+        RoutingStrategyPayload, StatusResponse,
     };
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1851,17 +1676,16 @@ mod tests {
     fn empty_config() -> ConfigPayload {
         ConfigPayload {
             port: 8787,
-            providers: vec![],
-            routing: vec![],
+            credentials: vec![],
+            models: vec![],
             quota: vec![],
             affinity: AffinityPayload {
                 enabled: true,
                 headers: vec!["x-session-id".into(), "anthropic-conversation-id".into()],
             },
+            router: RouterSettingsPayload::default(),
             proxy_db: None,
             pricing_db: None,
-            models: None,
-            router: None,
         }
     }
 
@@ -1874,22 +1698,22 @@ mod tests {
     }
 
     #[test]
-    fn config_providers_empty_state_suggests_add_action() {
+    fn config_credentials_empty_state_suggests_add_action() {
         let state = config_state(empty_config());
 
         let rendered = render_state(&state, 120, 28);
 
         assert!(
-            rendered.contains("No providers configured. Press [a] to add your first provider.")
+            rendered.contains("No credentials configured. Press [a] to add your first credential.")
         );
         assert!(rendered.contains("[a] Add"));
     }
 
     #[test]
-    fn config_providers_render_summary_readable_headers_and_selected_footer() {
+    fn config_credentials_render_summary_readable_headers_and_selected_footer() {
         let mut config = empty_config();
-        config.providers = vec![
-            ProviderPayload {
+        config.credentials = vec![
+            CredentialPayload {
                 name: "anthropic".into(),
                 kind: "anthropic".into(),
                 mode: None,
@@ -1902,14 +1726,11 @@ mod tests {
                 anthropic_base_url: Some("https://api.anthropic.com".into()),
                 openai_base_url: None,
                 thinking_mode: None,
-                thinking_level: None,
-                thinking_force: None,
                 format_mode: None,
                 max_concurrent: None,
                 sanitize_empty_tools: None,
-                model_formats: None,
             },
-            ProviderPayload {
+            CredentialPayload {
                 name: "openai".into(),
                 kind: "openai".into(),
                 mode: None,
@@ -1920,20 +1741,17 @@ mod tests {
                 anthropic_base_url: None,
                 openai_base_url: Some("https://api.openai.com/v1".into()),
                 thinking_mode: None,
-                thinking_level: None,
-                thinking_force: None,
                 format_mode: None,
                 max_concurrent: None,
                 sanitize_empty_tools: None,
-                model_formats: None,
             },
         ];
         let mut state = config_state(config);
-        state.providers_selected = 0;
+        state.credentials_selected = 0;
 
         let rendered = render_state(&state, 140, 30);
 
-        assert!(rendered.contains("Providers: 2 total"));
+        assert!(rendered.contains("Credentials: 2 total"));
         assert!(rendered.contains("1 OAuth"));
         assert!(rendered.contains("1 API key"));
         assert!(rendered.contains("Name"));
@@ -1944,16 +1762,16 @@ mod tests {
         assert!(rendered.contains("Selected: anthropic"));
         assert!(rendered.contains("[t] test"));
 
-        state.providers_selected = 1;
+        state.credentials_selected = 1;
         let rendered = render_state(&state, 140, 30);
         assert!(rendered.contains("API key:"));
     }
 
     #[test]
-    fn config_providers_show_a_mode_column() {
+    fn config_credentials_show_a_mode_column() {
         let mut config = empty_config();
-        config.providers = vec![
-            ProviderPayload {
+        config.credentials = vec![
+            CredentialPayload {
                 name: "parked".into(),
                 kind: "anthropic".into(),
                 mode: Some("monitor".into()),
@@ -1962,14 +1780,11 @@ mod tests {
                 anthropic_base_url: Some("https://api.anthropic.com".into()),
                 openai_base_url: None,
                 thinking_mode: None,
-                thinking_level: None,
-                thinking_force: None,
                 format_mode: None,
                 max_concurrent: None,
                 sanitize_empty_tools: None,
-                model_formats: None,
             },
-            ProviderPayload {
+            CredentialPayload {
                 name: "live".into(),
                 kind: "zai".into(),
                 mode: Some("enabled".into()),
@@ -1978,16 +1793,13 @@ mod tests {
                 anthropic_base_url: Some("https://api.z.ai/api/anthropic".into()),
                 openai_base_url: None,
                 thinking_mode: None,
-                thinking_level: None,
-                thinking_force: None,
                 format_mode: None,
                 max_concurrent: None,
                 sanitize_empty_tools: None,
-                model_formats: None,
             },
         ];
         let mut state = config_state(config);
-        state.providers_selected = 1;
+        state.credentials_selected = 1;
 
         let rendered = render_state(&state, 140, 30);
 
@@ -1999,53 +1811,64 @@ mod tests {
     }
 
     #[test]
-    fn config_routing_empty_state_suggests_add_action() {
+    fn config_models_empty_state_points_at_the_web_ui() {
         let mut state = config_state(empty_config());
-        state.config_section = ConfigSection::Routing;
+        state.config_section = ConfigSection::Models;
 
-        let rendered = render_state(&state, 120, 28);
+        let rendered = render_state(&state, 140, 28);
 
-        assert!(rendered.contains("Routing: 0 rules"));
-        assert!(rendered.contains("No routing rules configured. Press [a] to add one."));
-        assert!(rendered.contains("[a] Add"));
+        assert!(rendered.contains("Models: 0 entries"));
+        assert!(rendered.contains("No models configured. Add model entries in the web UI."));
+        assert!(
+            !rendered.contains("[a] Add"),
+            "the models list is read-only"
+        );
     }
 
     #[test]
-    fn config_routing_renders_summary_headers_fallback_dash_and_selected_footer() {
+    fn config_models_renders_entries_targets_and_selected_footer() {
+        let target = |credential: &str, model: &str| ModelTargetPayload {
+            credential: credential.into(),
+            model: model.into(),
+            thinking_level: None,
+            thinking_force: false,
+            format: None,
+        };
         let mut config = empty_config();
-        config.routing = vec![
-            RoutingRulePayload {
-                r#match: MatchPayload {
-                    model: Some("claude-*".into()),
-                },
-                provider: "anthropic".into(),
-                fallback: vec![],
-                strategy: RoutingStrategyPayload::Failover,
-                priority: None,
-            },
-            RoutingRulePayload {
-                r#match: MatchPayload { model: None },
-                provider: "openai".into(),
-                fallback: vec!["deepseek".into()],
+        config.models = vec![
+            ModelEntryPayload {
+                name: "smart".into(),
                 strategy: RoutingStrategyPayload::RoundRobin,
-                priority: None,
+                targets: vec![
+                    ModelTargetPayload {
+                        thinking_level: Some("high".into()),
+                        thinking_force: true,
+                        format: Some("openai".into()),
+                        ..target("zai", "glm-5")
+                    },
+                    target("anthropic", "claude-sonnet-4"),
+                ],
+            },
+            ModelEntryPayload {
+                name: "*".into(),
+                strategy: RoutingStrategyPayload::Failover,
+                targets: vec![target("anthropic", "*")],
             },
         ];
         let mut state = config_state(config);
-        state.config_section = ConfigSection::Routing;
-        state.routing_selected = 0;
+        state.config_section = ConfigSection::Models;
+        state.models_selected = 0;
 
-        let rendered = render_state(&state, 140, 30);
+        let rendered = render_state(&state, 180, 30);
 
-        assert!(rendered.contains("Routing: 2 rules"));
-        assert!(rendered.contains("evaluated top to bottom"));
-        assert!(rendered.contains("Model Match"));
-        assert!(rendered.contains("Primary"));
-        assert!(rendered.contains("Fallbacks"));
-        assert!(rendered.contains("—"));
-        assert!(rendered.contains("Selected: rule 1"));
-        assert!(rendered.contains("claude-* → anthropic"));
-        assert!(rendered.contains("fallback: —"));
+        assert!(rendered.contains("Models: 2 entries"));
+        assert!(rendered.contains("read-only"));
+        assert!(rendered.contains("Strategy"));
+        assert!(rendered.contains("Targets"));
+        assert!(rendered.contains("round_robin"));
+        assert!(rendered.contains("zai/glm-5 [high!] (openai)"));
+        assert!(rendered.contains("anthropic/*"));
+        assert!(rendered.contains("Selected: smart · round_robin"));
     }
 
     #[test]
@@ -2257,92 +2080,17 @@ mod tests {
     }
 
     #[test]
-    fn provider_form_shows_model_formats_field_for_opencode_go() {
+    fn credential_form_has_no_per_model_fields() {
         let mut state = AppState::new();
         let mut modal = crate::app::ProviderFormModal::new_for_add();
         modal.kind = crate::app::ProviderKind::OpencodeGo;
-        modal.model_formats = "minimax-*=anthropic,qwen3.*=anthropic".into();
         state.modal = Modal::ProviderForm(modal);
 
         let output = render_state(&state, 120, 30);
 
-        assert!(output.contains("Model Formats:"));
-        assert!(output.contains("minimax-*=anthropic,qwen3.*=anthropic"));
-    }
-
-    #[test]
-    fn provider_form_hides_model_formats_field_for_other_kinds() {
-        let mut state = AppState::new();
-        let modal = crate::app::ProviderFormModal::new_for_add();
-        state.modal = Modal::ProviderForm(modal);
-
-        let output = render_state(&state, 120, 30);
-
+        assert!(output.contains("Add credential"));
         assert!(!output.contains("Model Formats:"));
-    }
-
-    #[test]
-    fn routing_form_renders_save_row_and_arrow_help() {
-        let mut state = AppState::new();
-        state.modal = Modal::RoutingForm(crate::app::RoutingFormModal::new_for_add(vec![
-            "anthropic".to_string(),
-        ]));
-
-        let output = render_state(&state, 120, 30);
-
-        assert!(output.contains("[ Save ]"));
-        assert!(output.contains("move"));
-        assert!(output.contains("Enter on Save: submit"));
-        assert!(!output.contains("s: submit"));
-        assert!(!output.contains("Tab/Shift+Tab: move"));
-    }
-
-    #[test]
-    fn routing_form_renders_provider_as_cycle() {
-        use crate::app::{FormMode, RoutingField, RoutingFormModal};
-
-        let m = RoutingFormModal {
-            mode: FormMode::Add,
-            focused: RoutingField::Provider,
-            match_model: "claude-*".into(),
-            available_providers: vec!["anthropic".into(), "zai".into()],
-            provider_index: 0,
-            fallback: vec![],
-            fallback_cursor: 0,
-            strategy: proxy_admin_api::RoutingStrategyPayload::Failover,
-            priority: String::new(),
-            error: None,
-        };
-        let mut state = AppState::new();
-        state.modal = Modal::RoutingForm(m);
-        // Wide buffer so the modal body line does not wrap.
-        let out = render_state(&state, 200, 40);
-        assert!(out.contains("< anthropic >"), "got: {out}");
-        assert!(out.contains("←/→"), "got: {out}");
-    }
-
-    #[test]
-    fn routing_form_renders_fallback_with_selected_list() {
-        use crate::app::{FormMode, RoutingField, RoutingFormModal};
-
-        let m = RoutingFormModal {
-            mode: FormMode::Add,
-            focused: RoutingField::Fallback,
-            match_model: "claude-*".into(),
-            available_providers: vec!["anthropic".into(), "zai".into(), "openai".into()],
-            provider_index: 0,
-            fallback: vec!["zai".into(), "openai".into()],
-            fallback_cursor: 1,
-            strategy: proxy_admin_api::RoutingStrategyPayload::Failover,
-            priority: String::new(),
-            error: None,
-        };
-        let mut state = AppState::new();
-        state.modal = Modal::RoutingForm(m);
-        // Wide buffer so the modal body line does not wrap.
-        let out = render_state(&state, 200, 40);
-        assert!(out.contains("selected: [zai, openai]"), "got: {out}");
-        assert!(out.contains("Enter toggles"), "got: {out}");
+        assert!(!output.contains("Thinking:"));
     }
 
     #[test]

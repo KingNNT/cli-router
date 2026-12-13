@@ -13,8 +13,8 @@ use proxy::adapters::storage::{SqliteRequestLogRepository, ensure_current};
 use proxy::application::ports::{ConfigRepository, QuotaPort, RequestLogPort, RequestLogReadPort};
 use proxy::application::use_cases::*;
 use proxy::config::{
-    AliasTarget, AuthConfig, Config, FormatMode, MatchSpec, ModelAlias, ProviderConfig,
-    ProviderKind, ProviderMode, RoutingRule, RoutingStrategy, ThinkingLevel, ThinkingMode,
+    AuthConfig, Config, CredentialConfig, FormatMode, ModelEntry, ModelTarget, ProviderKind,
+    ProviderMode, RoutingStrategy, ThinkingLevel, ThinkingMode,
 };
 use proxy::frameworks::{AdminState, build_router};
 use shared::adapters::clock::SystemClock;
@@ -52,9 +52,9 @@ impl PricingRepository for NullPricing {
     }
 }
 
-/// A provider serving both wire formats from `base_url` (OpenAI under `/v1`).
-pub fn provider(name: &str, base_url: &str) -> ProviderConfig {
-    ProviderConfig {
+/// A credential serving both wire formats from `base_url` (OpenAI under `/v1`).
+pub fn credential(name: &str, base_url: &str) -> CredentialConfig {
+    CredentialConfig {
         name: name.into(),
         mode: ProviderMode::Enabled,
         kind: ProviderKind::Anthropic,
@@ -62,63 +62,64 @@ pub fn provider(name: &str, base_url: &str) -> ProviderConfig {
         anthropic_base_url: Some(base_url.into()),
         openai_base_url: Some(format!("{base_url}/v1")),
         format_mode: FormatMode::Both,
-        thinking_level: ThinkingLevel::Unset,
-        thinking_force: false,
         thinking_mode: ThinkingMode::SplitOnly,
         max_concurrent: None,
         sanitize_empty_tools: false,
-        model_formats: None,
     }
 }
 
-pub fn rule(pattern: &str, provider: &str) -> RoutingRule {
-    RoutingRule {
-        match_spec: MatchSpec {
-            model: Some(pattern.into()),
-        },
-        provider: provider.into(),
-        fallback: vec![],
-        strategy: RoutingStrategy::Failover,
-        priority: None,
+/// A target sending `model` (`*` = the client's name) to `credential`.
+pub fn target(credential: &str, model: &str) -> ModelTarget {
+    ModelTarget {
+        credential: credential.into(),
+        model: model.into(),
+        thinking_level: ThinkingLevel::Unset,
+        thinking_force: false,
+        format: None,
     }
 }
 
-pub fn alias(name: &str, provider: &str, model: &str) -> ModelAlias {
-    ModelAlias {
+/// Model entry `name` served by one target.
+pub fn model(name: &str, credential: &str, upstream_model: &str) -> ModelEntry {
+    ModelEntry {
         name: name.into(),
         strategy: RoutingStrategy::Failover,
-        targets: vec![AliasTarget {
-            provider: provider.into(),
-            model: model.into(),
-        }],
+        targets: vec![target(credential, upstream_model)],
     }
 }
 
-pub fn config(providers: Vec<ProviderConfig>, routing: Vec<RoutingRule>) -> Config {
+/// Model entry `pattern` passing the requested name through to `credential`.
+pub fn passthrough(pattern: &str, credential: &str) -> ModelEntry {
+    model(pattern, credential, "*")
+}
+
+pub fn config(credentials: Vec<CredentialConfig>, models: Vec<ModelEntry>) -> Config {
     Config {
         port: 0,
         proxy_db: PathBuf::new(),
         pricing_db: PathBuf::new(),
-        providers,
-        routing,
+        credentials,
+        models,
         affinity: proxy::config::AffinityConfig {
             enabled: false,
             headers: vec![],
         },
         quota: vec![],
-        models: vec![],
         router: Default::default(),
     }
 }
 
-/// Provider `base` (unreachable), alias `smart`, literal rule `glm-5`, catch-all.
+/// Credential `base` (unreachable); models `smart` (→ claude-sonnet-4),
+/// exact `glm-5`, and the catch-all `*`.
 pub fn config_with_models() -> Config {
-    let mut cfg = config(
-        vec![provider("base", "http://127.0.0.1:1")],
-        vec![rule("glm-5", "base"), rule("*", "base")],
-    );
-    cfg.models = vec![alias("smart", "base", "claude-sonnet-4")];
-    cfg
+    config(
+        vec![credential("base", "http://127.0.0.1:1")],
+        vec![
+            model("smart", "base", "claude-sonnet-4"),
+            passthrough("glm-5", "base"),
+            passthrough("*", "base"),
+        ],
+    )
 }
 
 pub struct Proxy {
@@ -170,14 +171,14 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
             live.clone(),
             http.clone(),
         )),
-        get_provider_kinds: Arc::new(GetProviderKinds::new()),
+        get_credential_kinds: Arc::new(GetCredentialKinds::new()),
         patch_config: Arc::new(PatchConfig::new(
             cfg.clone(),
             repo_cfg.clone(),
             live.clone(),
             http.clone(),
         )),
-        test_provider: Arc::new(TestProvider::new(cfg.clone(), http.clone())),
+        test_credential: Arc::new(TestCredential::new(cfg.clone(), http.clone())),
         start_oauth: Arc::new(StartAnthropicOAuth::new(oauth.clone())),
         complete_oauth: Arc::new(CompleteAnthropicOAuth::new(
             oauth,

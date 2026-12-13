@@ -48,7 +48,7 @@ fn apply_refreshed_auth(
     old_rt: &str,
     expires_at_ms: u64,
 ) -> bool {
-    let Some(prov) = cfg.providers.iter_mut().find(|p| p.name == name) else {
+    let Some(prov) = cfg.credentials.iter_mut().find(|p| p.name == name) else {
         return false;
     };
     let still_matches = match (kind, &prov.auth) {
@@ -202,7 +202,7 @@ async fn refresh_expiring(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        cfg.providers
+        cfg.credentials
             .iter()
             .filter_map(|p| match &p.auth {
                 AuthConfig::AnthropicOAuth {
@@ -379,9 +379,7 @@ mod tests {
             port: 8787,
             proxy_db: std::path::PathBuf::from("/tmp/proxy.db"),
             pricing_db: std::path::PathBuf::from("/tmp/pricing.db"),
-            providers: vec![crate::config::ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
+            credentials: vec![crate::config::CredentialConfig {
                 name: "p".into(),
                 kind: crate::config::ProviderKind::Anthropic,
                 auth,
@@ -392,9 +390,7 @@ mod tests {
                 max_concurrent: None,
                 sanitize_empty_tools: false,
                 mode: crate::config::ProviderMode::Enabled,
-                model_formats: None,
             }],
-            routing: vec![],
             affinity: Default::default(),
             quota: vec![],
             models: vec![],
@@ -423,7 +419,7 @@ mod tests {
             99,
         );
         assert!(applied);
-        match &cfg.providers[0].auth {
+        match &cfg.credentials[0].auth {
             AuthConfig::AnthropicOAuth {
                 access_token,
                 refresh_token,
@@ -451,7 +447,7 @@ mod tests {
         );
         assert!(!applied);
         assert!(matches!(
-            &cfg.providers[0].auth,
+            &cfg.credentials[0].auth,
             AuthConfig::ApiKey { value } if value == "k"
         ));
     }
@@ -469,7 +465,7 @@ mod tests {
             99,
         ));
         assert!(matches!(
-            &cfg.providers[0].auth,
+            &cfg.credentials[0].auth,
             AuthConfig::AnthropicOAuth { access_token, .. } if access_token == "old"
         ));
     }
@@ -487,7 +483,7 @@ mod tests {
             99,
         ));
         assert!(matches!(
-            &cfg.providers[0].auth,
+            &cfg.credentials[0].auth,
             AuthConfig::OpenAiOAuth { access_token, .. } if access_token == "new"
         ));
     }
@@ -518,7 +514,7 @@ mod tests {
                 99,
             ));
             assert!(matches!(
-                &cfg.providers[0].auth,
+                &cfg.credentials[0].auth,
                 AuthConfig::AnthropicOAuth { access_token, refresh_token, .. }
                     | AuthConfig::OpenAiOAuth { access_token, refresh_token, .. }
                     if access_token == "fresh" && refresh_token == "rt-fresh"

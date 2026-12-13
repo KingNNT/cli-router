@@ -19,6 +19,11 @@ impl IntoResponse for ProxyError {
                 Json(serde_json::json!({"error":{"type":"bad_request","message":msg}})),
             )
                 .into_response(),
+            ProxyError::Conflict(msg) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"error":{"type":"conflict","message":msg}})),
+            )
+                .into_response(),
             ProxyError::UpstreamTransport(e) => {
                 tracing::error!(error = %e, "upstream transport failure");
                 (

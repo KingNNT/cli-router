@@ -1,5 +1,6 @@
 //! V17: the `providers` + `routing_rules` + `model_aliases` tables are copied
 //! into `credentials` + `models` without losing any key or OAuth token.
+//! V18: the copy is re-run and the legacy tables are dropped.
 
 use proxy::adapters::storage::db_config::load_model_list;
 use proxy::adapters::storage::legacy_migration::migrate_legacy_model_list;
@@ -107,7 +108,10 @@ fn migration_keeps_prod_shaped_config() {
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 17);
+    assert_eq!(version, 18);
+    for legacy in ["providers", "routing_rules", "model_aliases"] {
+        assert!(!table_exists(&conn, legacy), "{legacy} dropped");
+    }
 
     let (credentials, models) = load_model_list(&conn).unwrap();
     let names: Vec<&str> = credentials.iter().map(|c| c.name.as_str()).collect();
@@ -170,18 +174,67 @@ fn migration_keeps_prod_shaped_config() {
     assert_eq!(count(&conn, "quota_rules"), 1, "quota rules intact");
 }
 
+fn table_exists(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap()
+        > 0
+}
+
 #[test]
-fn migration_leaves_legacy_tables_in_place() {
+fn v17_leaves_legacy_tables_in_place() {
     let conn = prod_shaped_v16();
-    ensure_current(&conn).unwrap();
+    ensure_version(&conn, 17).unwrap();
     assert_eq!(count(&conn, "providers"), 8);
     assert_eq!(count(&conn, "routing_rules"), 1);
 }
 
 #[test]
-fn copy_is_rerunnable_and_picks_up_legacy_changes() {
+fn v18_recopies_legacy_edits_made_after_v17_then_drops_the_tables() {
+    let conn = prod_shaped_v16();
+    ensure_version(&conn, 17).unwrap();
+    // A V17 binary still wrote config to the legacy tables.
+    conn.execute_batch(
+        "UPDATE providers SET auth_bearer = 'rotated' WHERE name = 'zai';
+         INSERT INTO model_aliases (position, name, strategy, targets)
+         VALUES (0, 'smart', 'failover', '[{\"provider\":\"zai\",\"model\":\"glm-5\"}]');",
+    )
+    .unwrap();
+    let providers_before = auth_rows(&conn, "providers");
+
+    ensure_current(&conn).unwrap();
+
+    assert_eq!(auth_rows(&conn, "credentials"), providers_before);
+    let (credentials, models) = load_model_list(&conn).unwrap();
+    assert_eq!(models[0].name, "smart");
+    validate_model_list(&credentials, &models).expect("migrated lists pass validation");
+    for legacy in ["providers", "routing_rules", "model_aliases"] {
+        assert!(!table_exists(&conn, legacy), "{legacy} dropped");
+    }
+    assert_eq!(count(&conn, "requests"), 2, "requests intact");
+}
+
+#[test]
+fn v18_is_a_noop_once_the_legacy_tables_are_gone() {
     let conn = prod_shaped_v16();
     ensure_current(&conn).unwrap();
+    let before = format!("{:?}", load_model_list(&conn).unwrap());
+    ensure_current(&conn).unwrap();
+    migrate_legacy_model_list(&conn).unwrap();
+    assert_eq!(format!("{:?}", load_model_list(&conn).unwrap()), before);
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 18);
+}
+
+#[test]
+fn copy_is_rerunnable_and_picks_up_legacy_changes() {
+    let conn = prod_shaped_v16();
+    ensure_version(&conn, 17).unwrap();
     let first = load_model_list(&conn).unwrap();
 
     migrate_legacy_model_list(&conn).unwrap();

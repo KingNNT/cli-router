@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, Error};
 
-use super::legacy_migration::migrate_legacy_model_list;
+use super::legacy_migration::{copy_legacy_model_list, migrate_legacy_model_list};
 
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, MIGRATION_V1),
@@ -22,6 +22,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (15, MIGRATION_V15),
     (16, MIGRATION_V16),
     (17, MIGRATION_V17),
+    (18, MIGRATION_V18),
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -234,8 +235,8 @@ UPDATE providers
    AND COALESCE(reasoning_effort, '') <> '';
 "#;
 
-// Per-model wire-format overrides. NULL means "no rules" — every model on
-// the provider keeps using `format_mode`. See `config::parse_model_formats`.
+// Per-model wire-format overrides (historical: V18 folds them into each model
+// target's `format` and drops the `providers` table).
 const MIGRATION_V13: &str = r#"
 ALTER TABLE providers ADD COLUMN model_formats TEXT;
 "#;
@@ -301,6 +302,16 @@ CREATE TABLE IF NOT EXISTS models (
 );
 "#;
 
+/// Config moves to `credentials` + `models` for good. `ensure_version` re-runs
+/// the legacy copy first (a V17 binary still wrote config to the legacy
+/// tables), then runs this, all in one transaction. `IF EXISTS` keeps a
+/// database whose legacy tables are already gone a no-op.
+const MIGRATION_V18: &str = r#"
+DROP TABLE IF EXISTS providers;
+DROP TABLE IF EXISTS routing_rules;
+DROP TABLE IF EXISTS model_aliases;
+"#;
+
 pub fn ensure_current(conn: &Connection) -> Result<(), Error> {
     ensure_version(conn, i32::MAX)
 }
@@ -321,6 +332,16 @@ pub fn ensure_version(conn: &Connection, max_version: i32) -> Result<(), Error> 
     let mut current: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (target, sql) in MIGRATIONS {
         if *target > current && *target <= max_version {
+            if *target == 18 {
+                let tx = conn.unchecked_transaction()?;
+                copy_legacy_model_list(&tx)
+                    .map_err(|e| Error::ToSqlConversionFailure(Box::new(e)))?;
+                tx.execute_batch(sql)?;
+                tx.pragma_update(None, "user_version", target)?;
+                tx.commit()?;
+                current = *target;
+                continue;
+            }
             conn.execute_batch(sql)?;
             if *target == 17 {
                 // The version is set only after the copy succeeds, so a failed
@@ -416,7 +437,7 @@ mod tests {
     #[test]
     fn v3_creates_config_tables() {
         let conn = open_in_memory();
-        ensure_current(&conn).unwrap();
+        ensure_version(&conn, 17).unwrap();
         let tables: Vec<String> = conn
             .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
             .unwrap()
@@ -444,7 +465,7 @@ mod tests {
     #[test]
     fn v4_adds_provider_reasoning_effort_column() {
         let conn = open_in_memory();
-        ensure_current(&conn).unwrap();
+        ensure_version(&conn, 17).unwrap();
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(providers)")
             .unwrap()
@@ -458,7 +479,7 @@ mod tests {
     #[test]
     fn v5_adds_provider_thinking_mode_column() {
         let conn = open_in_memory();
-        ensure_current(&conn).unwrap();
+        ensure_version(&conn, 17).unwrap();
         let cols: Vec<String> = conn
             .prepare("PRAGMA table_info(providers)")
             .unwrap()
@@ -472,7 +493,7 @@ mod tests {
     #[test]
     fn v11_adds_provider_format_mode_column_defaulting_to_both() {
         let conn = open_in_memory();
-        ensure_current(&conn).unwrap();
+        ensure_version(&conn, 17).unwrap();
         conn.execute(
             "INSERT INTO providers (name, kind, base_url, auth_type) VALUES ('mm','minimax','',  'bearer')",
             [],
@@ -522,7 +543,7 @@ mod tests {
     #[test]
     fn v7_adds_provider_sanitize_empty_tools_column() {
         let conn = open_in_memory();
-        ensure_current(&conn).unwrap();
+        ensure_version(&conn, 17).unwrap();
         let cols: Vec<String> = conn
             .prepare("SELECT name FROM pragma_table_info('providers')")
             .unwrap()
@@ -614,7 +635,7 @@ mod tests {
         .unwrap();
 
         // Run every remaining migration (V9 + V10) to reach current.
-        for (target, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > 8) {
+        for (target, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > 8 && *v <= 17) {
             conn.execute_batch(sql).unwrap();
             conn.pragma_update(None, "user_version", target).unwrap();
         }
@@ -685,7 +706,7 @@ mod tests {
         .unwrap();
 
         // Now apply V12 alone against the pre-existing rows.
-        for (target, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > 11) {
+        for (target, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > 11 && *v <= 17) {
             conn.execute_batch(sql).unwrap();
             conn.pragma_update(None, "user_version", target).unwrap();
         }
@@ -722,7 +743,7 @@ mod tests {
     #[test]
     fn v16_creates_model_aliases() {
         let conn = open_in_memory();
-        ensure_current(&conn).unwrap();
+        ensure_version(&conn, 17).unwrap();
         conn.execute(
             "INSERT INTO model_aliases (position, name, strategy, targets) VALUES (0, 'smart', 'failover', '[]')",
             [],
@@ -733,6 +754,31 @@ mod tests {
             [],
         );
         assert!(dup.is_err(), "alias names are unique");
+    }
+
+    #[test]
+    fn v18_drops_the_legacy_config_tables() {
+        let conn = open_in_memory();
+        ensure_current(&conn).unwrap();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for legacy in ["providers", "routing_rules", "model_aliases"] {
+            assert!(!tables.contains(&legacy.to_string()), "{legacy} dropped");
+        }
+        for kept in [
+            "credentials",
+            "models",
+            "quota_rules",
+            "settings",
+            "requests",
+        ] {
+            assert!(tables.contains(&kept.to_string()), "{kept} kept");
+        }
     }
 
     #[test]
@@ -771,7 +817,7 @@ mod tests {
         )
         .unwrap();
 
-        for (target, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > 13) {
+        for (target, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > 13 && *v <= 17) {
             conn.execute_batch(sql).unwrap();
             conn.pragma_update(None, "user_version", target).unwrap();
         }

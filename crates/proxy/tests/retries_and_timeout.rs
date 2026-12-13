@@ -10,8 +10,8 @@ use proxy::adapters::quota::InMemoryQuota;
 use proxy::application::errors::ProxyError;
 use proxy::application::ports::{QuotaPort, UpstreamResponse};
 use proxy::config::{
-    AuthConfig, Config, FormatMode, MatchSpec, ProviderConfig, ProviderKind, ProviderMode,
-    RouterSettings, RoutingRule, RoutingStrategy,
+    AuthConfig, Config, CredentialConfig, FormatMode, ModelEntry, ModelTarget, ProviderKind,
+    ProviderMode, RouterSettings, RoutingStrategy, ThinkingLevel,
 };
 use serde_json::json;
 use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers};
@@ -51,8 +51,8 @@ async fn server_with(responder: impl Respond + 'static) -> MockServer {
     server
 }
 
-fn provider(name: &str, server: &MockServer) -> ProviderConfig {
-    ProviderConfig {
+fn credential(name: &str, server: &MockServer) -> CredentialConfig {
+    CredentialConfig {
         name: name.into(),
         mode: ProviderMode::Enabled,
         kind: ProviderKind::Anthropic,
@@ -60,41 +60,42 @@ fn provider(name: &str, server: &MockServer) -> ProviderConfig {
         anthropic_base_url: Some(server.uri()),
         openai_base_url: None,
         format_mode: FormatMode::Both,
-        thinking_level: proxy::config::ThinkingLevel::Unset,
-        thinking_force: false,
         thinking_mode: proxy::config::ThinkingMode::SplitOnly,
         max_concurrent: None,
         sanitize_empty_tools: false,
-        model_formats: None,
     }
 }
 
 fn config(
-    providers: Vec<ProviderConfig>,
+    credentials: Vec<CredentialConfig>,
     strategy: RoutingStrategy,
     router: RouterSettings,
 ) -> Config {
-    let names: Vec<String> = providers.iter().map(|p| p.name.clone()).collect();
+    let targets = credentials
+        .iter()
+        .map(|c| ModelTarget {
+            credential: c.name.clone(),
+            model: "*".into(),
+            thinking_level: ThinkingLevel::Unset,
+            thinking_force: false,
+            format: None,
+        })
+        .collect();
     let cfg = Config {
         port: 0,
         proxy_db: Default::default(),
         pricing_db: Default::default(),
-        routing: vec![RoutingRule {
-            match_spec: MatchSpec {
-                model: Some("*".into()),
-            },
-            provider: names[0].clone(),
-            fallback: names[1..].to_vec(),
+        models: vec![ModelEntry {
+            name: "*".into(),
             strategy,
-            priority: None,
+            targets,
         }],
-        providers,
+        credentials,
         affinity: proxy::config::AffinityConfig {
             enabled: false,
             headers: vec![],
         },
         quota: vec![],
-        models: vec![],
         router,
     };
     cfg.validate().unwrap();
@@ -138,7 +139,7 @@ async fn no_retry_by_default() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         RouterSettings::default(),
     );
@@ -155,7 +156,7 @@ async fn retries_buffered_503_then_succeeds() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(2),
     );
@@ -172,7 +173,7 @@ async fn retries_are_capped_and_return_the_last_response() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(1),
     );
@@ -189,7 +190,7 @@ async fn does_not_retry_400() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(3),
     );
@@ -206,7 +207,7 @@ async fn retries_a_429_honouring_a_short_retry_after() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(1),
     );
@@ -228,7 +229,7 @@ async fn retry_after_above_cap_is_returned() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(3),
     );
@@ -242,7 +243,7 @@ async fn timeout_fails_over_to_next_target() {
     let slow = server_with(ok().set_delay(Duration::from_secs(5))).await;
     let fast = server_with(ok()).await;
     let cfg = config(
-        vec![provider("slow", &slow), provider("fast", &fast)],
+        vec![credential("slow", &slow), credential("fast", &fast)],
         RoutingStrategy::Failover,
         RouterSettings {
             num_retries: 0,
@@ -259,7 +260,7 @@ async fn timeout_fails_over_to_next_target() {
 async fn timeout_on_last_target_is_an_upstream_timeout() {
     let slow = server_with(ok().set_delay(Duration::from_secs(5))).await;
     let cfg = config(
-        vec![provider("slow", &slow)],
+        vec![credential("slow", &slow)],
         RoutingStrategy::Failover,
         RouterSettings {
             num_retries: 0,
@@ -287,7 +288,7 @@ async fn round_robin_last_5xx_is_returned_and_retried() {
     // Without retries the client sees the upstream's own 500, not a
     // "rate limited" 429 invented by the pool.
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::RoundRobin,
         RouterSettings::default(),
     );
@@ -301,7 +302,7 @@ async fn round_robin_last_5xx_is_returned_and_retried() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::RoundRobin,
         retries(1),
     );
@@ -318,7 +319,7 @@ async fn round_robin_all_429_is_still_rate_limited() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::RoundRobin,
         retries(2),
     );

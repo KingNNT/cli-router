@@ -13,19 +13,19 @@ pub struct Config {
     pub proxy_db: PathBuf,
     #[serde(default = "default_pricing_db")]
     pub pricing_db: PathBuf,
+    /// Upstream accounts and keys, in list order.
     #[serde(default)]
-    pub providers: Vec<ProviderConfig>,
+    pub credentials: Vec<CredentialConfig>,
+    /// Model names clients can request, each served by ordered
+    /// `(credential, upstream model)` targets. Wildcards resolve in list order.
     #[serde(default)]
-    pub routing: Vec<RoutingRule>,
+    pub models: Vec<ModelEntry>,
     /// Conversation-affinity hashing. Defaults to enabled with sensible header list.
     #[serde(default)]
     pub affinity: AffinityConfig,
+    /// Quota rules; each `provider` names a credential.
     #[serde(default)]
     pub quota: Vec<QuotaRule>,
-    /// Model aliases ("virtual models"): a name clients ask for, served by an
-    /// ordered list of `(provider, upstream model)` targets.
-    #[serde(default)]
-    pub models: Vec<ModelAlias>,
     /// Retry and timeout behaviour for upstream calls.
     #[serde(default)]
     pub router: RouterSettings,
@@ -47,27 +47,9 @@ pub const MAX_RETRIES: u32 = 5;
 /// Highest `RouterSettings::request_timeout_secs` accepted.
 pub const MAX_REQUEST_TIMEOUT_SECS: u64 = 3600;
 
-/// A model name clients can request, resolved by the router to one of its
-/// targets (LiteLLM's model group).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelAlias {
-    pub name: String,
-    #[serde(default)]
-    pub strategy: RoutingStrategy,
-    pub targets: Vec<AliasTarget>,
-}
-
-/// One deployment behind an alias: which provider, and which model to send it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AliasTarget {
-    pub provider: String,
-    pub model: String,
-}
-
 /// One upstream account or key: who the proxy is when it talks to that
-/// upstream. Replaces [`ProviderConfig`] without its per-model fields
-/// (`thinking_level`, `thinking_force`, `model_formats`), which live on a
-/// [`ModelTarget`].
+/// upstream. Per-model settings (thinking, wire format) live on a
+/// [`ModelTarget`], not here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredentialConfig {
     pub name: String,
@@ -97,8 +79,7 @@ pub struct CredentialConfig {
 }
 
 /// A model name clients can request (an exact name or a glob such as
-/// `minimax-*`), served by an ordered list of targets. Replaces
-/// [`ModelAlias`] and [`RoutingRule`].
+/// `minimax-*`), served by an ordered list of targets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelEntry {
     pub name: String,
@@ -204,52 +185,6 @@ pub fn validate_model_list(
         }
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProviderConfig {
-    pub name: String,
-    /// How far this provider participates. See [`ProviderMode`].
-    #[serde(default)]
-    pub mode: ProviderMode,
-    pub kind: ProviderKind,
-    #[serde(default)]
-    pub auth: AuthConfig,
-    #[serde(default)]
-    pub anthropic_base_url: Option<String>,
-    #[serde(default)]
-    pub openai_base_url: Option<String>,
-    /// Which of the configured endpoints the proxy may use. See [`FormatMode`].
-    #[serde(default)]
-    pub format_mode: FormatMode,
-    /// How hard this provider's upstream should think. See [`ThinkingLevel`].
-    #[serde(default)]
-    pub thinking_level: ThinkingLevel,
-    /// When true the level overrides whatever the client sent; when false it
-    /// only fills in what the client omitted.
-    #[serde(default)]
-    pub thinking_force: bool,
-    #[serde(default)]
-    pub thinking_mode: ThinkingMode,
-    /// Max concurrent in-flight requests to this provider. `None` falls back to
-    /// the routing default. Raise it to let a single fast provider serve more
-    /// simultaneous requests; lower it to stay under a strict rate limit.
-    #[serde(default)]
-    pub max_concurrent: Option<usize>,
-    /// When true, drop no-op `bash` tool calls (empty / `:` / `true` command)
-    /// from this provider's Anthropic responses and force `stop_reason=end_turn`
-    /// when no real tool call remains. Off by default. Currently honored only by
-    /// the Kimi provider on the Anthropic path.
-    #[serde(default)]
-    pub sanitize_empty_tools: bool,
-    /// Per-model wire-format overrides as `glob=format` pairs joined by
-    /// commas, e.g. `minimax-*=anthropic,grok-4.5=responses`. First match
-    /// wins. Empty or absent means the provider's format is decided by its
-    /// configured URLs alone, as before. OpenCode Go is the motivating case:
-    /// it serves different models on `/chat/completions`, `/messages` and
-    /// `/responses` under one base URL.
-    #[serde(default)]
-    pub model_formats: Option<String>,
 }
 
 /// How far a provider participates in the proxy.
@@ -372,18 +307,18 @@ impl ProviderKind {
         }
     }
 
-    /// Whether `ProviderConfig::thinking_mode` has any effect.
+    /// Whether `CredentialConfig::thinking_mode` has any effect.
     pub fn supports_thinking_mode(self) -> bool {
         self == ProviderKind::Minimax
     }
 
-    /// Whether `ProviderConfig::format_mode` has any effect. Codex always
+    /// Whether `CredentialConfig::format_mode` has any effect. Codex always
     /// speaks the OpenAI Responses API, so a format policy is inert there.
     pub fn supports_format_mode(self) -> bool {
         self != ProviderKind::Codex
     }
 
-    /// Whether `ProviderConfig::sanitize_empty_tools` has any effect.
+    /// Whether `CredentialConfig::sanitize_empty_tools` has any effect.
     pub fn supports_sanitize_empty_tools(self) -> bool {
         self == ProviderKind::Kimi
     }
@@ -605,36 +540,12 @@ impl std::fmt::Debug for AuthConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutingStrategy {
-    /// Always try `provider` first, then `fallback` in order on 5xx/error.
+    /// Always try the first target, then the rest in order on 5xx/error.
     #[default]
     Failover,
-    /// Round-robin across all providers in the pool. On 429/5xx, skip and
+    /// Round-robin across all targets in the pool. On 429/5xx, skip and
     /// try next with cooldown.
     RoundRobin,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RoutingRule {
-    #[serde(rename = "match")]
-    pub match_spec: MatchSpec,
-    pub provider: String,
-    #[serde(default)]
-    pub fallback: Vec<String>,
-    #[serde(default)]
-    pub strategy: RoutingStrategy,
-    /// Lower number = higher priority = checked first. Defaults to the
-    /// rule's position in the config array (0, 1, 2, …). Rules with the same
-    /// priority keep their file order.
-    #[serde(default)]
-    pub priority: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MatchSpec {
-    /// Glob pattern matched against the request body's `model` field.
-    /// Examples: `"glm-*"`, `"claude-*"`, `"*"` (catch-all).
-    #[serde(default)]
-    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -719,27 +630,7 @@ pub enum ConfigError {
 
 impl Config {
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.providers.is_empty() {
-            return Err(ConfigError::Validation("no providers configured".into()));
-        }
-        let mut names = std::collections::HashSet::new();
-        for p in &self.providers {
-            if !names.insert(&p.name) {
-                return Err(ConfigError::Validation(format!(
-                    "duplicate provider name: {}",
-                    p.name
-                )));
-            }
-            if let Some(rules) = &p.model_formats {
-                parse_model_formats(rules)?;
-            }
-        }
-        if self.routing.is_empty() && self.models.is_empty() {
-            return Err(ConfigError::Validation(
-                "no routing rules configured".into(),
-            ));
-        }
-        self.validate_models()?;
+        validate_model_list(&self.credentials, &self.models)?;
         if self.router.num_retries > MAX_RETRIES {
             return Err(ConfigError::Validation(format!(
                 "num_retries must be 0..={MAX_RETRIES}"
@@ -752,128 +643,8 @@ impl Config {
                 "request_timeout_secs must be 1..={MAX_REQUEST_TIMEOUT_SECS}"
             )));
         }
-        for (i, r) in self.routing.iter().enumerate() {
-            let primary = self
-                .providers
-                .iter()
-                .find(|p| p.name == r.provider)
-                .ok_or_else(|| {
-                    ConfigError::Validation(format!(
-                        "routing rule {i} references unknown provider '{}'",
-                        r.provider
-                    ))
-                })?;
-            if primary.mode == ProviderMode::Disabled {
-                return Err(ConfigError::Validation(format!(
-                    "routing rule {i} references disabled provider '{}'",
-                    r.provider
-                )));
-            }
-            for fb in &r.fallback {
-                let fallback = self
-                    .providers
-                    .iter()
-                    .find(|p| p.name == *fb)
-                    .ok_or_else(|| {
-                        ConfigError::Validation(format!(
-                            "routing rule {i} fallback references unknown provider '{fb}'"
-                        ))
-                    })?;
-                if fallback.mode == ProviderMode::Disabled {
-                    return Err(ConfigError::Validation(format!(
-                        "routing rule {i} fallback references disabled provider '{fb}'"
-                    )));
-                }
-            }
-        }
         Ok(())
     }
-}
-
-impl Config {
-    fn validate_models(&self) -> Result<(), ConfigError> {
-        let mut names = std::collections::HashSet::new();
-        for m in &self.models {
-            if m.name.is_empty() || m.name.chars().any(char::is_whitespace) {
-                return Err(ConfigError::Validation(format!(
-                    "invalid model name {:?}: must be non-empty with no whitespace",
-                    m.name
-                )));
-            }
-            if !names.insert(m.name.as_str()) {
-                return Err(ConfigError::Validation(format!(
-                    "duplicate model name: {}",
-                    m.name
-                )));
-            }
-            if m.targets.is_empty() {
-                return Err(ConfigError::Validation(format!(
-                    "model '{}' has no targets",
-                    m.name
-                )));
-            }
-            for (i, t) in m.targets.iter().enumerate() {
-                if t.model.trim().is_empty() {
-                    return Err(ConfigError::Validation(format!(
-                        "model '{}' target {i} has no upstream model",
-                        m.name
-                    )));
-                }
-                let provider = self
-                    .providers
-                    .iter()
-                    .find(|p| p.name == t.provider)
-                    .ok_or_else(|| {
-                        ConfigError::Validation(format!(
-                            "model '{}' references unknown provider '{}'",
-                            m.name, t.provider
-                        ))
-                    })?;
-                if provider.mode == ProviderMode::Disabled {
-                    return Err(ConfigError::Validation(format!(
-                        "model '{}' references disabled provider '{}'",
-                        m.name, t.provider
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Parse the compact `glob=format[,glob=format]*` rule string. Blank segments
-/// are skipped so a trailing comma is harmless. Globs are compiled here purely
-/// to reject bad patterns at save time; the compiled matchers are rebuilt by
-/// the provider builder.
-pub fn parse_model_formats(s: &str) -> Result<Vec<(String, WireFormat)>, ConfigError> {
-    let mut out = Vec::new();
-    for segment in s.split(',') {
-        let segment = segment.trim();
-        if segment.is_empty() {
-            continue;
-        }
-        let invalid = || {
-            ConfigError::Validation(format!(
-                "invalid model_formats entry '{segment}': expected <glob>=anthropic|openai|responses"
-            ))
-        };
-        let (glob, format) = segment.split_once('=').ok_or_else(invalid)?;
-        let glob = glob.trim();
-        if glob.is_empty() {
-            return Err(invalid());
-        }
-        let format = match format.trim().to_ascii_lowercase().as_str() {
-            "anthropic" => WireFormat::Anthropic,
-            "openai" => WireFormat::OpenAi,
-            "responses" => WireFormat::Responses,
-            _ => return Err(invalid()),
-        };
-        globset::Glob::new(glob).map_err(|e| {
-            ConfigError::Validation(format!("invalid model_formats glob '{glob}': {e}"))
-        })?;
-        out.push((glob.to_string(), format));
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -1079,20 +850,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_config_defaults_sanitize_empty_tools_to_false() {
-        let json = r#"{"name":"moonshot","kind":"kimi"}"#;
-        let provider: ProviderConfig = serde_json::from_str(json).unwrap();
-        assert!(!provider.sanitize_empty_tools);
-    }
-
-    #[test]
-    fn provider_config_deserializes_sanitize_empty_tools() {
-        let json = r#"{"name":"moonshot","kind":"kimi","sanitize_empty_tools":true}"#;
-        let provider: ProviderConfig = serde_json::from_str(json).unwrap();
-        assert!(provider.sanitize_empty_tools);
-    }
-
-    #[test]
     fn auth_config_debug_redacts_secrets() {
         let cases = [
             AuthConfig::ApiKey {
@@ -1199,340 +956,9 @@ mod tests {
     }
 
     #[test]
-    fn provider_config_defaults_thinking_mode_to_split_only() {
-        let json = r#"{"name":"minimax","kind":"minimax"}"#;
-        let provider: ProviderConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(provider.thinking_mode, ThinkingMode::SplitOnly);
-    }
-
-    #[test]
-    fn provider_config_deserializes_thinking_mode() {
-        let json = r#"{"name":"minimax","kind":"minimax","thinking_mode":"strip_all"}"#;
-        let provider: ProviderConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(provider.thinking_mode, ThinkingMode::StripAll);
-    }
-
-    #[test]
-    fn provider_config_deserializes_max_concurrent() {
-        let json = r#"{"name":"zai","kind":"zai","max_concurrent":64}"#;
-        let provider: ProviderConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(provider.max_concurrent, Some(64));
-    }
-
-    #[test]
-    fn provider_config_defaults_max_concurrent_to_none() {
-        let json = r#"{"name":"zai","kind":"zai"}"#;
-        let provider: ProviderConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(provider.max_concurrent, None);
-    }
-
-    #[test]
-    fn provider_config_defaults_mode_to_enabled() {
-        let json = r#"{"name":"moonshot","kind":"kimi"}"#;
-        let provider: ProviderConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(provider.mode, ProviderMode::Enabled);
-    }
-
-    #[test]
-    fn provider_config_parses_monitor_mode() {
-        let json = r#"{"name":"parked","kind":"zai","mode":"monitor"}"#;
-        let provider: ProviderConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(provider.mode, ProviderMode::Monitor);
-    }
-
-    #[test]
     fn monitor_mode_is_watched_but_not_routed() {
         assert!(!ProviderMode::Monitor.is_routable());
         assert!(ProviderMode::Monitor.is_monitored());
-    }
-
-    #[test]
-    fn validate_accepts_monitor_provider_in_routing() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![ProviderConfig {
-                thinking_level: ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "parked".into(),
-                kind: ProviderKind::Anthropic,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                model_formats: None,
-                mode: ProviderMode::Monitor,
-            }],
-            routing: vec![RoutingRule {
-                match_spec: MatchSpec {
-                    model: Some("*".into()),
-                },
-                provider: "parked".into(),
-                fallback: vec![],
-                strategy: Default::default(),
-                priority: None,
-            }],
-            affinity: AffinityConfig::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        assert!(
-            cfg.validate().is_ok(),
-            "a rule may name a monitor-only provider; the router drops it at build time"
-        );
-    }
-
-    #[test]
-    fn validate_rejects_disabled_provider_in_routing() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![ProviderConfig {
-                thinking_level: ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "disabled".into(),
-                kind: ProviderKind::Anthropic,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                model_formats: None,
-                mode: ProviderMode::Disabled,
-            }],
-            routing: vec![RoutingRule {
-                match_spec: MatchSpec {
-                    model: Some("*".into()),
-                },
-                provider: "disabled".into(),
-                fallback: vec![],
-                strategy: Default::default(),
-                priority: None,
-            }],
-            affinity: AffinityConfig::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        let err = cfg.validate().unwrap_err();
-        assert!(
-            format!("{err}").contains("routing rule 0 references disabled provider 'disabled'")
-        );
-    }
-
-    #[test]
-    fn validate_rejects_disabled_provider_in_fallback() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![
-                ProviderConfig {
-                    thinking_level: ThinkingLevel::Unset,
-                    thinking_force: false,
-                    name: "main".into(),
-                    kind: ProviderKind::Anthropic,
-                    auth: AuthConfig::Passthrough,
-                    anthropic_base_url: None,
-                    openai_base_url: None,
-                    thinking_mode: ThinkingMode::SplitOnly,
-                    format_mode: crate::config::FormatMode::Both,
-                    max_concurrent: None,
-                    sanitize_empty_tools: false,
-                    model_formats: None,
-                    mode: ProviderMode::Enabled,
-                },
-                ProviderConfig {
-                    thinking_level: ThinkingLevel::Unset,
-                    thinking_force: false,
-                    name: "fallback".into(),
-                    kind: ProviderKind::Zai,
-                    auth: AuthConfig::Passthrough,
-                    anthropic_base_url: None,
-                    openai_base_url: None,
-                    thinking_mode: ThinkingMode::SplitOnly,
-                    format_mode: crate::config::FormatMode::Both,
-                    max_concurrent: None,
-                    sanitize_empty_tools: false,
-                    model_formats: None,
-                    mode: ProviderMode::Disabled,
-                },
-            ],
-            routing: vec![RoutingRule {
-                match_spec: MatchSpec {
-                    model: Some("*".into()),
-                },
-                provider: "main".into(),
-                fallback: vec!["fallback".into()],
-                strategy: Default::default(),
-                priority: None,
-            }],
-            affinity: AffinityConfig::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        let err = cfg.validate().unwrap_err();
-        assert!(
-            format!("{err}")
-                .contains("routing rule 0 fallback references disabled provider 'fallback'")
-        );
-    }
-
-    #[test]
-    fn validate_rejects_empty_providers() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![],
-            routing: vec![],
-            affinity: AffinityConfig::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        assert!(cfg.validate().is_err());
-    }
-
-    #[test]
-    fn validate_rejects_routing_with_unknown_provider() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![ProviderConfig {
-                thinking_level: ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "anthropic".into(),
-                kind: ProviderKind::Anthropic,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                model_formats: None,
-                mode: ProviderMode::Enabled,
-            }],
-            routing: vec![RoutingRule {
-                match_spec: MatchSpec {
-                    model: Some("*".into()),
-                },
-                provider: "nonexistent".into(),
-                fallback: vec![],
-                strategy: Default::default(),
-                priority: None,
-            }],
-            affinity: AffinityConfig::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        let err = cfg.validate().unwrap_err();
-        assert!(format!("{err}").contains("nonexistent"));
-    }
-
-    #[test]
-    fn validate_rejects_duplicate_provider_names() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![
-                ProviderConfig {
-                    thinking_level: ThinkingLevel::Unset,
-                    thinking_force: false,
-                    name: "x".into(),
-                    kind: ProviderKind::Anthropic,
-                    auth: AuthConfig::Passthrough,
-                    anthropic_base_url: None,
-                    openai_base_url: None,
-                    thinking_mode: ThinkingMode::SplitOnly,
-                    format_mode: crate::config::FormatMode::Both,
-                    max_concurrent: None,
-                    sanitize_empty_tools: false,
-                    model_formats: None,
-                    mode: ProviderMode::Enabled,
-                },
-                ProviderConfig {
-                    thinking_level: ThinkingLevel::Unset,
-                    thinking_force: false,
-                    name: "x".into(),
-                    kind: ProviderKind::Zai,
-                    auth: AuthConfig::Passthrough,
-                    anthropic_base_url: None,
-                    openai_base_url: None,
-                    thinking_mode: ThinkingMode::SplitOnly,
-                    format_mode: crate::config::FormatMode::Both,
-                    max_concurrent: None,
-                    sanitize_empty_tools: false,
-                    model_formats: None,
-                    mode: ProviderMode::Enabled,
-                },
-            ],
-            routing: vec![RoutingRule {
-                match_spec: MatchSpec {
-                    model: Some("*".into()),
-                },
-                provider: "x".into(),
-                fallback: vec![],
-                strategy: Default::default(),
-                priority: None,
-            }],
-            affinity: AffinityConfig::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        assert!(format!("{}", cfg.validate().unwrap_err()).contains("duplicate"));
-    }
-
-    #[test]
-    fn validate_rejects_unknown_fallback_provider() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![ProviderConfig {
-                thinking_level: ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "anthropic".into(),
-                kind: ProviderKind::Anthropic,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                model_formats: None,
-                mode: ProviderMode::Enabled,
-            }],
-            routing: vec![RoutingRule {
-                match_spec: MatchSpec {
-                    model: Some("*".into()),
-                },
-                provider: "anthropic".into(),
-                fallback: vec!["ghost".into()],
-                strategy: Default::default(),
-                priority: None,
-            }],
-            affinity: AffinityConfig::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        assert!(format!("{}", cfg.validate().unwrap_err()).contains("ghost"));
     }
 
     #[test]
@@ -1571,230 +997,67 @@ mod tests {
     }
 
     #[test]
-    fn parse_model_formats_reads_all_three_formats() {
-        let rules =
-            parse_model_formats("minimax-*=anthropic, glm-*=openai ,grok-4.5=responses").unwrap();
-        assert_eq!(
-            rules,
-            vec![
-                ("minimax-*".to_string(), WireFormat::Anthropic),
-                ("glm-*".to_string(), WireFormat::OpenAi),
-                ("grok-4.5".to_string(), WireFormat::Responses),
-            ]
-        );
+    fn credential_config_defaults_optional_fields() {
+        let json = r#"{"name":"moonshot","kind":"kimi"}"#;
+        let c: CredentialConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.mode, ProviderMode::Enabled);
+        assert_eq!(c.thinking_mode, ThinkingMode::SplitOnly);
+        assert_eq!(c.max_concurrent, None);
+        assert!(!c.sanitize_empty_tools);
     }
 
     #[test]
-    fn parse_model_formats_accepts_empty_and_trailing_commas() {
-        assert!(parse_model_formats("").unwrap().is_empty());
-        assert_eq!(parse_model_formats("glm-*=openai,").unwrap().len(), 1);
+    fn credential_config_deserializes_every_field() {
+        let json = r#"{"name":"m","kind":"minimax","mode":"monitor","thinking_mode":"strip_all",
+            "max_concurrent":64,"sanitize_empty_tools":true}"#;
+        let c: CredentialConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.mode, ProviderMode::Monitor);
+        assert_eq!(c.thinking_mode, ThinkingMode::StripAll);
+        assert_eq!(c.max_concurrent, Some(64));
+        assert!(c.sanitize_empty_tools);
     }
 
-    #[test]
-    fn parse_model_formats_rejects_unknown_format() {
-        let err = parse_model_formats("glm-*=grpc").unwrap_err().to_string();
-        assert!(err.contains("glm-*=grpc"), "{err}");
-    }
-
-    #[test]
-    fn parse_model_formats_rejects_open_ai_underscore_alias() {
-        // Unlike `parse_kind`'s provider-kind vocabulary, the `model_formats`
-        // format token only accepts the documented grammar
-        // (anthropic | openai | responses) — no `open_ai` alias.
-        let err = parse_model_formats("glm-*=open_ai")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("glm-*=open_ai"), "{err}");
-    }
-
-    #[test]
-    fn parse_model_formats_rejects_missing_equals() {
-        assert!(parse_model_formats("glm-*").is_err());
-    }
-
-    #[test]
-    fn parse_model_formats_rejects_empty_glob() {
-        assert!(parse_model_formats("=openai").is_err());
-    }
-
-    #[test]
-    fn parse_model_formats_rejects_invalid_glob() {
-        assert!(parse_model_formats("gl[m-*=openai").is_err());
-    }
-
-    #[test]
-    fn validate_rejects_provider_with_bad_model_formats() {
-        let mut cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::from("/tmp/p.db"),
-            pricing_db: PathBuf::from("/tmp/pr.db"),
-            providers: vec![ProviderConfig {
-                name: "p".into(),
-                mode: ProviderMode::Enabled,
-                kind: ProviderKind::Zai,
-                auth: AuthConfig::default(),
-                anthropic_base_url: None,
-                openai_base_url: Some("https://example.test/v1".into()),
-                format_mode: FormatMode::Both,
-                thinking_level: ThinkingLevel::default(),
-                thinking_force: false,
-                thinking_mode: ThinkingMode::default(),
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                model_formats: None,
-            }],
-            routing: vec![RoutingRule {
-                match_spec: MatchSpec { model: None },
-                provider: "p".into(),
-                fallback: vec![],
-                strategy: RoutingStrategy::default(),
-                priority: None,
-            }],
-            affinity: AffinityConfig::default(),
-            quota: vec![],
-            models: vec![],
-            router: Default::default(),
-        };
-        assert!(cfg.validate().is_ok());
-        cfg.providers[0].model_formats = Some("glm-*=nope".into());
-        assert!(cfg.validate().is_err());
-    }
-
-    fn alias_provider(name: &str, mode: ProviderMode) -> ProviderConfig {
-        ProviderConfig {
-            name: name.into(),
-            mode,
-            kind: ProviderKind::Zai,
-            auth: AuthConfig::default(),
-            anthropic_base_url: None,
-            openai_base_url: Some("https://example.test/v1".into()),
-            format_mode: FormatMode::Both,
-            thinking_level: ThinkingLevel::default(),
-            thinking_force: false,
-            thinking_mode: ThinkingMode::default(),
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            model_formats: None,
-        }
-    }
-
-    fn alias(name: &str, targets: &[(&str, &str)]) -> ModelAlias {
-        ModelAlias {
-            name: name.into(),
-            strategy: RoutingStrategy::Failover,
-            targets: targets
-                .iter()
-                .map(|(p, m)| AliasTarget {
-                    provider: (*p).into(),
-                    model: (*m).into(),
-                })
-                .collect(),
-        }
-    }
-
-    /// Providers `zai` (enabled), `off` (disabled), `parked` (monitor); no
-    /// routing rules, only the given aliases.
-    fn alias_cfg(models: Vec<ModelAlias>) -> Config {
+    fn model_list_cfg() -> Config {
         Config {
             port: 8787,
             proxy_db: PathBuf::new(),
             pricing_db: PathBuf::new(),
-            providers: vec![
-                alias_provider("zai", ProviderMode::Enabled),
-                alias_provider("off", ProviderMode::Disabled),
-                alias_provider("parked", ProviderMode::Monitor),
-            ],
-            routing: vec![],
+            credentials: one_credential(),
+            models: vec![entry("smart", vec![target("a", "m")])],
             affinity: AffinityConfig::default(),
             quota: vec![],
-            models,
             router: Default::default(),
         }
     }
 
-    fn alias_err(models: Vec<ModelAlias>) -> String {
-        alias_cfg(models).validate().unwrap_err().to_string()
-    }
-
     #[test]
-    fn models_only_config_is_valid() {
+    fn config_validate_checks_the_model_list() {
+        assert!(model_list_cfg().validate().is_ok());
+        let mut cfg = model_list_cfg();
+        cfg.models[0].targets[0].credential = "ghost".into();
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("unknown credential 'ghost'"), "{err}");
+        let mut cfg = model_list_cfg();
+        cfg.credentials.clear();
         assert!(
-            alias_cfg(vec![alias("smart", &[("zai", "glm-5")])])
-                .validate()
-                .is_ok()
-        );
-        assert!(
-            alias_cfg(vec![alias("smart", &[("parked", "glm-5")])])
-                .validate()
-                .is_ok(),
-            "monitor targets are dropped at build time, like routing rules"
+            cfg.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("no credentials")
         );
     }
 
     #[test]
-    fn config_without_rules_or_aliases_is_rejected() {
-        assert!(alias_err(vec![]).contains("no routing rules"));
+    fn config_with_credentials_but_no_models_is_valid() {
+        let mut cfg = model_list_cfg();
+        cfg.models.clear();
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]
-    fn alias_with_unknown_provider_rejected() {
-        let err = alias_err(vec![alias("smart", &[("ghost", "glm-5")])]);
-        assert!(
-            err.contains("model 'smart' references unknown provider 'ghost'"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn alias_with_disabled_provider_rejected() {
-        let err = alias_err(vec![alias("smart", &[("off", "glm-5")])]);
-        assert!(
-            err.contains("model 'smart' references disabled provider 'off'"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn duplicate_alias_rejected() {
-        let err = alias_err(vec![
-            alias("smart", &[("zai", "glm-5")]),
-            alias("smart", &[("zai", "glm-4")]),
-        ]);
-        assert!(err.contains("duplicate model name: smart"), "{err}");
-    }
-
-    #[test]
-    fn alias_name_with_whitespace_rejected() {
-        for bad in ["", " ", "my model", "smart\t"] {
-            let err = alias_err(vec![alias(bad, &[("zai", "glm-5")])]);
-            assert!(err.contains("invalid model name"), "{bad:?}: {err}");
-        }
-    }
-
-    #[test]
-    fn alias_without_targets_rejected() {
-        let err = alias_err(vec![alias("smart", &[])]);
-        assert!(err.contains("model 'smart' has no targets"), "{err}");
-    }
-
-    #[test]
-    fn alias_target_without_model_rejected() {
-        let err = alias_err(vec![alias("smart", &[("zai", " ")])]);
-        assert!(
-            err.contains("model 'smart' target 0 has no upstream model"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn models_default_to_empty_when_absent_from_json() {
-        let cfg: Config = serde_json::from_str(r#"{"providers":[]}"#).unwrap();
+    fn models_and_router_default_when_absent_from_json() {
+        let cfg: Config = serde_json::from_str(r#"{"credentials":[]}"#).unwrap();
         assert!(cfg.models.is_empty());
-    }
-
-    #[test]
-    fn router_settings_default_to_no_retries_and_no_timeout() {
-        let cfg: Config = serde_json::from_str(r#"{"providers":[]}"#).unwrap();
         assert_eq!(cfg.router, RouterSettings::default());
         assert_eq!(cfg.router.num_retries, 0);
         assert_eq!(cfg.router.request_timeout_secs, None);
@@ -1803,7 +1066,7 @@ mod tests {
     #[test]
     fn router_settings_are_range_checked() {
         let with = |num_retries, request_timeout_secs| {
-            let mut cfg = alias_cfg(vec![alias("smart", &[("zai", "glm-5")])]);
+            let mut cfg = model_list_cfg();
             cfg.router = RouterSettings {
                 num_retries,
                 request_timeout_secs,

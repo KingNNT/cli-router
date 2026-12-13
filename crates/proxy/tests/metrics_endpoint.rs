@@ -16,8 +16,8 @@ async fn metrics_reflect_served_requests() {
         })))
         .mount(&server)
         .await;
-    let mut cfg = common::config(vec![common::provider("zai", &server.uri())], vec![]);
-    cfg.models = vec![common::alias("smart", "zai", "glm-5")];
+    let mut cfg = common::config(vec![common::credential("zai", &server.uri())], vec![]);
+    cfg.models = vec![common::model("smart", "zai", "glm-5")];
     let proxy = common::start_with_config(cfg).await;
 
     let r = reqwest::Client::new()

@@ -1,10 +1,10 @@
-//! Pure validation logic for the provider form modal.
+//! Pure validation logic for the credential form modal.
 //!
 //! No I/O, no ratatui, no async — just functions on `ConfigPayload` /
-//! `ProviderPayload` shapes. Easy to unit-test.
+//! `CredentialPayload` shapes. Easy to unit-test.
 
 use crate::app::ProviderModeInput;
-use proxy_admin_api::{AuthPayload, ConfigPayload, ProviderPayload};
+use proxy_admin_api::{AuthPayload, ConfigPayload, CredentialPayload};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormError {
@@ -12,8 +12,10 @@ pub enum FormError {
     InvalidNameChars,
     DuplicateName,
     EmptyAuthValue,
+    /// Renaming would orphan these model targets / quota rules.
     RenameBlockedBy(Vec<String>),
-    InvalidModelFormats(String),
+    /// The daemon rejects a model target naming a disabled credential.
+    DisableBlockedBy(Vec<String>),
 }
 
 impl std::fmt::Display for FormError {
@@ -23,22 +25,16 @@ impl std::fmt::Display for FormError {
             FormError::InvalidNameChars => {
                 write!(f, "name may contain only letters, digits, '-' and '_'")
             }
-            FormError::DuplicateName => write!(f, "a provider with this name already exists"),
+            FormError::DuplicateName => write!(f, "a credential with this name already exists"),
             FormError::EmptyAuthValue => write!(f, "auth value is required for api_key and bearer"),
-            FormError::RenameBlockedBy(rules) => {
-                write!(
-                    f,
-                    "cannot rename: referenced by {} routing rule(s):\n  - {}",
-                    rules.len(),
-                    rules.join("\n  - ")
-                )
+            FormError::RenameBlockedBy(refs) => {
+                write!(f, "cannot rename: referenced by {}", refs.join(", "))
             }
-            FormError::InvalidModelFormats(segment) => {
-                write!(
-                    f,
-                    "invalid model_formats entry '{segment}': expected <glob>=anthropic|openai|responses"
-                )
-            }
+            FormError::DisableBlockedBy(models) => write!(
+                f,
+                "cannot disable: named by {} — remove those targets in the web UI, or pick monitor",
+                models.join(", ")
+            ),
         }
     }
 }
@@ -50,16 +46,13 @@ pub struct FormInputs<'a> {
     pub kind: &'a str,
     pub anthropic_base_url: Option<&'a str>,
     pub openai_base_url: Option<&'a str>,
-    pub model_formats: Option<&'a str>,
-    pub thinking_level: Option<&'a str>,
-    pub thinking_force: bool,
     pub thinking_mode: Option<&'a str>,
     /// Which endpoint(s) the proxy may use: `both`, `anthropic`, `openai`.
     pub format_mode: Option<&'a str>,
     pub sanitize_empty_tools: bool,
-    /// How far the provider participates: serving, watched-only, or off.
+    /// How far the credential participates: serving, watched-only, or off.
     pub mode: ProviderModeInput,
-    /// Preserved per-provider concurrency cap (not yet editable in the form).
+    /// Preserved per-credential concurrency cap (not yet editable in the form).
     pub max_concurrent: Option<usize>,
     pub auth: &'a AuthPayload,
     /// `None` for Add, `Some(original_index)` for Edit.
@@ -68,41 +61,13 @@ pub struct FormInputs<'a> {
     pub original_name: Option<&'a str>,
 }
 
-/// A shape pre-check, not a re-implementation of
-/// `proxy::config::parse_model_formats`. `proxy-tui` cannot depend on the
-/// proxy crate (and deliberately doesn't pull in `globset` just for this),
-/// so this only catches the common typos — a missing `=`, an empty glob, an
-/// unknown format keyword — before a save round-trip. It does not validate
-/// glob syntax; the daemon remains the authority there and is the one that
-/// will reject a malformed glob.
-fn check_model_formats(s: &str) -> Result<(), FormError> {
-    for segment in s.split(',') {
-        let segment = segment.trim();
-        if segment.is_empty() {
-            continue;
-        }
-        let Some((glob, format)) = segment.split_once('=') else {
-            return Err(FormError::InvalidModelFormats(segment.to_string()));
-        };
-        if glob.trim().is_empty()
-            || !matches!(
-                format.trim().to_ascii_lowercase().as_str(),
-                "anthropic" | "openai" | "responses"
-            )
-        {
-            return Err(FormError::InvalidModelFormats(segment.to_string()));
-        }
-    }
-    Ok(())
-}
-
 /// Validate the form against the current config and return a freshly built
-/// `ProviderPayload` if everything checks out. Caller is responsible for
+/// `CredentialPayload` if everything checks out. Caller is responsible for
 /// inserting/replacing it in the cached config.
 pub fn validate_provider_form(
     input: &FormInputs<'_>,
     cfg: &ConfigPayload,
-) -> Result<ProviderPayload, FormError> {
+) -> Result<CredentialPayload, FormError> {
     let name = input.name.trim();
     if name.is_empty() {
         return Err(FormError::EmptyName);
@@ -116,7 +81,7 @@ pub fn validate_provider_form(
 
     // Duplicate name check.
     let dup = cfg
-        .providers
+        .credentials
         .iter()
         .enumerate()
         .any(|(i, p)| p.name == name && Some(i) != input.editing_index);
@@ -134,22 +99,24 @@ pub fn validate_provider_form(
         _ => {}
     }
 
-    // Rename blocked by routing references.
+    // Rename blocked by model targets or quota rules naming the old name.
     if let (Some(orig), Some(_)) = (input.original_name, input.editing_index)
         && orig != name
     {
-        let refs = rules_referencing(orig, cfg);
+        let refs = credential_references(orig, cfg);
         if !refs.is_empty() {
             return Err(FormError::RenameBlockedBy(refs));
         }
     }
 
-    let model_formats = input.model_formats.map(str::trim).filter(|s| !s.is_empty());
-    if let Some(rules) = model_formats {
-        check_model_formats(rules)?;
+    if input.mode == ProviderModeInput::Disabled {
+        let models = models_naming(input.original_name.unwrap_or(name), cfg);
+        if !models.is_empty() {
+            return Err(FormError::DisableBlockedBy(models));
+        }
     }
 
-    Ok(ProviderPayload {
+    Ok(CredentialPayload {
         name: name.to_string(),
         kind: input.kind.to_string(),
         mode: Some(input.mode.label().to_string()),
@@ -168,8 +135,6 @@ pub fn validate_provider_form(
         } else {
             None
         },
-        thinking_level: input.thinking_level.map(str::to_string),
-        thinking_force: Some(input.thinking_force),
         format_mode: input.format_mode.map(str::to_string),
         max_concurrent: input.max_concurrent,
         sanitize_empty_tools: if input.kind == "kimi" {
@@ -177,62 +142,58 @@ pub fn validate_provider_form(
         } else {
             None
         },
-        model_formats: model_formats.map(str::to_string),
     })
 }
 
-/// Returns human-readable descriptions of routing rules that reference
-/// `provider_name` (either as primary `provider` or in `fallback`).
-pub fn rules_referencing(provider_name: &str, cfg: &ConfigPayload) -> Vec<String> {
-    cfg.routing
+/// `model '<name>'` for every model entry with a target naming `credential`.
+fn models_naming(credential: &str, cfg: &ConfigPayload) -> Vec<String> {
+    cfg.models
         .iter()
-        .enumerate()
-        .filter_map(|(idx, rule)| {
-            let role = if rule.provider == provider_name {
-                Some("provider")
-            } else if rule.fallback.iter().any(|f| f == provider_name) {
-                Some("fallback")
-            } else {
-                None
-            }?;
-            let model = rule.r#match.model.as_deref().unwrap_or("*");
-            Some(format!(
-                "rule #{}: match={} {}={}",
-                idx + 1,
-                model,
-                role,
-                provider_name
-            ))
-        })
+        .filter(|m| m.targets.iter().any(|t| t.credential == credential))
+        .map(|m| format!("model '{}'", m.name))
         .collect()
+}
+
+/// Everything that names `credential`: model entries, then quota rules
+/// (`quota rule <index>`). Mirrors the daemon's delete/rename 409 check.
+pub fn credential_references(credential: &str, cfg: &ConfigPayload) -> Vec<String> {
+    let mut refs = models_naming(credential, cfg);
+    refs.extend(
+        cfg.quota
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| q.provider == credential)
+            .map(|(i, _)| format!("quota rule {i}")),
+    );
+    refs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use proxy_admin_api::{
-        AffinityPayload, MatchPayload, RoutingRulePayload, RoutingStrategyPayload,
+        AffinityPayload, ModelEntryPayload, ModelTargetPayload, QuotaPayload,
+        RouterSettingsPayload, RoutingStrategyPayload,
     };
 
     fn empty_cfg() -> ConfigPayload {
         ConfigPayload {
             port: 8787,
-            providers: vec![],
-            routing: vec![],
+            credentials: vec![],
+            models: vec![],
             quota: vec![],
             affinity: AffinityPayload {
                 enabled: true,
                 headers: vec![],
             },
+            router: RouterSettingsPayload::default(),
             proxy_db: None,
             pricing_db: None,
-            models: None,
-            router: None,
         }
     }
 
-    fn provider(name: &str) -> ProviderPayload {
-        ProviderPayload {
+    fn credential(name: &str) -> CredentialPayload {
+        CredentialPayload {
             name: name.into(),
             kind: "anthropic".into(),
             mode: None,
@@ -241,24 +202,37 @@ mod tests {
             anthropic_base_url: None,
             openai_base_url: None,
             thinking_mode: None,
-            thinking_level: None,
-            thinking_force: None,
             format_mode: None,
             max_concurrent: None,
             sanitize_empty_tools: None,
-            model_formats: None,
         }
     }
 
-    fn rule(model: &str, primary: &str, fallback: &[&str]) -> RoutingRulePayload {
-        RoutingRulePayload {
-            r#match: MatchPayload {
-                model: Some(model.into()),
-            },
-            provider: primary.into(),
-            fallback: fallback.iter().map(|s| s.to_string()).collect(),
+    fn model(name: &str, credentials: &[&str]) -> ModelEntryPayload {
+        ModelEntryPayload {
+            name: name.into(),
             strategy: RoutingStrategyPayload::default(),
-            priority: None,
+            targets: credentials
+                .iter()
+                .map(|c| ModelTargetPayload {
+                    credential: c.to_string(),
+                    model: "*".into(),
+                    thinking_level: None,
+                    thinking_force: false,
+                    format: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn quota(credential: &str) -> QuotaPayload {
+        QuotaPayload {
+            provider: credential.into(),
+            window: "1d".into(),
+            max_requests: Some(10),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            warn_pct: 80,
         }
     }
 
@@ -268,9 +242,6 @@ mod tests {
             kind: "anthropic",
             anthropic_base_url: None,
             openai_base_url: None,
-            model_formats: None,
-            thinking_level: None,
-            thinking_force: false,
             thinking_mode: None,
             format_mode: None,
             max_concurrent: None,
@@ -336,7 +307,7 @@ mod tests {
     #[test]
     fn duplicate_name_on_add_rejected() {
         let mut cfg = empty_cfg();
-        cfg.providers.push(provider("foo"));
+        cfg.credentials.push(credential("foo"));
         let auth = AuthPayload::Passthrough;
         let r = validate_provider_form(&inputs("foo", &auth), &cfg);
         assert_eq!(r, Err(FormError::DuplicateName));
@@ -345,8 +316,8 @@ mod tests {
     #[test]
     fn duplicate_name_on_edit_at_different_index_rejected() {
         let mut cfg = empty_cfg();
-        cfg.providers.push(provider("foo"));
-        cfg.providers.push(provider("bar"));
+        cfg.credentials.push(credential("foo"));
+        cfg.credentials.push(credential("bar"));
         let auth = AuthPayload::Passthrough;
         let mut input = inputs("foo", &auth);
         input.editing_index = Some(1); // editing "bar", trying to rename to "foo"
@@ -358,7 +329,7 @@ mod tests {
     #[test]
     fn edit_keeping_same_name_allowed() {
         let mut cfg = empty_cfg();
-        cfg.providers.push(provider("foo"));
+        cfg.credentials.push(credential("foo"));
         let auth = AuthPayload::ApiKey { value: "k".into() };
         let mut input = inputs("foo", &auth);
         input.editing_index = Some(0);
@@ -402,9 +373,6 @@ mod tests {
             kind: "kimi",
             anthropic_base_url: None,
             openai_base_url: None,
-            model_formats: None,
-            thinking_level: None,
-            thinking_force: false,
             thinking_mode: None,
             format_mode: None,
             max_concurrent: None,
@@ -428,9 +396,6 @@ mod tests {
             kind: "zai",
             anthropic_base_url: None,
             openai_base_url: None,
-            model_formats: None,
-            thinking_level: None,
-            thinking_force: false,
             thinking_mode: None,
             format_mode: None,
             max_concurrent: None,
@@ -446,86 +411,57 @@ mod tests {
     }
 
     #[test]
-    fn thinking_level_and_force_carry_through_to_the_payload() {
-        let auth = AuthPayload::Passthrough;
-        let cfg = empty_cfg();
-        let input = FormInputs {
-            name: "zai-main",
-            kind: "zai",
-            anthropic_base_url: None,
-            openai_base_url: None,
-            model_formats: None,
-            thinking_level: Some("high"),
-            thinking_force: true,
-            thinking_mode: None,
-            format_mode: None,
-            max_concurrent: None,
-            auth: &auth,
-            editing_index: None,
-            original_name: None,
-            sanitize_empty_tools: false,
-            mode: ProviderModeInput::Enabled,
-        };
-
-        let provider = validate_provider_form(&input, &cfg).unwrap();
-        assert_eq!(provider.thinking_level.as_deref(), Some("high"));
-        assert_eq!(provider.thinking_force, Some(true));
-    }
-
-    #[test]
-    fn rename_blocked_by_routing_reference() {
+    fn rename_blocked_by_model_target_and_quota_rule() {
         let mut cfg = empty_cfg();
-        cfg.providers.push(provider("foo"));
-        cfg.routing.push(rule("*", "foo", &[]));
+        cfg.credentials.push(credential("foo"));
+        cfg.models.push(model("*", &["foo"]));
+        cfg.quota.push(quota("foo"));
         let auth = AuthPayload::Passthrough;
         let mut input = inputs("bar", &auth);
         input.editing_index = Some(0);
         input.original_name = Some("foo");
         let r = validate_provider_form(&input, &cfg);
-        match r {
-            Err(FormError::RenameBlockedBy(rules)) => assert_eq!(rules.len(), 1),
-            other => panic!("expected RenameBlockedBy, got {:?}", other),
-        }
+        assert_eq!(
+            r,
+            Err(FormError::RenameBlockedBy(vec![
+                "model '*'".into(),
+                "quota rule 0".into()
+            ]))
+        );
     }
 
     #[test]
-    fn rules_referencing_finds_primary_and_fallback() {
+    fn disabling_a_credential_named_by_a_model_is_blocked() {
         let mut cfg = empty_cfg();
-        cfg.routing.push(rule("opus-*", "a", &["b"]));
-        cfg.routing.push(rule("*", "b", &["a", "c"]));
-        let refs = rules_referencing("a", &cfg);
-        assert_eq!(refs.len(), 2);
-        assert!(refs[0].contains("provider=a"));
-        assert!(refs[1].contains("fallback=a"));
-    }
-
-    #[test]
-    fn model_formats_reaches_the_payload() {
-        let cfg = empty_cfg();
+        cfg.credentials.push(credential("foo"));
+        cfg.models.push(model("smart", &["other", "foo"]));
         let auth = AuthPayload::Passthrough;
         let mut input = inputs("foo", &auth);
-        input.model_formats = Some("glm-*=openai");
-        let payload = validate_provider_form(&input, &cfg).unwrap();
-        assert_eq!(payload.model_formats.as_deref(), Some("glm-*=openai"));
-    }
-
-    #[test]
-    fn malformed_model_formats_is_rejected_before_saving() {
-        let cfg = empty_cfg();
-        let auth = AuthPayload::Passthrough;
-        let mut input = inputs("foo", &auth);
-        input.model_formats = Some("glm-*");
-        assert!(matches!(
+        input.editing_index = Some(0);
+        input.original_name = Some("foo");
+        input.mode = ProviderModeInput::Disabled;
+        assert_eq!(
             validate_provider_form(&input, &cfg),
-            Err(FormError::InvalidModelFormats(_))
-        ));
+            Err(FormError::DisableBlockedBy(vec!["model 'smart'".into()]))
+        );
+
+        // Parking (monitor) stays legal: the router just skips the target.
+        input.mode = ProviderModeInput::Monitor;
+        assert!(validate_provider_form(&input, &cfg).is_ok());
     }
 
     #[test]
-    fn rules_referencing_returns_empty_when_unreferenced() {
+    fn credential_references_lists_models_then_quota_rules() {
         let mut cfg = empty_cfg();
-        cfg.routing.push(rule("*", "x", &["y"]));
-        assert!(rules_referencing("z", &cfg).is_empty());
+        cfg.models.push(model("opus-*", &["a", "b"]));
+        cfg.models.push(model("*", &["b", "c"]));
+        cfg.quota.push(quota("x"));
+        cfg.quota.push(quota("a"));
+        assert_eq!(
+            credential_references("a", &cfg),
+            vec!["model 'opus-*'".to_string(), "quota rule 1".to_string()]
+        );
+        assert!(credential_references("z", &cfg).is_empty());
     }
 
     #[test]

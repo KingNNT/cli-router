@@ -1,5 +1,5 @@
 //! Admin control-plane use cases — read status, view/edit config, list recent
-//! requests, ping a configured provider. Bound to `/admin/*` routes by the
+//! requests, ping a configured credential. Bound to `/admin/*` routes by the
 //! framework ring; isolated here so they remain testable without an HTTP
 //! transport.
 
@@ -8,18 +8,17 @@ use crate::application::ports::{
     ConfigRepository, QuotaPort, RequestLogReadPort, UpstreamResponse,
 };
 use crate::config::{
-    AffinityConfig, AuthConfig, Config, MatchSpec, ProviderConfig, ProviderKind, ProviderMode,
-    QuotaRule, RoutingRule,
+    AffinityConfig, AuthConfig, Config, CredentialConfig, ModelEntry, ModelTarget, ProviderKind,
+    ProviderMode, QuotaRule, WireFormat,
 };
 use crate::domain::RequestRow;
 use axum::http::HeaderMap;
 use bytes::Bytes;
 use proxy_admin_api::{
-    AffinityPayload, AuthPayload, ConfigPayload, MatchPayload, ModelAliasPayload,
-    ModelBreakdownItemDto, ModelTargetPayload, ModelsSectionPayload, ProviderPayload,
-    ProviderUpdateRequest, QuotaPayload, QuotaSectionPayload, RecentRequestItem,
-    RecentRequestsResponse, RoutingRulePayload, RoutingSectionPayload, SettingsPayload,
-    StatusResponse, TestProviderResponse,
+    AffinityPayload, AuthPayload, ConfigPayload, CredentialPayload, CredentialUpdateRequest,
+    ModelBreakdownItemDto, ModelEntryPayload, ModelTargetPayload, ModelsSectionPayload,
+    QuotaPayload, QuotaSectionPayload, RecentRequestItem, RecentRequestsResponse,
+    RouterSettingsPayload, SettingsPayload, StatusResponse, TestProviderResponse,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -244,7 +243,7 @@ fn commit_locked(
         .as_ref()
         .map(PathBuf::from)
         .unwrap_or_else(|| slot.pricing_db.clone());
-    let new_cfg = payload_to_config(payload, proxy_db, pricing_db, slot)?;
+    let new_cfg = payload_to_config(payload, proxy_db, pricing_db)?;
     new_cfg
         .validate()
         .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
@@ -256,24 +255,24 @@ fn commit_locked(
     Ok(())
 }
 
-/// Set `provider`'s auth, persist, and hot-reload — all under one config write
-/// guard so no other writer (background refresh, config patch) can interleave.
-/// The in-memory auth is updated even if the save or reload then fails, as
-/// before this was serialized.
-fn commit_provider_auth(
+/// Set `credential`'s auth, persist, and hot-reload — all under one config
+/// write guard so no other writer (background refresh, config patch) can
+/// interleave. The in-memory auth is updated even if the save or reload then
+/// fails, as before this was serialized.
+fn commit_credential_auth(
     config: &RwLock<Config>,
     repo: &dyn ConfigRepository,
     live: &crate::adapters::providers::LiveProvider,
     http: &reqwest::Client,
-    provider: &str,
+    credential: &str,
     auth: AuthConfig,
 ) -> Result<ConfigPayload, String> {
     let mut cur = config.write().expect("config rwlock poisoned");
     let prov = cur
-        .providers
+        .credentials
         .iter_mut()
-        .find(|p| p.name == provider)
-        .ok_or_else(|| format!("provider '{provider}' not in current config"))?;
+        .find(|p| p.name == credential)
+        .ok_or_else(|| format!("credential '{credential}' not in current config"))?;
     prov.auth = auth;
     repo.save(&cur).map_err(|e| format!("save config: {e}"))?;
     live.reload(&cur, http.clone())
@@ -286,13 +285,12 @@ fn commit_provider_auth(
 /// One section-scoped change to the config.
 #[derive(Debug, Clone)]
 pub enum ConfigPatch {
-    CreateProvider(ProviderPayload),
-    UpdateProvider {
+    CreateCredential(CredentialPayload),
+    UpdateCredential {
         name: String,
-        req: ProviderUpdateRequest,
+        req: CredentialUpdateRequest,
     },
-    DeleteProvider(String),
-    Routing(RoutingSectionPayload),
+    DeleteCredential(String),
     Quota(QuotaSectionPayload),
     Models(ModelsSectionPayload),
     Settings(SettingsPayload),
@@ -339,85 +337,100 @@ impl PatchConfig {
     }
 }
 
+/// Everything in `payload` that names credential `name`: model targets and
+/// quota rules, as human-readable labels.
+fn credential_references(payload: &ConfigPayload, name: &str) -> Vec<String> {
+    let models = payload
+        .models
+        .iter()
+        .filter(|m| m.targets.iter().any(|t| t.credential == name))
+        .map(|m| format!("model '{}'", m.name));
+    let quota = payload
+        .quota
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| q.provider == name)
+        .map(|(i, _)| format!("quota rule {i}"));
+    models.chain(quota).collect()
+}
+
+/// 409 when `name` is still referenced, listing every offender.
+fn refuse_if_referenced(
+    payload: &ConfigPayload,
+    name: &str,
+    action: &str,
+) -> Result<(), ProxyError> {
+    let refs = credential_references(payload, name);
+    if refs.is_empty() {
+        return Ok(());
+    }
+    Err(ProxyError::Conflict(format!(
+        "cannot {action} credential '{name}': referenced by {}",
+        refs.join(", ")
+    )))
+}
+
 fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), ProxyError> {
     match patch {
-        ConfigPatch::CreateProvider(provider) => {
-            if payload.providers.iter().any(|p| p.name == provider.name) {
-                return Err(ProxyError::BadRequest(format!(
-                    "provider '{}' already exists",
-                    provider.name
+        ConfigPatch::CreateCredential(credential) => {
+            if payload
+                .credentials
+                .iter()
+                .any(|p| p.name == credential.name)
+            {
+                return Err(ProxyError::Conflict(format!(
+                    "credential '{}' already exists",
+                    credential.name
                 )));
             }
-            payload.providers.push(provider);
+            payload.credentials.push(credential);
         }
-        ConfigPatch::UpdateProvider { name, req } => {
-            if req.provider.name != name {
-                return Err(ProxyError::BadRequest(format!(
-                    "cannot rename provider '{name}' to '{}'",
-                    req.provider.name
-                )));
+        ConfigPatch::UpdateCredential { name, req } => {
+            let idx = payload
+                .credentials
+                .iter()
+                .position(|p| p.name == name)
+                .ok_or_else(|| ProxyError::BadRequest(format!("credential '{name}' not found")))?;
+            if req.credential.name != name {
+                if payload
+                    .credentials
+                    .iter()
+                    .any(|p| p.name == req.credential.name)
+                {
+                    return Err(ProxyError::Conflict(format!(
+                        "credential '{}' already exists",
+                        req.credential.name
+                    )));
+                }
+                // A rename would orphan every target naming the old name.
+                refuse_if_referenced(payload, &name, "rename")?;
             }
-            let slot = payload
-                .providers
-                .iter_mut()
-                .find(|p| p.name == name)
-                .ok_or_else(|| ProxyError::BadRequest(format!("provider '{name}' not found")))?;
-            let mut provider = req.provider;
+            let slot = &mut payload.credentials[idx];
+            let mut credential = req.credential;
             // Changing the auth *type* always replaces the auth block;
             // `keep_stored_auth` only protects same-type secrets (e.g.
             // refreshed OAuth tokens) from a stale client copy.
             if req.keep_stored_auth
-                && std::mem::discriminant(&provider.auth) == std::mem::discriminant(&slot.auth)
+                && std::mem::discriminant(&credential.auth) == std::mem::discriminant(&slot.auth)
             {
-                provider.auth = std::mem::take(&mut slot.auth);
+                credential.auth = std::mem::take(&mut slot.auth);
             }
-            *slot = provider;
+            *slot = credential;
         }
-        ConfigPatch::DeleteProvider(name) => {
+        ConfigPatch::DeleteCredential(name) => {
             let idx = payload
-                .providers
+                .credentials
                 .iter()
                 .position(|p| p.name == name)
-                .ok_or_else(|| ProxyError::BadRequest(format!("provider '{name}' not found")))?;
-            if let Some(i) = payload
-                .routing
-                .iter()
-                .position(|r| r.provider == name || r.fallback.contains(&name))
-            {
-                return Err(ProxyError::BadRequest(format!(
-                    "provider '{name}' is referenced by routing rule {i}"
-                )));
-            }
-            if let Some(i) = payload.quota.iter().position(|q| q.provider == name) {
-                return Err(ProxyError::BadRequest(format!(
-                    "provider '{name}' is referenced by quota rule {i}"
-                )));
-            }
-            if let Some(m) = payload
-                .models
-                .iter()
-                .flatten()
-                .find(|m| m.targets.iter().any(|t| t.provider == name))
-            {
-                return Err(ProxyError::BadRequest(format!(
-                    "provider '{name}' is referenced by model '{}'",
-                    m.name
-                )));
-            }
-            payload.providers.remove(idx);
-        }
-        ConfigPatch::Routing(section) => {
-            payload.routing = section.routing;
-            payload.affinity = section.affinity;
-            if let Some(router) = section.router {
-                payload.router = Some(router);
-            }
+                .ok_or_else(|| ProxyError::BadRequest(format!("credential '{name}' not found")))?;
+            refuse_if_referenced(payload, &name, "delete")?;
+            payload.credentials.remove(idx);
         }
         ConfigPatch::Quota(section) => {
             payload.quota = section.quota;
         }
         ConfigPatch::Models(section) => {
-            payload.models = Some(section.models);
+            payload.models = section.models;
         }
         ConfigPatch::Settings(settings) => {
             payload.port = settings.port;
@@ -427,19 +440,25 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
             if settings.pricing_db.is_some() {
                 payload.pricing_db = settings.pricing_db;
             }
+            if let Some(affinity) = settings.affinity {
+                payload.affinity = affinity;
+            }
+            if let Some(router) = settings.router {
+                payload.router = router;
+            }
         }
     }
     Ok(())
 }
 
-// ---- TestProvider ----
+// ---- TestCredential ----
 
-pub struct TestProvider {
+pub struct TestCredential {
     config: Arc<RwLock<Config>>,
     http: reqwest::Client,
 }
 
-impl TestProvider {
+impl TestCredential {
     pub fn new(config: Arc<RwLock<Config>>, http: reqwest::Client) -> Self {
         Self { config, http }
     }
@@ -449,18 +468,18 @@ impl TestProvider {
         // the latest credentials, not a cached snapshot taken at startup.
         let prov = {
             let cfg = self.config.read().expect("config rwlock poisoned");
-            let pcfg = match cfg.providers.iter().find(|p| p.name == name) {
+            let pcfg = match cfg.credentials.iter().find(|p| p.name == name) {
                 Some(p) => p.clone(),
                 None => {
                     return TestProviderResponse {
                         success: false,
                         status_code: None,
                         latency_ms: 0,
-                        error: Some(format!("provider '{name}' is not configured")),
+                        error: Some(format!("credential '{name}' is not configured")),
                     };
                 }
             };
-            match crate::adapters::providers::build_leaf(&pcfg, self.http.clone()) {
+            match crate::adapters::providers::build_credential_leaf(&pcfg, self.http.clone()) {
                 Ok(p) => p,
                 Err(e) => {
                     return TestProviderResponse {
@@ -622,13 +641,13 @@ impl CompleteMuseLogin {
             .config
             .read()
             .expect("config rwlock poisoned")
-            .providers
+            .credentials
             .iter()
-            .any(|p| p.name == req.provider_name)
+            .any(|p| p.name == req.credential_name)
         {
             return fail(format!(
-                "provider '{}' not in current config",
-                req.provider_name
+                "credential '{}' not in current config",
+                req.credential_name
             ));
         }
         let device_code = match self.sessions.device_code(&req.state_id) {
@@ -660,12 +679,12 @@ impl CompleteMuseLogin {
         // Persist the minted key as Bearer auth and reload, all under one
         // config write guard.
         let auth = AuthConfig::Bearer { value: key };
-        match commit_provider_auth(
+        match commit_credential_auth(
             &self.config,
             self.config_repo.as_ref(),
             &self.live,
             &self.http,
-            &req.provider_name,
+            &req.credential_name,
             auth,
         ) {
             Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
@@ -766,12 +785,12 @@ impl CompleteOpenAiOAuth {
         };
         // Persist and hot-reload under the same write guard so the new token
         // is used immediately and can't interleave with other config writers.
-        match commit_provider_auth(
+        match commit_credential_auth(
             &self.config,
             self.config_repo.as_ref(),
             &self.live,
             &self.http,
-            &req.provider_name,
+            &req.credential_name,
             auth,
         ) {
             Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
@@ -862,12 +881,12 @@ impl CompleteAnthropicOAuth {
         };
         // Persist and hot-reload under the same write guard so the new token
         // is used immediately and can't interleave with other config writers.
-        match commit_provider_auth(
+        match commit_credential_auth(
             &self.config,
             self.config_repo.as_ref(),
             &self.live,
             &self.http,
-            &req.provider_name,
+            &req.credential_name,
             auth,
         ) {
             Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
@@ -992,46 +1011,8 @@ fn row_to_dto(r: RequestRow) -> RecentRequestItem {
 fn config_to_payload(c: &Config) -> ConfigPayload {
     ConfigPayload {
         port: c.port,
-        providers: c
-            .providers
-            .iter()
-            .map(|p| ProviderPayload {
-                name: p.name.clone(),
-                kind: kind_to_str(p.kind).into(),
-                mode: Some(p.mode.as_str().to_string()),
-                enabled: p.mode.is_routable(),
-                auth: auth_to_payload(&p.auth),
-                anthropic_base_url: p.anthropic_base_url.clone(),
-                openai_base_url: p.openai_base_url.clone(),
-                thinking_level: Some(p.thinking_level.as_str().to_string()),
-                thinking_force: Some(p.thinking_force),
-                thinking_mode: Some(match p.thinking_mode {
-                    crate::config::ThinkingMode::SplitOnly => "split_only".to_string(),
-                    crate::config::ThinkingMode::StripAll => "strip_all".to_string(),
-                }),
-                format_mode: Some(match p.format_mode {
-                    crate::config::FormatMode::Both => "both".to_string(),
-                    crate::config::FormatMode::Anthropic => "anthropic".to_string(),
-                    crate::config::FormatMode::OpenAi => "openai".to_string(),
-                }),
-                max_concurrent: p.max_concurrent,
-                sanitize_empty_tools: Some(p.sanitize_empty_tools),
-                model_formats: p.model_formats.clone(),
-            })
-            .collect(),
-        routing: c
-            .routing
-            .iter()
-            .map(|r| RoutingRulePayload {
-                r#match: MatchPayload {
-                    model: r.match_spec.model.clone(),
-                },
-                provider: r.provider.clone(),
-                fallback: r.fallback.clone(),
-                strategy: strategy_to_payload(r.strategy),
-                priority: r.priority,
-            })
-            .collect(),
+        credentials: c.credentials.iter().map(credential_to_payload).collect(),
+        models: c.models.iter().map(model_to_payload).collect(),
         quota: c
             .quota
             .iter()
@@ -1048,143 +1029,181 @@ fn config_to_payload(c: &Config) -> ConfigPayload {
             enabled: c.affinity.enabled,
             headers: c.affinity.headers.clone(),
         },
-        proxy_db: c.proxy_db.to_str().map(|s| s.to_owned()),
-        pricing_db: c.pricing_db.to_str().map(|s| s.to_owned()),
-        models: Some(
-            c.models
-                .iter()
-                .map(|m| ModelAliasPayload {
-                    name: m.name.clone(),
-                    strategy: strategy_to_payload(m.strategy),
-                    targets: m
-                        .targets
-                        .iter()
-                        .map(|t| ModelTargetPayload {
-                            provider: t.provider.clone(),
-                            model: t.model.clone(),
-                        })
-                        .collect(),
-                })
-                .collect(),
-        ),
-        router: Some(proxy_admin_api::RouterSettingsPayload {
+        router: RouterSettingsPayload {
             num_retries: c.router.num_retries,
             request_timeout_secs: c.router.request_timeout_secs,
-        }),
+        },
+        proxy_db: c.proxy_db.to_str().map(|s| s.to_owned()),
+        pricing_db: c.pricing_db.to_str().map(|s| s.to_owned()),
     }
+}
+
+fn credential_to_payload(p: &CredentialConfig) -> CredentialPayload {
+    CredentialPayload {
+        name: p.name.clone(),
+        kind: kind_to_str(p.kind).into(),
+        mode: Some(p.mode.as_str().to_string()),
+        enabled: p.mode.is_routable(),
+        auth: auth_to_payload(&p.auth),
+        anthropic_base_url: p.anthropic_base_url.clone(),
+        openai_base_url: p.openai_base_url.clone(),
+        thinking_mode: Some(match p.thinking_mode {
+            crate::config::ThinkingMode::SplitOnly => "split_only".to_string(),
+            crate::config::ThinkingMode::StripAll => "strip_all".to_string(),
+        }),
+        format_mode: Some(match p.format_mode {
+            crate::config::FormatMode::Both => "both".to_string(),
+            crate::config::FormatMode::Anthropic => "anthropic".to_string(),
+            crate::config::FormatMode::OpenAi => "openai".to_string(),
+        }),
+        max_concurrent: p.max_concurrent,
+        sanitize_empty_tools: Some(p.sanitize_empty_tools),
+    }
+}
+
+fn model_to_payload(m: &ModelEntry) -> ModelEntryPayload {
+    ModelEntryPayload {
+        name: m.name.clone(),
+        strategy: strategy_to_payload(m.strategy),
+        targets: m
+            .targets
+            .iter()
+            .map(|t| ModelTargetPayload {
+                credential: t.credential.clone(),
+                model: t.model.clone(),
+                thinking_level: Some(t.thinking_level.as_str().to_string()),
+                thinking_force: t.thinking_force,
+                format: t.format.map(|f| wire_format_to_str(f).to_string()),
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn wire_format_to_str(f: WireFormat) -> &'static str {
+    match f {
+        WireFormat::Anthropic => "anthropic",
+        WireFormat::OpenAi => "openai",
+        WireFormat::Responses => "responses",
+    }
+}
+
+fn payload_to_credential(pp: CredentialPayload) -> Result<CredentialConfig, ProxyError> {
+    let kind = str_to_kind(&pp.kind)?;
+    let thinking_mode = match pp.thinking_mode.as_deref().map(str::trim) {
+        None | Some("") | Some("split_only") => crate::config::ThinkingMode::SplitOnly,
+        Some("strip_all") => crate::config::ThinkingMode::StripAll,
+        Some(other) => {
+            return Err(ProxyError::BadRequest(format!(
+                "invalid thinking_mode '{other}' for credential '{}' (expected 'split_only' or 'strip_all')",
+                pp.name
+            )));
+        }
+    };
+    let format_mode = match pp.format_mode.as_deref().map(str::trim) {
+        None | Some("") | Some("both") => crate::config::FormatMode::Both,
+        Some("anthropic") => crate::config::FormatMode::Anthropic,
+        Some("openai") => crate::config::FormatMode::OpenAi,
+        Some(other) => {
+            return Err(ProxyError::BadRequest(format!(
+                "invalid format_mode '{other}' for credential '{}' (expected 'both', 'anthropic' or 'openai')",
+                pp.name
+            )));
+        }
+    };
+    // `mode` is authoritative; `enabled` is only consulted when a client
+    // that predates the field omits it.
+    let mode = match pp.mode.as_deref().map(str::trim) {
+        None | Some("") => {
+            if pp.enabled {
+                ProviderMode::Enabled
+            } else {
+                ProviderMode::Disabled
+            }
+        }
+        Some(m) => ProviderMode::parse(m).ok_or_else(|| {
+            ProxyError::BadRequest(format!(
+                "invalid mode '{m}' for credential '{}' (expected 'enabled', 'monitor' or 'disabled')",
+                pp.name
+            ))
+        })?,
+    };
+    Ok(CredentialConfig {
+        name: pp.name,
+        mode,
+        kind,
+        auth: payload_to_auth(pp.auth),
+        anthropic_base_url: pp.anthropic_base_url,
+        openai_base_url: pp.openai_base_url,
+        format_mode,
+        thinking_mode,
+        max_concurrent: pp.max_concurrent,
+        sanitize_empty_tools: pp.sanitize_empty_tools.unwrap_or(false),
+    })
+}
+
+/// Parse one model target. The thinking level is checked against the
+/// credential's offered levels later, by `validate_model_list`.
+fn payload_to_target(model: &str, t: ModelTargetPayload) -> Result<ModelTarget, ProxyError> {
+    let thinking_level = match t.thinking_level.as_deref().map(str::trim) {
+        None | Some("") => crate::config::ThinkingLevel::Unset,
+        Some(raw) => crate::config::ThinkingLevel::parse(raw).ok_or_else(|| {
+            ProxyError::BadRequest(format!(
+                "model '{model}': invalid thinking_level '{raw}' for credential '{}'",
+                t.credential
+            ))
+        })?,
+    };
+    let format = match t.format.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some("anthropic") => Some(WireFormat::Anthropic),
+        Some("openai") => Some(WireFormat::OpenAi),
+        Some("responses") => Some(WireFormat::Responses),
+        Some(other) => {
+            return Err(ProxyError::BadRequest(format!(
+                "model '{model}': invalid format '{other}' (expected 'anthropic', 'openai' or 'responses')"
+            )));
+        }
+    };
+    Ok(ModelTarget {
+        credential: t.credential,
+        model: t.model.trim().to_string(),
+        // A stale `thinking_force: true` next to an `Unset` level would stay
+        // invisible until the level was later set, then silently reactivate.
+        thinking_force: thinking_level != crate::config::ThinkingLevel::Unset && t.thinking_force,
+        thinking_level,
+        format,
+    })
+}
+
+fn payload_to_model(m: ModelEntryPayload) -> Result<ModelEntry, ProxyError> {
+    let name = m.name.trim().to_string();
+    let targets = m
+        .targets
+        .into_iter()
+        .map(|t| payload_to_target(&name, t))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ModelEntry {
+        name,
+        strategy: payload_to_strategy(m.strategy),
+        targets,
+    })
 }
 
 fn payload_to_config(
     p: ConfigPayload,
     proxy_db: PathBuf,
     pricing_db: PathBuf,
-    existing: &Config,
 ) -> Result<Config, ProxyError> {
-    let providers = p
-        .providers
+    let credentials = p
+        .credentials
         .into_iter()
-        .map(|pp| {
-            let kind = str_to_kind(&pp.kind)?;
-            let thinking_level = match pp.thinking_level.as_deref().map(str::trim) {
-                None | Some("") => crate::config::ThinkingLevel::Unset,
-                Some(raw) => {
-                    let parsed = crate::config::ThinkingLevel::parse(raw);
-                    let offered = crate::adapters::providers::thinking::thinking_levels(kind);
-                    match parsed {
-                        Some(crate::config::ThinkingLevel::Unset) => {
-                            crate::config::ThinkingLevel::Unset
-                        }
-                        Some(level) if offered.contains(&level) => level,
-                        _ => {
-                            let valid = offered
-                                .iter()
-                                .map(|l| l.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            return Err(ProxyError::BadRequest(format!(
-                                "invalid thinking_level '{raw}' for provider '{}' (valid for kind '{}': unset, {valid})",
-                                pp.name,
-                                kind_to_str(kind),
-                            )));
-                        }
-                    }
-                }
-            };
-            let thinking_mode = match pp.thinking_mode.as_deref().map(str::trim) {
-                None | Some("") | Some("split_only") => crate::config::ThinkingMode::SplitOnly,
-                Some("strip_all") => crate::config::ThinkingMode::StripAll,
-                Some(other) => {
-                    return Err(ProxyError::BadRequest(format!(
-                        "invalid thinking_mode '{other}' for provider '{}' (expected 'split_only' or 'strip_all')",
-                        pp.name
-                    )));
-                }
-            };
-            let format_mode = match pp.format_mode.as_deref().map(str::trim) {
-                None | Some("") | Some("both") => crate::config::FormatMode::Both,
-                Some("anthropic") => crate::config::FormatMode::Anthropic,
-                Some("openai") => crate::config::FormatMode::OpenAi,
-                Some(other) => {
-                    return Err(ProxyError::BadRequest(format!(
-                        "invalid format_mode '{other}' for provider '{}' (expected 'both', 'anthropic' or 'openai')",
-                        pp.name
-                    )));
-                }
-            };
-            // `mode` is authoritative; `enabled` is only consulted when a
-            // client that predates the field omits it, so turning a provider
-            // off from an older TUI still works.
-            let mode = match pp.mode.as_deref().map(str::trim) {
-                None | Some("") => {
-                    if pp.enabled {
-                        ProviderMode::Enabled
-                    } else {
-                        ProviderMode::Disabled
-                    }
-                }
-                Some(m) => ProviderMode::parse(m).ok_or_else(|| {
-                    ProxyError::BadRequest(format!(
-                        "invalid mode '{m}' for provider '{}' (expected 'enabled', 'monitor' or 'disabled')",
-                        pp.name
-                    ))
-                })?,
-            };
-            Ok(ProviderConfig {
-                name: pp.name,
-                kind,
-                auth: payload_to_auth(pp.auth),
-                anthropic_base_url: pp.anthropic_base_url,
-                openai_base_url: pp.openai_base_url,
-                thinking_mode,
-                format_mode,
-                // A stale `thinking_force: true` persisted alongside an
-                // `Unset` level would stay invisible (the TUI hides the Force
-                // row when there's no level) until the level was later set,
-                // at which point it would silently reactivate. Force it to
-                // `false` here so `Unset` always means "no override, ever".
-                thinking_force: thinking_level != crate::config::ThinkingLevel::Unset
-                    && pp.thinking_force.unwrap_or(false),
-                thinking_level,
-                max_concurrent: pp.max_concurrent,
-                sanitize_empty_tools: pp.sanitize_empty_tools.unwrap_or(false),
-                mode,
-                model_formats: pp.model_formats,
-            })
-        })
-        .collect::<Result<Vec<_>, ProxyError>>()?;
-    let routing = p
-        .routing
+        .map(payload_to_credential)
+        .collect::<Result<Vec<_>, _>>()?;
+    let models = p
+        .models
         .into_iter()
-        .map(|rr| RoutingRule {
-            match_spec: MatchSpec {
-                model: rr.r#match.model,
-            },
-            provider: rr.provider,
-            fallback: rr.fallback,
-            strategy: payload_to_strategy(rr.strategy),
-            priority: rr.priority,
-        })
-        .collect();
+        .map(payload_to_model)
+        .collect::<Result<Vec<_>, _>>()?;
     let quota = p
         .quota
         .into_iter()
@@ -1201,37 +1220,16 @@ fn payload_to_config(
         port: p.port,
         proxy_db,
         pricing_db,
-        providers,
-        routing,
+        credentials,
+        models,
         affinity: AffinityConfig {
             enabled: p.affinity.enabled,
             headers: p.affinity.headers,
         },
         quota,
-        models: match p.models {
-            None => existing.models.clone(),
-            Some(models) => models
-                .into_iter()
-                .map(|m| crate::config::ModelAlias {
-                    name: m.name.trim().to_string(),
-                    strategy: payload_to_strategy(m.strategy),
-                    targets: m
-                        .targets
-                        .into_iter()
-                        .map(|t| crate::config::AliasTarget {
-                            provider: t.provider,
-                            model: t.model.trim().to_string(),
-                        })
-                        .collect(),
-                })
-                .collect(),
-        },
-        router: match p.router {
-            None => existing.router,
-            Some(r) => crate::config::RouterSettings {
-                num_retries: r.num_retries,
-                request_timeout_secs: r.request_timeout_secs,
-            },
+        router: crate::config::RouterSettings {
+            num_retries: p.router.num_retries,
+            request_timeout_secs: p.router.request_timeout_secs,
         },
     })
 }
@@ -1288,7 +1286,7 @@ fn str_to_kind(s: &str) -> Result<ProviderKind, ProxyError> {
         "opencode_go" | "opencode-go" => Ok(ProviderKind::OpencodeGo),
         "muse" => Ok(ProviderKind::Muse),
         other => Err(ProxyError::BadRequest(format!(
-            "unknown provider kind: {other}"
+            "unknown credential kind: {other}"
         ))),
     }
 }
@@ -1613,8 +1611,7 @@ mod tests {
             port: 8787,
             proxy_db: PathBuf::from("/tmp/proxy.db"),
             pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![],
-            routing: vec![],
+            credentials: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
             models: vec![],
@@ -1635,8 +1632,7 @@ mod tests {
             port: 8787,
             proxy_db: PathBuf::from("/tmp/proxy.db"),
             pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![],
-            routing: vec![],
+            credentials: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
             models: vec![],
@@ -1656,347 +1652,189 @@ mod tests {
         let _ = uc.execute(Some(u32::MAX), None).unwrap();
     }
 
-    #[test]
-    fn config_to_payload_roundtrip() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "anthropic".into(),
-                kind: ProviderKind::Anthropic,
-                auth: AuthConfig::ApiKey {
-                    value: "sk-test".into(),
-                },
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: crate::config::ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                mode: ProviderMode::Enabled,
-                model_formats: None,
-            }],
-            routing: vec![RoutingRule {
-                match_spec: MatchSpec {
-                    model: Some("*".into()),
-                },
-                provider: "anthropic".into(),
-                fallback: vec![],
-                strategy: Default::default(),
-                priority: None,
-            }],
-            affinity: Default::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        let payload = config_to_payload(&cfg);
-        assert_eq!(payload.port, 8787);
-        assert_eq!(payload.providers.len(), 1);
-        assert!(matches!(
-            payload.providers[0].auth,
-            AuthPayload::ApiKey { .. }
-        ));
-        assert_eq!(payload.routing[0].provider, "anthropic");
+    fn credential(name: &str, kind: ProviderKind, mode: ProviderMode) -> CredentialConfig {
+        CredentialConfig {
+            name: name.into(),
+            mode,
+            kind,
+            auth: AuthConfig::Bearer { value: "k".into() },
+            anthropic_base_url: None,
+            openai_base_url: Some("https://example.invalid".into()),
+            format_mode: crate::config::FormatMode::Both,
+            thinking_mode: crate::config::ThinkingMode::SplitOnly,
+            max_concurrent: None,
+            sanitize_empty_tools: false,
+        }
     }
 
-    fn config_with_thinking(
-        kind: ProviderKind,
-        level: crate::config::ThinkingLevel,
-        force: bool,
-    ) -> Config {
+    fn target(credential: &str) -> ModelTarget {
+        ModelTarget {
+            credential: credential.into(),
+            model: "*".into(),
+            thinking_level: crate::config::ThinkingLevel::Unset,
+            thinking_force: false,
+            format: None,
+        }
+    }
+
+    fn cfg_with(credentials: Vec<CredentialConfig>, models: Vec<ModelEntry>) -> Config {
         Config {
             port: 8787,
             proxy_db: PathBuf::from("/tmp/proxy.db"),
             pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![ProviderConfig {
-                name: "p".into(),
-                kind,
-                auth: AuthConfig::Bearer { value: "k".into() },
-                anthropic_base_url: None,
-                openai_base_url: Some("https://example.invalid".into()),
-                format_mode: crate::config::FormatMode::Both,
-                thinking_level: level,
-                thinking_force: force,
-                thinking_mode: crate::config::ThinkingMode::SplitOnly,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                mode: ProviderMode::Enabled,
-                model_formats: None,
-            }],
-            routing: vec![],
-            affinity: Default::default(),
+            credentials,
+            models,
+            affinity: AffinityConfig::default(),
             quota: vec![],
-            models: vec![],
             router: Default::default(),
         }
     }
 
-    #[test]
-    fn payload_round_trips_the_thinking_level() {
-        let cfg =
-            config_with_thinking(ProviderKind::Kimi, crate::config::ThinkingLevel::High, true);
-        let payload = config_to_payload(&cfg);
-        assert_eq!(payload.providers[0].thinking_level.as_deref(), Some("high"));
-        assert_eq!(payload.providers[0].thinking_force, Some(true));
-
-        let restored = payload_to_config(
-            payload,
-            PathBuf::from("/tmp/p.db"),
-            PathBuf::from("/tmp/pr.db"),
-            &cfg,
+    fn round_trip(cfg: &Config) -> Config {
+        payload_to_config(
+            config_to_payload(cfg),
+            cfg.proxy_db.clone(),
+            cfg.pricing_db.clone(),
         )
-        .unwrap();
-        assert_eq!(
-            restored.providers[0].thinking_level,
-            crate::config::ThinkingLevel::High
-        );
-        assert!(restored.providers[0].thinking_force);
+        .unwrap()
     }
 
     #[test]
-    fn config_payload_carries_model_formats_both_ways() {
-        let mut cfg = config_with_thinking(
-            ProviderKind::Zai,
-            crate::config::ThinkingLevel::Unset,
-            false,
+    fn config_round_trips_credentials_models_and_router() {
+        let mut t = target("kimi");
+        t.model = "kimi-k3".into();
+        t.thinking_level = crate::config::ThinkingLevel::High;
+        t.thinking_force = true;
+        t.format = Some(WireFormat::Responses);
+        let mut cfg = cfg_with(
+            vec![credential(
+                "kimi",
+                ProviderKind::Kimi,
+                ProviderMode::Enabled,
+            )],
+            vec![ModelEntry {
+                name: "smart".into(),
+                strategy: crate::config::RoutingStrategy::RoundRobin,
+                targets: vec![t],
+            }],
         );
-        cfg.providers[0].model_formats = Some("glm-*=openai".into());
-
+        cfg.router = crate::config::RouterSettings {
+            num_retries: 3,
+            request_timeout_secs: Some(60),
+        };
         let payload = config_to_payload(&cfg);
-        assert_eq!(
-            payload.providers[0].model_formats.as_deref(),
-            Some("glm-*=openai")
-        );
+        assert_eq!(payload.credentials[0].name, "kimi");
+        let pt = &payload.models[0].targets[0];
+        assert_eq!(pt.thinking_level.as_deref(), Some("high"));
+        assert_eq!(pt.format.as_deref(), Some("responses"));
+        assert_eq!(payload.router.num_retries, 3);
 
-        let restored = payload_to_config(
-            payload,
-            PathBuf::from("/tmp/p.db"),
-            PathBuf::from("/tmp/pr.db"),
-            &cfg,
-        )
-        .unwrap();
+        let restored = round_trip(&cfg);
+        // `AuthConfig` has no `PartialEq` (its `Debug` redacts secrets), so
+        // credentials compare through their payload form.
         assert_eq!(
-            restored.providers[0].model_formats.as_deref(),
-            Some("glm-*=openai")
+            config_to_payload(&restored).credentials,
+            payload.credentials
         );
+        assert_eq!(restored.models, cfg.models);
+        assert_eq!(restored.router, cfg.router);
     }
 
     #[test]
     fn payload_to_config_forces_thinking_force_false_when_level_is_unset() {
-        // A stale `thinking_force: true` saved alongside `Unset` (e.g. from
-        // before the level was cleared) must not survive a round trip: the
-        // TUI hides the Force row for `Unset`, so a leftover `true` would be
-        // invisible and would silently reactivate once a level was set.
-        let cfg = config_with_thinking(
-            ProviderKind::Kimi,
-            crate::config::ThinkingLevel::Unset,
-            true,
+        // A stale `thinking_force: true` next to `Unset` must not survive a
+        // round trip: it would silently reactivate once a level was set.
+        let mut t = target("kimi");
+        t.thinking_force = true;
+        let cfg = cfg_with(
+            vec![credential(
+                "kimi",
+                ProviderKind::Kimi,
+                ProviderMode::Enabled,
+            )],
+            vec![ModelEntry {
+                name: "m".into(),
+                strategy: Default::default(),
+                targets: vec![t],
+            }],
         );
-        let payload = config_to_payload(&cfg);
-        assert_eq!(payload.providers[0].thinking_force, Some(true));
-
-        let restored = payload_to_config(
-            payload,
-            PathBuf::from("/tmp/p.db"),
-            PathBuf::from("/tmp/pr.db"),
-            &cfg,
-        )
-        .unwrap();
-        assert_eq!(
-            restored.providers[0].thinking_level,
-            crate::config::ThinkingLevel::Unset
-        );
-        assert!(!restored.providers[0].thinking_force);
-    }
-
-    #[test]
-    fn payload_to_config_rejects_a_level_the_kind_does_not_offer() {
-        // DeepSeek maps low/medium to high server-side, so they are not offered.
-        let mut payload = config_to_payload(&config_with_thinking(
-            ProviderKind::DeepSeek,
-            crate::config::ThinkingLevel::Max,
-            false,
-        ));
-        payload.providers[0].thinking_level = Some("low".into());
-        let err = payload_to_config(
-            payload,
-            PathBuf::from("/tmp/p.db"),
-            PathBuf::from("/tmp/pr.db"),
-            &config_with_thinking(
-                ProviderKind::DeepSeek,
-                crate::config::ThinkingLevel::Unset,
-                false,
-            ),
-        )
-        .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("thinking_level"), "got: {msg}");
-        assert!(
-            msg.contains("high"),
-            "the error must list the valid levels: {msg}"
-        );
+        assert!(!round_trip(&cfg).models[0].targets[0].thinking_force);
     }
 
     #[test]
     fn payload_to_config_treats_missing_and_empty_level_as_unset() {
         for value in [None, Some(String::new())] {
-            let mut payload = config_to_payload(&config_with_thinking(
-                ProviderKind::Zai,
-                crate::config::ThinkingLevel::High,
-                false,
-            ));
-            payload.providers[0].thinking_level = value;
-            let restored = payload_to_config(
-                payload,
-                PathBuf::from("/tmp/p.db"),
-                PathBuf::from("/tmp/pr.db"),
-                &config_with_thinking(
-                    ProviderKind::Zai,
-                    crate::config::ThinkingLevel::Unset,
-                    false,
-                ),
-            )
-            .unwrap();
+            let cfg = cfg_with(
+                vec![credential("z", ProviderKind::Zai, ProviderMode::Enabled)],
+                vec![ModelEntry {
+                    name: "m".into(),
+                    strategy: Default::default(),
+                    targets: vec![target("z")],
+                }],
+            );
+            let mut payload = config_to_payload(&cfg);
+            payload.models[0].targets[0].thinking_level = value;
+            let restored = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap();
             assert_eq!(
-                restored.providers[0].thinking_level,
+                restored.models[0].targets[0].thinking_level,
                 crate::config::ThinkingLevel::Unset
             );
         }
     }
 
     #[test]
-    fn config_payload_preserves_thinking_mode() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "minimax".into(),
-                kind: ProviderKind::Minimax,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: crate::config::ThinkingMode::StripAll,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                mode: ProviderMode::Enabled,
-                model_formats: None,
+    fn payload_to_config_rejects_unknown_target_format_and_level() {
+        let cfg = cfg_with(
+            vec![credential("z", ProviderKind::Zai, ProviderMode::Enabled)],
+            vec![ModelEntry {
+                name: "m".into(),
+                strategy: Default::default(),
+                targets: vec![target("z")],
             }],
-            routing: vec![],
-            affinity: AffinityConfig::default(),
-            quota: vec![],
-            models: vec![],
-            router: Default::default(),
-        };
-
-        let payload = config_to_payload(&cfg);
-        assert_eq!(
-            payload.providers[0].thinking_mode.as_deref(),
-            Some("strip_all")
         );
+        let mut payload = config_to_payload(&cfg);
+        payload.models[0].targets[0].format = Some("grpc".into());
+        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        assert!(err.to_string().contains("grpc"), "{err}");
 
-        let restored = payload_to_config(
-            payload,
-            PathBuf::from("/tmp/proxy.db"),
-            PathBuf::from("/tmp/pricing.db"),
-            &cfg,
-        )
-        .unwrap();
-        assert_eq!(
-            restored.providers[0].thinking_mode,
-            crate::config::ThinkingMode::StripAll
-        );
+        let mut payload = config_to_payload(&cfg);
+        payload.models[0].targets[0].thinking_level = Some("galaxy-brain".into());
+        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        assert!(err.to_string().contains("galaxy-brain"), "{err}");
     }
 
     #[test]
-    fn config_payload_preserves_sanitize_empty_tools() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "moonshot".into(),
-                kind: ProviderKind::Kimi,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: crate::config::ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: true,
-                mode: ProviderMode::Enabled,
-                model_formats: None,
-            }],
-            routing: vec![],
-            affinity: AffinityConfig::default(),
-            quota: vec![],
-            models: vec![],
-            router: Default::default(),
-        };
-
+    fn config_payload_preserves_thinking_mode_and_sanitize_empty_tools() {
+        let mut minimax = credential("minimax", ProviderKind::Minimax, ProviderMode::Enabled);
+        minimax.thinking_mode = crate::config::ThinkingMode::StripAll;
+        let mut kimi = credential("kimi", ProviderKind::Kimi, ProviderMode::Enabled);
+        kimi.sanitize_empty_tools = true;
+        let cfg = cfg_with(vec![minimax, kimi], vec![]);
         let payload = config_to_payload(&cfg);
-        assert_eq!(payload.providers[0].sanitize_empty_tools, Some(true));
-
-        let restored = payload_to_config(
-            payload,
-            PathBuf::from("/tmp/proxy.db"),
-            PathBuf::from("/tmp/pricing.db"),
-            &cfg,
-        )
-        .unwrap();
-        assert!(restored.providers[0].sanitize_empty_tools);
+        assert_eq!(
+            payload.credentials[0].thinking_mode.as_deref(),
+            Some("strip_all")
+        );
+        assert_eq!(payload.credentials[1].sanitize_empty_tools, Some(true));
+        assert_eq!(
+            config_to_payload(&round_trip(&cfg)).credentials,
+            payload.credentials
+        );
     }
 
     #[test]
     fn payload_to_config_rejects_invalid_thinking_mode() {
-        let p = ConfigPayload {
-            port: 8787,
-            providers: vec![ProviderPayload {
-                name: "minimax".into(),
-                kind: "minimax".into(),
-                mode: None,
-                enabled: true,
-                auth: AuthPayload::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: Some("garbage".into()),
-                thinking_level: None,
-                thinking_force: None,
-                format_mode: None,
-                max_concurrent: None,
-                sanitize_empty_tools: None,
-                model_formats: None,
-            }],
-            routing: vec![],
-            quota: vec![],
-            affinity: AffinityPayload::default(),
-            proxy_db: None,
-            pricing_db: None,
-            models: None,
-            router: None,
-        };
-        let existing = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![],
-            routing: vec![],
-            affinity: AffinityConfig::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-
-        let err = payload_to_config(p, PathBuf::new(), PathBuf::new(), &existing).unwrap_err();
+        let cfg = cfg_with(
+            vec![credential(
+                "mm",
+                ProviderKind::Minimax,
+                ProviderMode::Enabled,
+            )],
+            vec![],
+        );
+        let mut payload = config_to_payload(&cfg);
+        payload.credentials[0].thinking_mode = Some("garbage".into());
+        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
         assert!(err.to_string().contains("invalid thinking_mode"));
     }
 
@@ -2021,251 +1859,173 @@ mod tests {
 
     #[test]
     fn payload_to_config_rejects_unknown_kind() {
-        let p = ConfigPayload {
-            port: 8787,
-            providers: vec![ProviderPayload {
-                name: "x".into(),
-                kind: "bogus".into(),
-                mode: None,
-                enabled: true,
-                auth: AuthPayload::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: None,
-                thinking_level: None,
-                thinking_force: None,
-                format_mode: None,
-                max_concurrent: None,
-                sanitize_empty_tools: None,
-                model_formats: None,
-            }],
-            routing: vec![],
-            quota: vec![],
-            affinity: AffinityPayload {
-                enabled: true,
-                headers: vec![],
-            },
-            proxy_db: None,
-            pricing_db: None,
-            models: None,
-            router: None,
-        };
-        let existing = Config {
-            port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
-            providers: vec![],
-            routing: vec![],
-            affinity: Default::default(),
-            quota: Vec::new(),
-            models: vec![],
-            router: Default::default(),
-        };
-        let err = payload_to_config(p, PathBuf::new(), PathBuf::new(), &existing).unwrap_err();
+        let cfg = cfg_with(
+            vec![credential("x", ProviderKind::Zai, ProviderMode::Enabled)],
+            vec![],
+        );
+        let mut payload = config_to_payload(&cfg);
+        payload.credentials[0].kind = "bogus".into();
+        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
         assert!(format!("{err}").contains("bogus"));
     }
 
     #[test]
     fn payload_to_config_preserves_quota_rules() {
-        use crate::config::QuotaRule;
-
-        let original = Config {
-            port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![],
-            routing: vec![],
-            affinity: Default::default(),
-            quota: vec![QuotaRule {
-                provider: "zai".into(),
-                window: "rolling:1h".into(),
-                max_requests: Some(100),
-                max_input_tokens: None,
-                max_output_tokens: None,
-                warn_pct: 80,
-            }],
-            models: vec![],
-            router: Default::default(),
-        };
-        let payload = config_to_payload(&original);
-        let roundtripped = payload_to_config(
-            payload,
-            original.proxy_db.clone(),
-            original.pricing_db.clone(),
-            &original,
-        )
-        .unwrap();
-        assert_eq!(
-            roundtripped.quota.len(),
-            1,
-            "quota rules must survive a config PUT round-trip"
-        );
+        let mut original = cfg_with(vec![], vec![]);
+        original.quota = vec![QuotaRule {
+            provider: "zai".into(),
+            window: "rolling:1h".into(),
+            max_requests: Some(100),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            warn_pct: 80,
+        }];
+        let roundtripped = round_trip(&original);
+        assert_eq!(roundtripped.quota.len(), 1);
         assert_eq!(roundtripped.quota[0].provider, "zai");
     }
 
     #[test]
-    fn payload_to_config_parses_enabled() {
-        let original = Config {
-            port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "off".into(),
-                kind: ProviderKind::Anthropic,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: crate::config::ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                mode: ProviderMode::Disabled,
-                model_formats: None,
-            }],
-            routing: vec![],
-            affinity: Default::default(),
-            quota: vec![],
-            models: vec![],
-            router: Default::default(),
-        };
-        let payload = config_to_payload(&original);
-        // A disabled provider with no routing references is a valid config.
-        let roundtripped = payload_to_config(
-            payload,
-            original.proxy_db.clone(),
-            original.pricing_db.clone(),
-            &original,
-        )
-        .unwrap();
-        assert!(
-            roundtripped.providers[0].mode == ProviderMode::Disabled,
-            "enabled=false must survive a config PUT round-trip"
-        );
-    }
-
-    #[test]
-    fn config_to_payload_round_trips_enabled() {
-        let cfg = Config {
-            port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "off".into(),
-                kind: ProviderKind::Anthropic,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: crate::config::ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                mode: ProviderMode::Disabled,
-                model_formats: None,
-            }],
-            routing: vec![],
-            affinity: Default::default(),
-            quota: vec![],
-            models: vec![],
-            router: Default::default(),
-        };
-        let payload = config_to_payload(&cfg);
-        assert!(!payload.providers[0].enabled);
-    }
-
-    fn cfg_with_mode(mode: ProviderMode) -> Config {
-        Config {
-            port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
-                name: "parked".into(),
-                kind: ProviderKind::Anthropic,
-                auth: AuthConfig::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: crate::config::ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                mode,
-                model_formats: None,
-            }],
-            routing: vec![],
-            affinity: Default::default(),
-            quota: vec![],
-            models: vec![],
-            router: Default::default(),
+    fn every_mode_survives_a_config_put_round_trip() {
+        for mode in [
+            ProviderMode::Enabled,
+            ProviderMode::Monitor,
+            ProviderMode::Disabled,
+        ] {
+            let cfg = cfg_with(vec![credential("c", ProviderKind::Anthropic, mode)], vec![]);
+            assert_eq!(round_trip(&cfg).credentials[0].mode, mode);
         }
     }
 
     #[test]
-    fn monitor_mode_survives_a_config_put_round_trip() {
-        let original = cfg_with_mode(ProviderMode::Monitor);
-        let payload = config_to_payload(&original);
-        let roundtripped = payload_to_config(
-            payload,
-            original.proxy_db.clone(),
-            original.pricing_db.clone(),
-            &original,
-        )
-        .unwrap();
-        assert_eq!(roundtripped.providers[0].mode, ProviderMode::Monitor);
-    }
-
-    #[test]
-    fn config_to_payload_reports_a_parked_provider_as_not_enabled() {
-        let payload = config_to_payload(&cfg_with_mode(ProviderMode::Monitor));
-        assert_eq!(payload.providers[0].mode.as_deref(), Some("monitor"));
-        assert!(
-            !payload.providers[0].enabled,
-            "a client that only knows the legacy flag must not think a parked \
-             provider is serving traffic"
+    fn config_to_payload_reports_a_parked_credential_as_not_enabled() {
+        let cfg = cfg_with(
+            vec![credential(
+                "c",
+                ProviderKind::Anthropic,
+                ProviderMode::Monitor,
+            )],
+            vec![],
         );
+        let payload = config_to_payload(&cfg);
+        assert_eq!(payload.credentials[0].mode.as_deref(), Some("monitor"));
+        assert!(!payload.credentials[0].enabled);
     }
 
     #[test]
     fn a_payload_without_mode_still_honours_the_legacy_enabled_flag() {
-        let original = cfg_with_mode(ProviderMode::Enabled);
-        let mut payload = config_to_payload(&original);
-        // What a client predating `mode` sends when it turns a provider off.
-        payload.providers[0].mode = None;
-        payload.providers[0].enabled = false;
-
-        let roundtripped = payload_to_config(
-            payload,
-            original.proxy_db.clone(),
-            original.pricing_db.clone(),
-            &original,
-        )
-        .unwrap();
-
-        assert_eq!(roundtripped.providers[0].mode, ProviderMode::Disabled);
+        let cfg = cfg_with(
+            vec![credential(
+                "c",
+                ProviderKind::Anthropic,
+                ProviderMode::Enabled,
+            )],
+            vec![],
+        );
+        let mut payload = config_to_payload(&cfg);
+        payload.credentials[0].mode = None;
+        payload.credentials[0].enabled = false;
+        let restored = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap();
+        assert_eq!(restored.credentials[0].mode, ProviderMode::Disabled);
     }
 
     #[test]
     fn an_unknown_mode_is_rejected_instead_of_defaulting() {
-        let original = cfg_with_mode(ProviderMode::Enabled);
-        let mut payload = config_to_payload(&original);
-        payload.providers[0].mode = Some("paused".into());
+        let cfg = cfg_with(
+            vec![credential(
+                "c",
+                ProviderKind::Anthropic,
+                ProviderMode::Enabled,
+            )],
+            vec![],
+        );
+        let mut payload = config_to_payload(&cfg);
+        payload.credentials[0].mode = Some("paused".into());
+        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        assert!(format!("{err:?}").contains("paused"), "{err:?}");
+    }
 
-        let err = payload_to_config(
-            payload,
-            original.proxy_db.clone(),
-            original.pricing_db.clone(),
-            &original,
+    fn payload_with_a_referenced_credential() -> ConfigPayload {
+        let mut cfg = cfg_with(
+            vec![
+                credential("used", ProviderKind::Zai, ProviderMode::Enabled),
+                credential("free", ProviderKind::Zai, ProviderMode::Enabled),
+            ],
+            vec![ModelEntry {
+                name: "glm-*".into(),
+                strategy: Default::default(),
+                targets: vec![target("used")],
+            }],
+        );
+        cfg.quota = vec![QuotaRule {
+            provider: "used".into(),
+            window: "rolling:1h".into(),
+            max_requests: Some(1),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            warn_pct: 80,
+        }];
+        config_to_payload(&cfg)
+    }
+
+    #[test]
+    fn delete_of_a_referenced_credential_is_a_conflict_listing_offenders() {
+        let mut payload = payload_with_a_referenced_credential();
+        let err =
+            apply_patch(&mut payload, ConfigPatch::DeleteCredential("used".into())).unwrap_err();
+        match err {
+            ProxyError::Conflict(msg) => {
+                assert!(msg.contains("model 'glm-*'"), "{msg}");
+                assert!(msg.contains("quota rule 0"), "{msg}");
+            }
+            other => panic!("expected Conflict, got {other:?}"),
+        }
+        assert_eq!(payload.credentials.len(), 2);
+
+        apply_patch(&mut payload, ConfigPatch::DeleteCredential("free".into())).unwrap();
+        assert_eq!(payload.credentials.len(), 1);
+    }
+
+    #[test]
+    fn rename_of_a_referenced_credential_is_a_conflict() {
+        let mut payload = payload_with_a_referenced_credential();
+        let mut renamed = payload.credentials[0].clone();
+        renamed.name = "other".into();
+        let err = apply_patch(
+            &mut payload,
+            ConfigPatch::UpdateCredential {
+                name: "used".into(),
+                req: CredentialUpdateRequest {
+                    credential: renamed,
+                    keep_stored_auth: false,
+                },
+            },
         )
         .unwrap_err();
+        assert!(matches!(err, ProxyError::Conflict(_)), "{err:?}");
+    }
 
-        assert!(
-            format!("{err:?}").contains("paused"),
-            "the error should quote the bad value, got: {err:?}"
-        );
+    #[test]
+    fn settings_patch_updates_router_and_affinity_only_when_given() {
+        let mut payload = payload_with_a_referenced_credential();
+        let before_affinity = payload.affinity.clone();
+        apply_patch(
+            &mut payload,
+            ConfigPatch::Settings(SettingsPayload {
+                port: 9,
+                proxy_db: None,
+                pricing_db: None,
+                affinity: None,
+                router: Some(RouterSettingsPayload {
+                    num_retries: 4,
+                    request_timeout_secs: None,
+                }),
+            }),
+        )
+        .unwrap();
+        assert_eq!(payload.port, 9);
+        assert_eq!(payload.router.num_retries, 4);
+        assert_eq!(payload.affinity, before_affinity);
     }
 
     // --- GetAccountUsage tests ---
@@ -2402,31 +2162,29 @@ mod tests {
             }
         }
 
-        fn patch_provider(name: &str, auth: AuthConfig) -> ProviderConfig {
-            ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
+        fn patch_credential(name: &str, auth: AuthConfig) -> CredentialConfig {
+            CredentialConfig {
                 name: name.into(),
+                mode: ProviderMode::Enabled,
                 kind: ProviderKind::Anthropic,
                 auth,
                 anthropic_base_url: Some("https://example.invalid".into()),
                 openai_base_url: None,
-                thinking_mode: crate::config::ThinkingMode::SplitOnly,
                 format_mode: crate::config::FormatMode::Both,
+                thinking_mode: crate::config::ThinkingMode::SplitOnly,
                 max_concurrent: None,
                 sanitize_empty_tools: false,
-                mode: ProviderMode::Enabled,
-                model_formats: None,
             }
         }
 
+        /// Credentials `a` (OAuth, named by model `*`) and `b` (API key, unused).
         fn patch_fixture() -> (Arc<RwLock<Config>>, Arc<CountingRepo>, PatchConfig) {
             let cfg = Config {
                 port: 8787,
                 proxy_db: PathBuf::from("/tmp/proxy.db"),
                 pricing_db: PathBuf::from("/tmp/pricing.db"),
-                providers: vec![
-                    patch_provider(
+                credentials: vec![
+                    patch_credential(
                         "a",
                         AuthConfig::AnthropicOAuth {
                             access_token: "A".into(),
@@ -2434,20 +2192,15 @@ mod tests {
                             expires_at_ms: 1,
                         },
                     ),
-                    patch_provider("b", AuthConfig::ApiKey { value: "kb".into() }),
+                    patch_credential("b", AuthConfig::ApiKey { value: "kb".into() }),
                 ],
-                routing: vec![RoutingRule {
-                    match_spec: MatchSpec {
-                        model: Some("*".into()),
-                    },
-                    provider: "a".into(),
-                    fallback: vec![],
+                models: vec![ModelEntry {
+                    name: "*".into(),
                     strategy: Default::default(),
-                    priority: None,
+                    targets: vec![target("a")],
                 }],
                 affinity: Default::default(),
                 quota: vec![],
-                models: vec![],
                 router: Default::default(),
             };
             let http = reqwest::Client::new();
@@ -2478,226 +2231,176 @@ mod tests {
             }
         }
 
+        fn conflict(err: ProxyError) -> String {
+            match err {
+                ProxyError::Conflict(m) => m,
+                other => panic!("expected Conflict, got {other:?}"),
+            }
+        }
+
+        fn update(name: &str, credential: CredentialPayload, keep: bool) -> ConfigPatch {
+            ConfigPatch::UpdateCredential {
+                name: name.into(),
+                req: CredentialUpdateRequest {
+                    credential,
+                    keep_stored_auth: keep,
+                },
+            }
+        }
+
         #[test]
-        fn update_provider_keeps_tokens_refreshed_after_client_read() {
+        fn update_credential_keeps_tokens_refreshed_after_client_read() {
             let (config, repo, uc) = patch_fixture();
             let stale = snapshot(&config);
-            {
-                let mut cfg = config.write().unwrap();
-                cfg.providers[0].auth = AuthConfig::AnthropicOAuth {
-                    access_token: "B".into(),
-                    refresh_token: "R2".into(),
-                    expires_at_ms: 2,
-                };
-            }
-            let mut provider = stale.providers[0].clone();
-            provider.thinking_level = Some("high".into());
+            config.write().unwrap().credentials[0].auth = AuthConfig::AnthropicOAuth {
+                access_token: "B".into(),
+                refresh_token: "R2".into(),
+                expires_at_ms: 2,
+            };
+            let mut credential = stale.credentials[0].clone();
+            credential.max_concurrent = Some(3);
 
-            uc.execute(ConfigPatch::UpdateProvider {
-                name: "a".into(),
-                req: ProviderUpdateRequest {
-                    provider,
-                    keep_stored_auth: true,
-                },
-            })
-            .unwrap();
+            uc.execute(update("a", credential, true)).unwrap();
 
             let cfg = config.read().unwrap();
-            match &cfg.providers[0].auth {
+            match &cfg.credentials[0].auth {
                 AuthConfig::AnthropicOAuth { access_token, .. } => assert_eq!(access_token, "B"),
                 other => panic!("unexpected auth {other:?}"),
             }
-            assert_eq!(
-                cfg.providers[0].thinking_level,
-                crate::config::ThinkingLevel::High
-            );
+            assert_eq!(cfg.credentials[0].max_concurrent, Some(3));
             assert_eq!(repo.save_count(), 1);
         }
 
         #[test]
-        fn update_provider_replaces_auth_when_not_keeping() {
+        fn update_credential_replaces_auth_when_not_keeping() {
             let (config, _repo, uc) = patch_fixture();
-            let mut provider = snapshot(&config).providers[0].clone();
-            provider.auth = AuthPayload::ApiKey {
+            let mut credential = snapshot(&config).credentials[0].clone();
+            credential.auth = AuthPayload::ApiKey {
                 value: "new".into(),
             };
-
-            uc.execute(ConfigPatch::UpdateProvider {
-                name: "a".into(),
-                req: ProviderUpdateRequest {
-                    provider,
-                    keep_stored_auth: false,
-                },
-            })
-            .unwrap();
-
-            match &config.read().unwrap().providers[0].auth {
+            uc.execute(update("a", credential, false)).unwrap();
+            match &config.read().unwrap().credentials[0].auth {
                 AuthConfig::ApiKey { value } => assert_eq!(value, "new"),
                 other => panic!("unexpected auth {other:?}"),
             }
         }
 
         #[test]
-        fn create_provider_rejects_duplicate_name() {
+        fn update_credential_with_new_auth_type_replaces_even_when_keeping() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut credential = snapshot(&config).credentials[0].clone();
+            credential.auth = AuthPayload::ApiKey {
+                value: "switched".into(),
+            };
+            uc.execute(update("a", credential, true)).unwrap();
+            match &config.read().unwrap().credentials[0].auth {
+                AuthConfig::ApiKey { value } => assert_eq!(value, "switched"),
+                other => panic!("unexpected auth {other:?}"),
+            }
+        }
+
+        #[test]
+        fn create_credential_rejects_duplicate_name() {
             let (config, repo, uc) = patch_fixture();
-            let dup = snapshot(&config).providers[1].clone();
-            let err = uc.execute(ConfigPatch::CreateProvider(dup)).unwrap_err();
-            assert!(bad_request(err).contains("already exists"));
+            let dup = snapshot(&config).credentials[1].clone();
+            let err = uc.execute(ConfigPatch::CreateCredential(dup)).unwrap_err();
+            assert!(conflict(err).contains("already exists"));
             assert_eq!(repo.save_count(), 0);
         }
 
         #[test]
-        fn create_provider_appends() {
+        fn create_credential_appends() {
             let (config, repo, uc) = patch_fixture();
-            let mut fresh = snapshot(&config).providers[1].clone();
+            let mut fresh = snapshot(&config).credentials[1].clone();
             fresh.name = "c".into();
-            let out = uc.execute(ConfigPatch::CreateProvider(fresh)).unwrap();
-            assert_eq!(out.providers.len(), 3);
-            assert_eq!(config.read().unwrap().providers[2].name, "c");
+            let out = uc.execute(ConfigPatch::CreateCredential(fresh)).unwrap();
+            assert_eq!(out.credentials.len(), 3);
+            assert_eq!(config.read().unwrap().credentials[2].name, "c");
             assert_eq!(repo.save_count(), 1);
         }
 
         #[test]
-        fn update_provider_rejects_rename() {
-            let (config, _repo, uc) = patch_fixture();
-            let mut provider = snapshot(&config).providers[0].clone();
-            provider.name = "b".into();
-            let err = uc
-                .execute(ConfigPatch::UpdateProvider {
-                    name: "a".into(),
-                    req: ProviderUpdateRequest {
-                        provider,
-                        keep_stored_auth: true,
-                    },
-                })
-                .unwrap_err();
-            assert!(bad_request(err).contains("rename"));
+        fn renaming_a_referenced_credential_is_a_conflict() {
+            let (config, repo, uc) = patch_fixture();
+            let mut credential = snapshot(&config).credentials[0].clone();
+            credential.name = "renamed".into();
+            let msg = conflict(uc.execute(update("a", credential, true)).unwrap_err());
+            assert!(msg.contains("model '*'"), "{msg}");
+            assert_eq!(config.read().unwrap().credentials[0].name, "a");
+            assert_eq!(repo.save_count(), 0);
         }
 
         #[test]
-        fn update_unknown_provider_is_rejected() {
+        fn renaming_onto_an_existing_name_is_rejected() {
             let (config, _repo, uc) = patch_fixture();
-            let mut provider = snapshot(&config).providers[0].clone();
-            provider.name = "zzz".into();
-            let err = uc
-                .execute(ConfigPatch::UpdateProvider {
-                    name: "zzz".into(),
-                    req: ProviderUpdateRequest {
-                        provider,
-                        keep_stored_auth: false,
-                    },
-                })
-                .unwrap_err();
+            let mut credential = snapshot(&config).credentials[1].clone();
+            credential.name = "a".into();
+            let err = uc.execute(update("b", credential, true)).unwrap_err();
+            assert!(conflict(err).contains("already exists"));
+        }
+
+        #[test]
+        fn renaming_an_unreferenced_credential_succeeds() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut credential = snapshot(&config).credentials[1].clone();
+            credential.name = "b2".into();
+            uc.execute(update("b", credential, true)).unwrap();
+            assert_eq!(config.read().unwrap().credentials[1].name, "b2");
+        }
+
+        #[test]
+        fn update_unknown_credential_is_rejected() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut credential = snapshot(&config).credentials[0].clone();
+            credential.name = "zzz".into();
+            let err = uc.execute(update("zzz", credential, false)).unwrap_err();
             assert!(bad_request(err).contains("not found"));
         }
 
         #[test]
-        fn delete_referenced_provider_is_rejected() {
+        fn delete_credential_named_by_a_model_is_a_conflict() {
             let (config, repo, uc) = patch_fixture();
-            let err = uc
-                .execute(ConfigPatch::DeleteProvider("a".into()))
-                .unwrap_err();
-            let msg = bad_request(err);
-            assert!(msg.contains("referenced by routing rule"), "{msg}");
-            let cfg = config.read().unwrap();
-            assert_eq!(cfg.providers.len(), 2);
+            let msg = conflict(
+                uc.execute(ConfigPatch::DeleteCredential("a".into()))
+                    .unwrap_err(),
+            );
+            assert_eq!(msg, "cannot delete credential 'a': referenced by model '*'");
+            assert_eq!(config.read().unwrap().credentials.len(), 2);
             assert_eq!(repo.save_count(), 0);
         }
 
         #[test]
-        fn delete_provider_referenced_as_fallback_is_rejected() {
+        fn delete_credential_named_by_quota_is_a_conflict() {
             let (config, repo, uc) = patch_fixture();
-            {
-                let mut cfg = config.write().unwrap();
-                cfg.routing[0].fallback = vec!["b".into()];
-            }
-            let err = uc
-                .execute(ConfigPatch::DeleteProvider("b".into()))
-                .unwrap_err();
-            let msg = bad_request(err);
-            assert!(msg.contains("referenced by routing rule"), "{msg}");
-            assert_eq!(config.read().unwrap().providers.len(), 2);
+            config.write().unwrap().quota = vec![crate::config::QuotaRule {
+                provider: "b".into(),
+                window: "daily".into(),
+                max_requests: Some(10),
+                max_input_tokens: None,
+                max_output_tokens: None,
+                warn_pct: 80,
+            }];
+            let msg = conflict(
+                uc.execute(ConfigPatch::DeleteCredential("b".into()))
+                    .unwrap_err(),
+            );
+            assert_eq!(
+                msg,
+                "cannot delete credential 'b': referenced by quota rule 0"
+            );
+            assert_eq!(config.read().unwrap().credentials.len(), 2);
             assert_eq!(repo.save_count(), 0);
         }
 
         #[test]
-        fn delete_provider_referenced_by_quota_is_rejected() {
+        fn delete_unreferenced_credential_succeeds() {
             let (config, repo, uc) = patch_fixture();
-            {
-                let mut cfg = config.write().unwrap();
-                cfg.quota = vec![crate::config::QuotaRule {
-                    provider: "b".into(),
-                    window: "daily".into(),
-                    max_requests: Some(10),
-                    max_input_tokens: None,
-                    max_output_tokens: None,
-                    warn_pct: 80,
-                }];
-            }
-            let err = uc
-                .execute(ConfigPatch::DeleteProvider("b".into()))
-                .unwrap_err();
-            let msg = bad_request(err);
-            assert_eq!(msg, "provider 'b' is referenced by quota rule 0");
-            assert_eq!(config.read().unwrap().providers.len(), 2);
-            assert_eq!(repo.save_count(), 0);
-        }
-
-        #[test]
-        fn update_provider_with_empty_same_type_secret_keeps_stored_auth() {
-            let (config, _repo, uc) = patch_fixture();
-            let snap = snapshot(&config);
-            let mut oauth = snap.providers[0].clone();
-            oauth.auth = AuthPayload::AnthropicOAuth {
-                access_token: String::new(),
-                refresh_token: String::new(),
-                expires_at_ms: 0,
-            };
-            let mut api_key = snap.providers[1].clone();
-            api_key.auth = AuthPayload::ApiKey {
-                value: String::new(),
-            };
-            for (name, provider) in [("a", oauth), ("b", api_key)] {
-                uc.execute(ConfigPatch::UpdateProvider {
-                    name: name.into(),
-                    req: ProviderUpdateRequest {
-                        provider,
-                        keep_stored_auth: true,
-                    },
-                })
+            uc.execute(ConfigPatch::DeleteCredential("b".into()))
                 .unwrap();
-            }
             let cfg = config.read().unwrap();
-            assert!(matches!(
-                &cfg.providers[0].auth,
-                AuthConfig::AnthropicOAuth { access_token, refresh_token, expires_at_ms: 1 }
-                    if access_token == "A" && refresh_token == "R"
-            ));
-            assert!(matches!(
-                &cfg.providers[1].auth,
-                AuthConfig::ApiKey { value } if value == "kb"
-            ));
-        }
-
-        #[test]
-        fn update_provider_with_new_auth_type_replaces_even_when_keeping() {
-            let (config, _repo, uc) = patch_fixture();
-            let mut provider = snapshot(&config).providers[0].clone();
-            provider.auth = AuthPayload::ApiKey {
-                value: "switched".into(),
-            };
-            uc.execute(ConfigPatch::UpdateProvider {
-                name: "a".into(),
-                req: ProviderUpdateRequest {
-                    provider,
-                    keep_stored_auth: true,
-                },
-            })
-            .unwrap();
-            match &config.read().unwrap().providers[0].auth {
-                AuthConfig::ApiKey { value } => assert_eq!(value, "switched"),
-                other => panic!("unexpected auth {other:?}"),
-            }
+            assert_eq!(cfg.credentials.len(), 1);
+            assert_eq!(cfg.credentials[0].name, "a");
+            assert_eq!(repo.save_count(), 1);
         }
 
         #[test]
@@ -2708,131 +2411,26 @@ mod tests {
                     port: 8787,
                     proxy_db: Some("/tmp/other-proxy.db".into()),
                     pricing_db: Some("/tmp/other-pricing.db".into()),
+                    affinity: None,
+                    router: None,
                 }))
                 .unwrap();
             assert_eq!(out.proxy_db.as_deref(), Some("/tmp/other-proxy.db"));
-            assert_eq!(out.pricing_db.as_deref(), Some("/tmp/other-pricing.db"));
             let cfg = config.read().unwrap();
-            assert_eq!(cfg.proxy_db, PathBuf::from("/tmp/other-proxy.db"));
             assert_eq!(cfg.pricing_db, PathBuf::from("/tmp/other-pricing.db"));
         }
 
         #[test]
-        fn delete_unreferenced_provider_succeeds() {
-            let (config, repo, uc) = patch_fixture();
-            uc.execute(ConfigPatch::DeleteProvider("b".into())).unwrap();
-            let cfg = config.read().unwrap();
-            assert_eq!(cfg.providers.len(), 1);
-            assert_eq!(cfg.providers[0].name, "a");
-            assert_eq!(repo.save_count(), 1);
-        }
-
-        #[test]
-        fn routing_patch_leaves_providers_untouched() {
+        fn settings_patch_sets_router_and_affinity_and_keeps_them_when_absent() {
             let (config, _repo, uc) = patch_fixture();
-            let before = snapshot(&config);
-            let mut routing = before.routing.clone();
-            routing[0].r#match.model = Some("claude-*".into());
-            routing[0].fallback = vec!["b".into()];
-
-            uc.execute(ConfigPatch::Routing(RoutingSectionPayload {
-                routing,
-                affinity: AffinityPayload {
+            uc.execute(ConfigPatch::Settings(SettingsPayload {
+                port: 8787,
+                proxy_db: None,
+                pricing_db: None,
+                affinity: Some(AffinityPayload {
                     enabled: false,
                     headers: vec!["x-session-id".into()],
-                },
-                router: None,
-            }))
-            .unwrap();
-
-            let after = snapshot(&config);
-            assert_eq!(after.providers, before.providers);
-            assert_eq!(after.routing[0].r#match.model.as_deref(), Some("claude-*"));
-            assert_eq!(after.routing[0].fallback, vec!["b".to_string()]);
-            assert!(!after.affinity.enabled);
-        }
-
-        fn smart_alias(provider: &str) -> ModelAliasPayload {
-            ModelAliasPayload {
-                name: "smart".into(),
-                strategy: RoutingStrategyPayload::RoundRobin,
-                targets: vec![ModelTargetPayload {
-                    provider: provider.into(),
-                    model: "claude-sonnet-4".into(),
-                }],
-            }
-        }
-
-        #[test]
-        fn models_patch_replaces_models() {
-            let (config, repo, uc) = patch_fixture();
-            let out = uc
-                .execute(ConfigPatch::Models(ModelsSectionPayload {
-                    models: vec![smart_alias("b")],
-                }))
-                .unwrap();
-            assert_eq!(out.models, Some(vec![smart_alias("b")]));
-            let cfg = config.read().unwrap();
-            assert_eq!(cfg.models.len(), 1);
-            assert_eq!(cfg.models[0].strategy, RoutingStrategy::RoundRobin);
-            assert_eq!(cfg.models[0].targets[0].provider, "b");
-            assert_eq!(repo.save_count(), 1);
-        }
-
-        #[test]
-        fn models_patch_with_unknown_provider_is_rejected() {
-            let (config, repo, uc) = patch_fixture();
-            let err = uc
-                .execute(ConfigPatch::Models(ModelsSectionPayload {
-                    models: vec![smart_alias("ghost")],
-                }))
-                .unwrap_err();
-            assert!(bad_request(err).contains("unknown provider 'ghost'"));
-            assert!(config.read().unwrap().models.is_empty());
-            assert_eq!(repo.save_count(), 0);
-        }
-
-        #[test]
-        fn delete_provider_referenced_by_alias_is_rejected() {
-            let (config, repo, uc) = patch_fixture();
-            uc.execute(ConfigPatch::Models(ModelsSectionPayload {
-                models: vec![smart_alias("b")],
-            }))
-            .unwrap();
-            let err = uc
-                .execute(ConfigPatch::DeleteProvider("b".into()))
-                .unwrap_err();
-            let msg = bad_request(err);
-            assert!(msg.contains("referenced by model 'smart'"), "{msg}");
-            assert_eq!(config.read().unwrap().providers.len(), 2);
-            assert_eq!(repo.save_count(), 1);
-        }
-
-        #[test]
-        fn config_put_round_trips_models() {
-            let (config, _repo, uc) = patch_fixture();
-            uc.execute(ConfigPatch::Models(ModelsSectionPayload {
-                models: vec![smart_alias("a")],
-            }))
-            .unwrap();
-            let payload = snapshot(&config);
-            let back = payload_to_config(
-                payload.clone(),
-                PathBuf::from("/tmp/p"),
-                PathBuf::from("/tmp/q"),
-                &config.read().unwrap(),
-            )
-            .unwrap();
-            assert_eq!(back.models, config.read().unwrap().models);
-        }
-
-        #[test]
-        fn routing_patch_sets_router_settings_and_keeps_them_when_absent() {
-            let (config, _repo, uc) = patch_fixture();
-            let before = snapshot(&config);
-            uc.execute(ConfigPatch::Routing(RoutingSectionPayload {
-                routing: before.routing.clone(),
-                affinity: before.affinity.clone(),
+                }),
                 router: Some(RouterSettingsPayload {
                     num_retries: 2,
                     request_timeout_secs: Some(30),
@@ -2840,36 +2438,33 @@ mod tests {
             }))
             .unwrap();
             let after = snapshot(&config);
-            assert_eq!(
-                after.router,
-                Some(RouterSettingsPayload {
-                    num_retries: 2,
-                    request_timeout_secs: Some(30),
-                })
-            );
-            assert_eq!(config.read().unwrap().router.num_retries, 2);
+            assert_eq!(after.router.num_retries, 2);
+            assert!(!after.affinity.enabled);
 
-            uc.execute(ConfigPatch::Routing(RoutingSectionPayload {
-                routing: before.routing.clone(),
-                affinity: before.affinity.clone(),
+            uc.execute(ConfigPatch::Settings(SettingsPayload {
+                port: 8787,
+                proxy_db: None,
+                pricing_db: None,
+                affinity: None,
                 router: None,
             }))
             .unwrap();
-            assert_eq!(
-                snapshot(&config).router.unwrap().num_retries,
-                2,
-                "absent keeps current"
-            );
+            let again = snapshot(&config);
+            assert_eq!(again.router.num_retries, 2, "absent keeps current");
+            assert!(!again.affinity.enabled, "absent keeps current");
+            assert_eq!(again.credentials, after.credentials);
+            assert_eq!(again.models, after.models);
         }
 
         #[test]
-        fn routing_patch_rejects_out_of_range_router_settings() {
-            let (config, repo, uc) = patch_fixture();
-            let before = snapshot(&config);
+        fn settings_patch_rejects_out_of_range_router_settings() {
+            let (_config, repo, uc) = patch_fixture();
             let err = uc
-                .execute(ConfigPatch::Routing(RoutingSectionPayload {
-                    routing: before.routing,
-                    affinity: before.affinity,
+                .execute(ConfigPatch::Settings(SettingsPayload {
+                    port: 8787,
+                    proxy_db: None,
+                    pricing_db: None,
+                    affinity: None,
                     router: Some(RouterSettingsPayload {
                         num_retries: 9,
                         request_timeout_secs: None,
@@ -2880,44 +2475,47 @@ mod tests {
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn full_config_put_without_models_or_router_keeps_them() {
-            // An older client (e.g. a proxy-tui built before aliases existed)
-            // PUTs a whole config without these fields; they must survive.
-            let (config, _repo, uc) = patch_fixture();
-            uc.execute(ConfigPatch::Models(ModelsSectionPayload {
-                models: vec![smart_alias("a")],
-            }))
-            .unwrap();
-            config.write().unwrap().router.num_retries = 2;
-            let mut old_client: serde_json::Value =
-                serde_json::to_value(snapshot(&config)).unwrap();
-            old_client.as_object_mut().unwrap().remove("models");
-            old_client.as_object_mut().unwrap().remove("router");
-            let payload: ConfigPayload = serde_json::from_value(old_client).unwrap();
-
-            let cfg = config.read().unwrap().clone();
-            let back =
-                payload_to_config(payload, cfg.proxy_db.clone(), cfg.pricing_db.clone(), &cfg)
-                    .unwrap();
-            assert_eq!(back.models, cfg.models);
-            assert_eq!(back.router.num_retries, 2);
+        fn smart(credential: &str) -> ModelEntryPayload {
+            ModelEntryPayload {
+                name: "smart".into(),
+                strategy: RoutingStrategyPayload::RoundRobin,
+                targets: vec![ModelTargetPayload {
+                    credential: credential.into(),
+                    model: "claude-sonnet-4".into(),
+                    thinking_level: Some("unset".into()),
+                    thinking_force: false,
+                    format: None,
+                }],
+            }
         }
 
         #[test]
-        fn full_config_put_with_empty_models_clears_them() {
-            let (config, _repo, uc) = patch_fixture();
-            uc.execute(ConfigPatch::Models(ModelsSectionPayload {
-                models: vec![smart_alias("a")],
-            }))
-            .unwrap();
-            let mut payload = snapshot(&config);
-            payload.models = Some(vec![]);
-            let cfg = config.read().unwrap().clone();
-            let back =
-                payload_to_config(payload, cfg.proxy_db.clone(), cfg.pricing_db.clone(), &cfg)
-                    .unwrap();
-            assert!(back.models.is_empty());
+        fn models_patch_replaces_the_whole_list() {
+            let (config, repo, uc) = patch_fixture();
+            let out = uc
+                .execute(ConfigPatch::Models(ModelsSectionPayload {
+                    models: vec![smart("b")],
+                }))
+                .unwrap();
+            assert_eq!(out.models, vec![smart("b")]);
+            let cfg = config.read().unwrap();
+            assert_eq!(cfg.models.len(), 1);
+            assert_eq!(cfg.models[0].strategy, RoutingStrategy::RoundRobin);
+            assert_eq!(cfg.models[0].targets[0].credential, "b");
+            assert_eq!(repo.save_count(), 1);
+        }
+
+        #[test]
+        fn models_patch_with_unknown_credential_is_rejected() {
+            let (config, repo, uc) = patch_fixture();
+            let err = uc
+                .execute(ConfigPatch::Models(ModelsSectionPayload {
+                    models: vec![smart("ghost")],
+                }))
+                .unwrap_err();
+            assert!(bad_request(err).contains("unknown credential 'ghost'"));
+            assert_eq!(config.read().unwrap().models.len(), 1);
+            assert_eq!(repo.save_count(), 0);
         }
 
         #[test]
@@ -2937,28 +2535,6 @@ mod tests {
             let cfg = config.read().unwrap();
             assert_eq!(cfg.quota.len(), 1);
             assert_eq!(cfg.quota[0].max_requests, Some(10));
-        }
-
-        #[test]
-        fn settings_patch_updates_port_only() {
-            let (config, _repo, uc) = patch_fixture();
-            let before = snapshot(&config);
-            let out = uc
-                .execute(ConfigPatch::Settings(SettingsPayload {
-                    port: 9999,
-                    proxy_db: None,
-                    pricing_db: None,
-                }))
-                .unwrap();
-            assert_eq!(out.port, 9999);
-            let after = snapshot(&config);
-            assert_eq!(after.port, 9999);
-            assert_eq!(after.providers, before.providers);
-            assert_eq!(after.proxy_db, before.proxy_db);
-            assert_eq!(after.pricing_db, before.pricing_db);
-            assert_eq!(after.routing.len(), before.routing.len());
-            assert_eq!(after.quota, before.quota);
-            assert_eq!(after.affinity, before.affinity);
         }
 
         #[test]

@@ -799,8 +799,8 @@ mod tests {
     /// Codex needs a default because its backend requires the field; a plain
     /// Responses gateway does not, and inventing one would put a prompt the
     /// client never wrote in front of the model — visible nowhere in config,
-    /// and applied only to the models a `model_formats` rule happens to send
-    /// down this path.
+    /// and applied only to the models a model target's `format` happens to
+    /// send down this path.
     #[test]
     fn vanilla_dialect_omits_instructions_without_a_system_message() {
         let out = translate_request(&chat(), &ResponsesDialect::vanilla()).unwrap();

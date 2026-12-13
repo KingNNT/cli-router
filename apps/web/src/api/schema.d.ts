@@ -36,6 +36,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/credential-kinds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["credential_kinds_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["create_credential_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/credentials/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_credential_handler"];
+        post?: never;
+        delete: operations["delete_credential_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/credentials/{name}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["test_credential_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/models": {
         parameters: {
             query?: never;
@@ -148,70 +212,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/provider-kinds": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["provider_kinds_handler"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/providers": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["create_provider_handler"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/providers/{name}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["update_provider_handler"];
-        post?: never;
-        delete: operations["delete_provider_handler"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/providers/{name}/test": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["test_provider_handler"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/admin/quota": {
         parameters: {
             query?: never;
@@ -253,22 +253,6 @@ export interface paths {
         };
         get: operations["recent_handler"];
         put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/routing": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["update_routing_handler"];
         post?: never;
         delete?: never;
         options?: never;
@@ -519,7 +503,7 @@ export interface components {
         CompleteOAuthRequest: {
             /** @description The `code` value from the redirect URL (everything before `#`). */
             code: string;
-            provider_name: string;
+            credential_name: string;
             state_id: string;
         };
         /** @description `POST /admin/oauth/anthropic/complete` response. */
@@ -545,19 +529,17 @@ export interface components {
          */
         ConfigPayload: {
             affinity?: components["schemas"]["AffinityPayload"];
-            /**
-             * @description Model aliases, in lookup order. Absent (`null`) on a write keeps the
-             *     current aliases, so a client that predates the field cannot wipe them.
-             */
-            models?: components["schemas"]["ModelAliasPayload"][] | null;
+            /** @description Upstream accounts and keys, in list order. */
+            credentials?: components["schemas"]["CredentialPayload"][];
+            /** @description Model names clients can request, in resolution order for wildcards. */
+            models?: components["schemas"]["ModelEntryPayload"][];
             /** Format: int32 */
             port: number;
             pricing_db?: string | null;
-            providers?: components["schemas"]["ProviderPayload"][];
             proxy_db?: string | null;
             quota?: components["schemas"]["QuotaPayload"][];
-            router?: null | components["schemas"]["RouterSettingsPayload"];
-            routing?: components["schemas"]["RoutingRulePayload"][];
+            /** @description Retries and per-attempt timeout for upstream calls. */
+            router?: components["schemas"]["RouterSettingsPayload"];
         };
         /** @description Request body for `POST /v1/messages/count_tokens`. */
         CountTokensRequest: {
@@ -567,6 +549,87 @@ export interface components {
             model: string;
             /** @description System prompt (included in count). */
             system?: string | null;
+        };
+        CredentialKindInfo: {
+            /** @description `AuthPayload` `type` tags this kind accepts. */
+            auth_types: string[];
+            default_anthropic_base_url?: string | null;
+            default_openai_base_url?: string | null;
+            /** @description Wire value for `CredentialPayload.kind`. */
+            kind: string;
+            /** @description Human-readable name. */
+            label: string;
+            /**
+             * @description Interactive sign-in flow the admin API offers for this kind:
+             *     `anthropic_oauth` (`/admin/oauth/anthropic/*`), `openai_oauth`
+             *     (`/admin/oauth/openai/*`) or `muse_device` (`/admin/oauth/muse/*`).
+             */
+            login_flow?: string | null;
+            /**
+             * @description Model entries a client may offer when adding models for a credential
+             *     of this kind. Seeds only; the stored model list is what routes.
+             */
+            suggested_models: components["schemas"]["SuggestedModel"][];
+            /** @description Default model for the credential connectivity test. */
+            suggested_test_model?: string | null;
+            supports_format_mode: boolean;
+            supports_sanitize_empty_tools: boolean;
+            supports_thinking_mode: boolean;
+            /**
+             * @description `ModelTargetPayload.thinking_level` values a target on this kind may
+             *     use, besides `unset` (always valid).
+             */
+            thinking_levels: string[];
+        };
+        /**
+         * @description `GET /admin/credential-kinds` — one entry per credential kind, in the
+         *     proxy's declaration order. Clients render the credential form from this
+         *     instead of keeping their own per-kind rules.
+         */
+        CredentialKindsResponse: {
+            kinds: components["schemas"]["CredentialKindInfo"][];
+        };
+        /** @description One upstream account or key. */
+        CredentialPayload: {
+            anthropic_base_url?: string | null;
+            auth?: components["schemas"]["AuthPayload"];
+            /**
+             * @description Two-state flag. The daemon writes it as `mode == enabled` and only
+             *     reads it when `mode` is absent.
+             */
+            enabled?: boolean;
+            /**
+             * @description Which configured endpoint(s) the proxy may use: `both` (default),
+             *     `anthropic`, or `openai`. Pinning one format makes the proxy translate
+             *     clients that speak the other.
+             */
+            format_mode?: string | null;
+            kind: string;
+            /**
+             * @description Max in-flight requests through this credential, shared by every model
+             *     target naming it.
+             */
+            max_concurrent?: number | null;
+            /**
+             * @description How far this credential participates: `enabled` | `monitor` |
+             *     `disabled`. `monitor` keeps reporting account usage while never being
+             *     routed to. Absent means the daemon falls back to `enabled` below.
+             */
+            mode?: string | null;
+            name: string;
+            openai_base_url?: string | null;
+            sanitize_empty_tools?: boolean | null;
+            /** @description MiniMax: `split_only` (default) or `strip_all`. */
+            thinking_mode?: string | null;
+        };
+        /**
+         * @description Body of a single-credential update. With `keep_stored_auth`, the server
+         *     keeps the auth it currently holds and ignores `credential.auth`, so a stale
+         *     client copy can't overwrite tokens refreshed in the background.
+         */
+        CredentialUpdateRequest: {
+            credential: components["schemas"]["CredentialPayload"];
+            keep_stored_auth?: boolean;
         };
         DailyUsageRow: {
             /** Format: int64 */
@@ -593,18 +656,6 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
         };
-        MatchPayload: {
-            model?: string | null;
-        };
-        /**
-         * @description A model alias: clients request `name`, the router serves it from
-         *     `targets` using `strategy` (failover in order, or round-robin).
-         */
-        ModelAliasPayload: {
-            name: string;
-            strategy?: components["schemas"]["RoutingStrategyPayload"];
-            targets: components["schemas"]["ModelTargetPayload"][];
-        };
         /** @description Per-model usage breakdown item. */
         ModelBreakdownItemDto: {
             /** Format: int64 */
@@ -615,10 +666,38 @@ export interface components {
             /** Format: int64 */
             tokens: number;
         };
-        /** @description One target of a model alias: the provider and the model sent to it. */
+        /**
+         * @description A model name clients can request (exact, or a glob such as `minimax-*`),
+         *     served from `targets` using `strategy` (failover in order, or round-robin).
+         */
+        ModelEntryPayload: {
+            name: string;
+            strategy?: components["schemas"]["RoutingStrategyPayload"];
+            targets: components["schemas"]["ModelTargetPayload"][];
+        };
+        /**
+         * @description One target of a model entry: the credential, the upstream model sent to
+         *     it, and how that model is driven.
+         */
         ModelTargetPayload: {
+            credential: string;
+            /**
+             * @description Forces the wire format: `anthropic` | `openai` | `responses`. Absent
+             *     lets the credential's URLs and `format_mode` decide.
+             */
+            format?: string | null;
+            /** @description Upstream model name. `*` passes the client's requested name through. */
             model: string;
-            provider: string;
+            /**
+             * @description When true the level overrides a value the client sent; when false it
+             *     only fills in what the client omitted.
+             */
+            thinking_force?: boolean;
+            /**
+             * @description One of the credential kind's `thinking_levels`, or `unset`. Absent or
+             *     empty means `unset`.
+             */
+            thinking_level?: string | null;
         };
         ModelUsageDto: {
             model_breakdown?: components["schemas"]["ModelBreakdownItemDto"][];
@@ -651,9 +730,9 @@ export interface components {
             /** Format: int64 */
             requests: number;
         };
-        /** @description Model aliases section of the config (`PUT /admin/models`). */
+        /** @description The model list (`PUT /admin/models` replaces it whole). */
         ModelsSectionPayload: {
-            models: components["schemas"]["ModelAliasPayload"][];
+            models: components["schemas"]["ModelEntryPayload"][];
         };
         /** @description A single message in an OpenAI chat conversation. */
         OpenAIChatMessage: {
@@ -695,95 +774,6 @@ export interface components {
             provider: string;
             status: components["schemas"]["ProviderUsageStatus"];
             windows: components["schemas"]["UsageWindowDto"][];
-        };
-        ProviderKindInfo: {
-            /** @description `AuthPayload` `type` tags this kind accepts. */
-            auth_types: string[];
-            default_anthropic_base_url?: string | null;
-            default_openai_base_url?: string | null;
-            /** @description Wire value for `ProviderPayload.kind`. */
-            kind: string;
-            /** @description Human-readable name. */
-            label: string;
-            /**
-             * @description Interactive sign-in flow the admin API offers for this kind:
-             *     `anthropic_oauth` (`/admin/oauth/anthropic/*`), `openai_oauth`
-             *     (`/admin/oauth/openai/*`) or `muse_device` (`/admin/oauth/muse/*`).
-             */
-            login_flow?: string | null;
-            /** @description Prefill for `ProviderPayload.model_formats` on a new provider. */
-            preset_model_formats?: string | null;
-            /** @description Default model for the provider connectivity test. */
-            suggested_test_model?: string | null;
-            supports_format_mode: boolean;
-            supports_sanitize_empty_tools: boolean;
-            supports_thinking_mode: boolean;
-            /**
-             * @description `ProviderPayload.thinking_level` values this kind offers, besides
-             *     `unset` (always valid).
-             */
-            thinking_levels: string[];
-        };
-        /**
-         * @description `GET /admin/provider-kinds` — one entry per provider kind, in the proxy's
-         *     declaration order. Clients render the provider form from this instead of
-         *     keeping their own per-kind rules.
-         */
-        ProviderKindsResponse: {
-            kinds: components["schemas"]["ProviderKindInfo"][];
-        };
-        ProviderPayload: {
-            anthropic_base_url?: string | null;
-            auth?: components["schemas"]["AuthPayload"];
-            /**
-             * @description Legacy two-state flag, kept for clients that predate `mode`. The daemon
-             *     writes it as `mode != disabled` and only reads it when `mode` is absent.
-             */
-            enabled?: boolean;
-            /**
-             * @description Which configured endpoint(s) the proxy may use: `both` (default),
-             *     `anthropic`, or `openai`. Pinning one format makes the proxy translate
-             *     clients that speak the other.
-             */
-            format_mode?: string | null;
-            kind: string;
-            max_concurrent?: number | null;
-            /**
-             * @description How far this provider participates: `enabled` | `monitor` | `disabled`.
-             *     `monitor` keeps reporting account usage while never being routed to.
-             *     Absent means the daemon falls back to `enabled` below, so a client that
-             *     predates this field still turns providers off the way it always did.
-             */
-            mode?: string | null;
-            /**
-             * @description Per-model wire-format overrides, `glob=format` pairs joined by commas
-             *     (`format` is `anthropic`, `openai` or `responses`). First match wins.
-             */
-            model_formats?: string | null;
-            name: string;
-            openai_base_url?: string | null;
-            sanitize_empty_tools?: boolean | null;
-            /**
-             * @description When true the level overrides a value the client sent; when false it
-             *     only fills in what the client omitted.
-             */
-            thinking_force?: boolean | null;
-            /**
-             * @description Thinking level for this provider, from the kind's offered list:
-             *     `unset` | `off` | `minimal` | `low` | `medium` | `high` | `xhigh` |
-             *     `max` | `adaptive`. Absent or empty means `unset`.
-             */
-            thinking_level?: string | null;
-            thinking_mode?: string | null;
-        };
-        /**
-         * @description Body of a single-provider update. With `keep_stored_auth`, the server keeps
-         *     the auth it currently holds and ignores `provider.auth`, so a stale client
-         *     copy can't overwrite tokens refreshed in the background.
-         */
-        ProviderUpdateRequest: {
-            keep_stored_auth?: boolean;
-            provider: components["schemas"]["ProviderPayload"];
         };
         /** @enum {string} */
         ProviderUsageStatus: "available" | "not_supported" | "error";
@@ -905,35 +895,26 @@ export interface components {
              */
             request_timeout_secs?: number | null;
         };
-        RoutingRulePayload: {
-            fallback?: string[];
-            match: components["schemas"]["MatchPayload"];
-            /** Format: int32 */
-            priority?: number | null;
-            provider: string;
-            strategy?: components["schemas"]["RoutingStrategyPayload"];
-        };
-        /** @description Routing section of the config: rules, affinity and router settings. */
-        RoutingSectionPayload: {
-            affinity?: components["schemas"]["AffinityPayload"];
-            router?: null | components["schemas"]["RouterSettingsPayload"];
-            routing: components["schemas"]["RoutingRulePayload"][];
-        };
         /** @enum {string} */
         RoutingStrategyPayload: "failover" | "round_robin";
-        /** @description Daemon-level settings. A `None` path keeps the current value. */
+        /**
+         * @description Daemon-level settings (`PUT /admin/settings`). A `None` path, affinity or
+         *     router keeps the current value.
+         */
         SettingsPayload: {
+            affinity?: null | components["schemas"]["AffinityPayload"];
             /** Format: int32 */
             port: number;
             pricing_db?: string | null;
             proxy_db?: string | null;
+            router?: null | components["schemas"]["RouterSettingsPayload"];
         };
         /**
-         * @description `POST /admin/oauth/anthropic/start` request body — names the provider
+         * @description `POST /admin/oauth/anthropic/start` request body — names the credential
          *     whose auth will be replaced once the flow completes.
          */
         StartOAuthRequest: {
-            provider_name: string;
+            credential_name: string;
         };
         /** @description `POST /admin/oauth/anthropic/start` response. */
         StartOAuthResponse: {
@@ -1003,16 +984,21 @@ export interface components {
              */
             uptime_seconds: number;
         };
-        /** @description `POST /admin/providers/:name/test` request body. */
+        /** @description A model name (exact or wildcard) and the wire format its target forces. */
+        SuggestedModel: {
+            /** @description `anthropic` | `openai` | `responses`. */
+            format: string;
+            name: string;
+        };
+        /** @description `POST /admin/credentials/:name/test` request body. */
         TestProviderRequest: {
             /**
-             * @description Model id to ping with. The TUI reads this from the provider config
-             *     (e.g. `"claude-3-5-haiku-latest"` for an Anthropic provider, `"glm-4.5-air"`
-             *     for Z.ai). Server returns 400 if missing.
+             * @description Upstream model id to ping with (e.g. `"claude-3-5-haiku-latest"` for an
+             *     Anthropic credential, `"glm-4.5-air"` for Z.ai).
              */
             model: string;
         };
-        /** @description `POST /admin/providers/:name/test` */
+        /** @description `POST /admin/credentials/:name/test` */
         TestProviderResponse: {
             error?: string | null;
             /** Format: int64 */
@@ -1150,6 +1136,181 @@ export interface operations {
             };
         };
     };
+    credential_kinds_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Per-kind metadata for building credential forms */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CredentialKindsResponse"];
+                };
+            };
+        };
+    };
+    create_credential_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CredentialPayload"];
+            };
+        };
+        responses: {
+            /** @description Credential created, returns new config */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigPayload"];
+                };
+            };
+            /** @description Rejected change */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description A credential with this name already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    update_credential_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Credential name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CredentialUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Credential updated, returns new config */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigPayload"];
+                };
+            };
+            /** @description Rejected change */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Rename onto an existing name, or of a credential that model targets or quota rules name */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_credential_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Credential name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Credential deleted, returns new config */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigPayload"];
+                };
+            };
+            /** @description Rejected change */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Credential still named by model targets or quota rules */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    test_credential_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Credential name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description Credential test result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestProviderResponse"];
+                };
+            };
+        };
+    };
     update_models_handler: {
         parameters: {
             query?: never;
@@ -1163,7 +1324,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Model aliases updated, returns new config */
+            /** @description Model list replaced, returns new config */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1336,154 +1497,6 @@ export interface operations {
             };
         };
     };
-    provider_kinds_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Per-kind metadata for building provider forms */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderKindsResponse"];
-                };
-            };
-        };
-    };
-    create_provider_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProviderPayload"];
-            };
-        };
-        responses: {
-            /** @description Provider created, returns new config */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConfigPayload"];
-                };
-            };
-            /** @description Rejected change */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    update_provider_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Provider name */
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProviderUpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description Provider updated, returns new config */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConfigPayload"];
-                };
-            };
-            /** @description Rejected change */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    delete_provider_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Provider name */
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Provider deleted, returns new config */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConfigPayload"];
-                };
-            };
-            /** @description Rejected change */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    test_provider_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Provider name */
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TestProviderRequest"];
-            };
-        };
-        responses: {
-            /** @description Provider test result */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TestProviderResponse"];
-                };
-            };
-        };
-    };
     update_quota_handler: {
         parameters: {
             query?: never;
@@ -1566,39 +1579,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    update_routing_handler: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RoutingSectionPayload"];
-            };
-        };
-        responses: {
-            /** @description Routing updated, returns new config */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConfigPayload"];
-                };
-            };
-            /** @description Rejected change */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
             };
         };
     };

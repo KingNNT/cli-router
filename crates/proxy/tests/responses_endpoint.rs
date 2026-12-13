@@ -3,30 +3,30 @@
 
 mod common;
 
-use proxy::config::{FormatMode, ProviderConfig};
+use proxy::config::{CredentialConfig, FormatMode};
 use serde_json::{Value, json};
 use std::time::Duration;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
 
-fn openai_only(name: &str, server: &MockServer) -> ProviderConfig {
-    let mut p = common::provider(name, &server.uri());
+fn openai_only(name: &str, server: &MockServer) -> CredentialConfig {
+    let mut p = common::credential(name, &server.uri());
     p.anthropic_base_url = None;
     p.format_mode = FormatMode::OpenAi;
     p
 }
 
-fn anthropic_only(name: &str, server: &MockServer) -> ProviderConfig {
-    let mut p = common::provider(name, &server.uri());
+fn anthropic_only(name: &str, server: &MockServer) -> CredentialConfig {
+    let mut p = common::credential(name, &server.uri());
     p.openai_base_url = None;
     p.format_mode = FormatMode::Anthropic;
     p
 }
 
-async fn proxy_for(provider: ProviderConfig) -> common::Proxy {
+async fn proxy_for(provider: CredentialConfig) -> common::Proxy {
     let name = provider.name.clone();
     common::start_with_config(common::config(
         vec![provider],
-        vec![common::rule("*", &name)],
+        vec![common::passthrough("*", &name)],
     ))
     .await
 }

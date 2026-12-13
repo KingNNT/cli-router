@@ -1,5 +1,5 @@
-//! Model aliases: a client asks for a virtual model name and the router serves
-//! it from the alias's `(provider, model)` targets.
+//! Exact model entries ("aliases"): a client asks for a virtual model name and
+//! the router serves it from the entry's `(credential, model)` targets.
 
 use std::sync::Arc;
 
@@ -9,8 +9,8 @@ use proxy::adapters::providers::build_from_config;
 use proxy::adapters::quota::InMemoryQuota;
 use proxy::application::ports::{QuotaPort, UpstreamResponse};
 use proxy::config::{
-    AliasTarget, AuthConfig, Config, FormatMode, MatchSpec, ModelAlias, ProviderConfig,
-    ProviderKind, ProviderMode, RoutingRule, RoutingStrategy,
+    AuthConfig, Config, CredentialConfig, FormatMode, ModelEntry, ModelTarget, ProviderKind,
+    ProviderMode, RoutingStrategy, ThinkingLevel,
 };
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
@@ -56,8 +56,8 @@ async fn upstream(status: u16) -> MockServer {
     server
 }
 
-fn provider(name: &str, server: &MockServer, mode: ProviderMode) -> ProviderConfig {
-    ProviderConfig {
+fn credential(name: &str, server: &MockServer, mode: ProviderMode) -> CredentialConfig {
+    CredentialConfig {
         name: name.into(),
         mode,
         kind: ProviderKind::Anthropic,
@@ -65,58 +65,51 @@ fn provider(name: &str, server: &MockServer, mode: ProviderMode) -> ProviderConf
         anthropic_base_url: Some(server.uri()),
         openai_base_url: Some(format!("{}/v1", server.uri())),
         format_mode: FormatMode::Both,
-        thinking_level: proxy::config::ThinkingLevel::Unset,
-        thinking_force: false,
         thinking_mode: proxy::config::ThinkingMode::SplitOnly,
         max_concurrent: None,
         sanitize_empty_tools: false,
-        model_formats: None,
     }
 }
 
-fn alias(name: &str, strategy: RoutingStrategy, targets: &[(&str, &str)]) -> ModelAlias {
-    ModelAlias {
+fn alias(name: &str, strategy: RoutingStrategy, targets: &[(&str, &str)]) -> ModelEntry {
+    ModelEntry {
         name: name.into(),
         strategy,
         targets: targets
             .iter()
-            .map(|(p, m)| AliasTarget {
-                provider: (*p).into(),
+            .map(|(c, m)| ModelTarget {
+                credential: (*c).into(),
                 model: (*m).into(),
+                thinking_level: ThinkingLevel::Unset,
+                thinking_force: false,
+                format: None,
             })
             .collect(),
     }
 }
 
-fn catch_all(provider: &str) -> RoutingRule {
-    RoutingRule {
-        match_spec: MatchSpec {
-            model: Some("*".into()),
-        },
-        provider: provider.into(),
-        fallback: vec![],
-        strategy: RoutingStrategy::Failover,
-        priority: None,
-    }
+/// Wildcard entry `*` passing the requested model through to `credential`.
+fn catch_all(credential: &str) -> ModelEntry {
+    alias("*", RoutingStrategy::Failover, &[(credential, "*")])
 }
 
+/// `exact` entries are listed before the `wildcards`, as a user would.
 fn config(
-    providers: Vec<ProviderConfig>,
-    routing: Vec<RoutingRule>,
-    models: Vec<ModelAlias>,
+    credentials: Vec<CredentialConfig>,
+    wildcards: Vec<ModelEntry>,
+    exact: Vec<ModelEntry>,
 ) -> Config {
     let cfg = Config {
         port: 0,
         proxy_db: std::path::PathBuf::new(),
         pricing_db: std::path::PathBuf::new(),
-        providers,
-        routing,
+        credentials,
+        models: exact.into_iter().chain(wildcards).collect(),
         affinity: proxy::config::AffinityConfig {
             enabled: false,
             headers: vec![],
         },
         quota: vec![],
-        models,
         router: Default::default(),
     };
     cfg.validate().expect("test config must be valid");
@@ -174,7 +167,7 @@ fn header<'a>(resp: &'a UpstreamResponse, name: &str) -> Option<&'a str> {
 async fn alias_rewrites_model_for_target() {
     let zai = upstream(200).await;
     let cfg = config(
-        vec![provider("zai", &zai, ProviderMode::Enabled)],
+        vec![credential("zai", &zai, ProviderMode::Enabled)],
         vec![],
         vec![alias(
             "smart",
@@ -191,7 +184,7 @@ async fn alias_rewrites_model_for_target() {
 async fn alias_response_headers_name_target() {
     let zai = upstream(200).await;
     let cfg = config(
-        vec![provider("zai", &zai, ProviderMode::Enabled)],
+        vec![credential("zai", &zai, ProviderMode::Enabled)],
         vec![],
         vec![alias(
             "smart",
@@ -210,8 +203,8 @@ async fn alias_fails_over_to_second_target_on_5xx() {
     let healthy = upstream(200).await;
     let cfg = config(
         vec![
-            provider("broken", &broken, ProviderMode::Enabled),
-            provider("healthy", &healthy, ProviderMode::Enabled),
+            credential("broken", &broken, ProviderMode::Enabled),
+            credential("healthy", &healthy, ProviderMode::Enabled),
         ],
         vec![],
         vec![alias(
@@ -241,7 +234,7 @@ async fn alias_with_two_models_on_one_provider_fails_over_between_them() {
         .mount(&server)
         .await;
     let cfg = config(
-        vec![provider("one", &server, ProviderMode::Enabled)],
+        vec![credential("one", &server, ProviderMode::Enabled)],
         vec![],
         vec![alias(
             "smart",
@@ -260,8 +253,8 @@ async fn alias_round_robin_cools_down_on_429() {
     let healthy = upstream(200).await;
     let cfg = config(
         vec![
-            provider("limited", &limited, ProviderMode::Enabled),
-            provider("healthy", &healthy, ProviderMode::Enabled),
+            credential("limited", &limited, ProviderMode::Enabled),
+            credential("healthy", &healthy, ProviderMode::Enabled),
         ],
         vec![],
         vec![alias(
@@ -289,13 +282,13 @@ async fn alias_round_robin_cools_down_on_429() {
 }
 
 #[tokio::test]
-async fn alias_beats_matching_glob_rule() {
+async fn exact_entry_beats_matching_wildcard_entry() {
     let rule_target = upstream(200).await;
     let alias_target = upstream(200).await;
     let cfg = config(
         vec![
-            provider("rule", &rule_target, ProviderMode::Enabled),
-            provider("alias", &alias_target, ProviderMode::Enabled),
+            credential("rule", &rule_target, ProviderMode::Enabled),
+            credential("alias", &alias_target, ProviderMode::Enabled),
         ],
         vec![catch_all("rule")],
         vec![alias(
@@ -313,13 +306,13 @@ async fn alias_beats_matching_glob_rule() {
 }
 
 #[tokio::test]
-async fn parked_alias_falls_through_to_glob() {
+async fn parked_exact_entry_falls_through_to_wildcard() {
     let parked = upstream(200).await;
     let rule_target = upstream(200).await;
     let cfg = config(
         vec![
-            provider("parked", &parked, ProviderMode::Monitor),
-            provider("rule", &rule_target, ProviderMode::Enabled),
+            credential("parked", &parked, ProviderMode::Monitor),
+            credential("rule", &rule_target, ProviderMode::Enabled),
         ],
         vec![catch_all("rule")],
         vec![alias(
@@ -337,7 +330,7 @@ async fn parked_alias_falls_through_to_glob() {
 async fn alias_works_for_openai_client() {
     let zai = upstream(200).await;
     let cfg = config(
-        vec![provider("zai", &zai, ProviderMode::Enabled)],
+        vec![credential("zai", &zai, ProviderMode::Enabled)],
         vec![],
         vec![alias(
             "smart",

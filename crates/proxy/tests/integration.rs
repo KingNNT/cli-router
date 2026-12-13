@@ -96,7 +96,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
     use proxy::application::ports::{ConfigRepository, Provider, RequestLogReadPort};
     use proxy::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
-        GetStatus, GetUsageSummary, StartAnthropicOAuth, StartOpenAiOAuth, TestProvider,
+        GetStatus, GetUsageSummary, StartAnthropicOAuth, StartOpenAiOAuth, TestCredential,
         UpdateConfig,
     };
     use proxy::config::Config;
@@ -108,8 +108,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
         port: 0,
         proxy_db: PathBuf::new(),
         pricing_db: PathBuf::new(),
-        providers: vec![],
-        routing: vec![],
+        credentials: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
         models: vec![],
@@ -146,14 +145,14 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
             live.clone(),
             http.clone(),
         )),
-        get_provider_kinds: Arc::new(proxy::application::use_cases::GetProviderKinds::new()),
+        get_credential_kinds: Arc::new(proxy::application::use_cases::GetCredentialKinds::new()),
         patch_config: Arc::new(proxy::application::use_cases::PatchConfig::new(
             cfg.clone(),
             config_repo.clone(),
             live.clone(),
             http.clone(),
         )),
-        test_provider: Arc::new(TestProvider::new(cfg.clone(), http.clone())),
+        test_credential: Arc::new(TestCredential::new(cfg.clone(), http.clone())),
         start_oauth: Arc::new(StartAnthropicOAuth::new(oauth_sessions.clone())),
         complete_oauth: Arc::new(CompleteAnthropicOAuth::new(
             oauth_sessions,
@@ -308,7 +307,8 @@ async fn admin_config_get_returns_empty_dummy_config() {
         .json()
         .await
         .unwrap();
-    assert_eq!(body["providers"].as_array().unwrap().len(), 0);
+    assert_eq!(body["credentials"].as_array().unwrap().len(), 0);
+    assert_eq!(body["models"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -355,16 +355,15 @@ async fn admin_config_put_saves_to_db_and_replaces_in_memory() {
     // Send a valid config payload.
     let payload = serde_json::json!({
         "port": 9090,
-        "providers": [{
+        "credentials": [{
             "name": "anthropic",
             "kind": "anthropic",
             "auth": {"type": "api_key", "value": "sk-test"},
             "anthropic_base_url": "https://api.anthropic.com",
         }],
-        "routing": [{
-            "match": {"model": "*"},
-            "provider": "anthropic",
-            "fallback": [],
+        "models": [{
+            "name": "*",
+            "targets": [{"credential": "anthropic", "model": "*"}],
         }],
     });
     let resp = reqwest::Client::new()
@@ -386,16 +385,17 @@ async fn admin_config_put_saves_to_db_and_replaces_in_memory() {
         .await
         .unwrap();
     assert_eq!(body["port"], 9090);
-    assert_eq!(body["providers"][0]["name"], "anthropic");
+    assert_eq!(body["credentials"][0]["name"], "anthropic");
+    assert_eq!(body["models"][0]["targets"][0]["credential"], "anthropic");
 }
 
 #[tokio::test]
-async fn admin_test_provider_returns_failure_for_unknown_provider() {
+async fn admin_test_credential_returns_failure_for_unknown_credential() {
     let upstream = MockServer::start().await;
     let (proxy_addr, _conn) = start_proxy(upstream.uri()).await;
     let resp = reqwest::Client::new()
         .post(format!(
-            "http://{proxy_addr}/admin/providers/nonexistent/test"
+            "http://{proxy_addr}/admin/credentials/nonexistent/test"
         ))
         .header("content-type", "application/json")
         .body(r#"{"model":"claude-3-5-haiku-latest"}"#)
@@ -415,12 +415,12 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
     use proxy::application::ports::{ConfigRepository, Provider};
     use proxy::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
-        GetStatus, GetUsageSummary, StartAnthropicOAuth, StartOpenAiOAuth, TestProvider,
+        GetStatus, GetUsageSummary, StartAnthropicOAuth, StartOpenAiOAuth, TestCredential,
         UpdateConfig,
     };
     use proxy::config::{
-        AuthConfig, Config, MatchSpec, ProviderConfig, ProviderKind, ProviderMode, RoutingRule,
-        RoutingStrategy,
+        AuthConfig, Config, CredentialConfig, ModelEntry, ModelTarget, ProviderKind, ProviderMode,
+        RoutingStrategy, ThinkingLevel,
     };
     use std::sync::RwLock;
 
@@ -463,9 +463,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         port: 0,
         proxy_db: std::path::PathBuf::new(),
         pricing_db: std::path::PathBuf::new(),
-        providers: vec![ProviderConfig {
-            thinking_level: proxy::config::ThinkingLevel::Unset,
-            thinking_force: false,
+        credentials: vec![CredentialConfig {
             name: "anthropic".into(),
             kind: ProviderKind::Anthropic,
             auth: AuthConfig::Passthrough,
@@ -476,20 +474,20 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
             max_concurrent: None,
             sanitize_empty_tools: false,
             mode: ProviderMode::Enabled,
-            model_formats: None,
         }],
-        routing: vec![RoutingRule {
-            match_spec: MatchSpec {
-                model: Some("*".into()),
-            },
-            provider: "anthropic".into(),
-            fallback: vec![],
+        models: vec![ModelEntry {
+            name: "*".into(),
             strategy: RoutingStrategy::Failover,
-            priority: None,
+            targets: vec![ModelTarget {
+                credential: "anthropic".into(),
+                model: "*".into(),
+                thinking_level: ThinkingLevel::Unset,
+                thinking_force: false,
+                format: None,
+            }],
         }],
         affinity: Default::default(),
         quota: Vec::new(),
-        models: vec![],
         router: Default::default(),
     };
 
@@ -539,14 +537,14 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
             live.clone(),
             http.clone(),
         )),
-        get_provider_kinds: Arc::new(proxy::application::use_cases::GetProviderKinds::new()),
+        get_credential_kinds: Arc::new(proxy::application::use_cases::GetCredentialKinds::new()),
         patch_config: Arc::new(proxy::application::use_cases::PatchConfig::new(
             cfg_lock.clone(),
             config_repo.clone(),
             live.clone(),
             http.clone(),
         )),
-        test_provider: Arc::new(TestProvider::new(cfg_lock.clone(), http.clone())),
+        test_credential: Arc::new(TestCredential::new(cfg_lock.clone(), http.clone())),
         start_oauth: Arc::new(StartAnthropicOAuth::new(oauth_sessions.clone())),
         complete_oauth: Arc::new(CompleteAnthropicOAuth::new(
             oauth_sessions,
@@ -613,16 +611,15 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
     // PUT new config that swings the provider's base_url to upstream B.
     let new_payload = serde_json::json!({
         "port": 8787,
-        "providers": [{
+        "credentials": [{
             "name": "anthropic",
             "kind": "anthropic",
             "auth": {"type": "passthrough"},
             "anthropic_base_url": upstream_b.uri(),
         }],
-        "routing": [{
-            "match": {"model": "*"},
-            "provider": "anthropic",
-            "fallback": [],
+        "models": [{
+            "name": "*",
+            "targets": [{"credential": "anthropic", "model": "*"}],
         }],
     });
     let resp = reqwest::Client::new()
@@ -825,6 +822,7 @@ async fn upstream_error_is_forwarded_and_row_is_marked_errored() {
 
 async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) -> SocketAddr {
     use proxy::adapters::providers::RoutingProvider;
+    use proxy::adapters::providers::routing::TargetSpec;
 
     let conn = Connection::open_in_memory().unwrap();
     ensure_current(&conn).unwrap();
@@ -870,18 +868,20 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
 
     let mut builder = RoutingProvider::builder();
     for (pattern, primary_url, fallback_urls) in &rules {
-        let primary = leaves.get(primary_url).unwrap().clone();
-        let fb: Vec<Arc<dyn Provider>> = fallback_urls
-            .iter()
-            .map(|u| leaves.get(u).unwrap().clone())
+        let targets = std::iter::once(primary_url)
+            .chain(fallback_urls)
+            .map(|u| {
+                let leaf = leaves.get(u).unwrap().clone();
+                TargetSpec {
+                    id: leaf.name().to_string(),
+                    leaf,
+                    model: None,
+                    settings: Default::default(),
+                }
+            })
             .collect();
         builder = builder
-            .rule(
-                pattern,
-                proxy::config::RoutingStrategy::Failover,
-                primary,
-                fb,
-            )
+            .wildcard_model(pattern, proxy::config::RoutingStrategy::Failover, targets)
             .unwrap();
     }
     let provider: Arc<dyn Provider> = Arc::new(builder.build());
@@ -989,23 +989,59 @@ async fn routing_falls_back_on_5xx_to_next_provider() {
 }
 
 // ---------------------------------------------------------------------------
-// OpenCode Go: per-model Responses routing
+// OpenCode Go: per-model wire format from the model list
 // ---------------------------------------------------------------------------
 
-/// Build the OpenCode Go leaf: both bases on the mock server, `grok-4.5`
-/// pinned to the Responses wire format.
-fn opencode_go_leaf(server: &MockServer) -> UpstreamProvider {
-    use proxy::adapters::providers::model_formats::ModelFormatTable;
+/// Route through an OpenCode Go credential (both bases on the mock server)
+/// whose model list is the kind's suggested entries — each forcing its wire
+/// format — followed by a `*` passthrough with no forced format.
+fn opencode_go_router(server: &MockServer) -> Arc<dyn Provider> {
+    use proxy::adapters::providers::build_from_model_list;
+    use proxy::adapters::providers::upstream::suggested_models;
+    use proxy::config::{
+        AuthConfig, CredentialConfig, FormatMode, ModelEntry, ModelTarget, ProviderKind,
+        ProviderMode, RoutingStrategy, ThinkingLevel, ThinkingMode, WireFormat,
+    };
 
-    UpstreamProvider::new(
-        "go".to_string(),
-        Some(format!("{}/zen/go", server.uri())),
-        Some(format!("{}/zen/go/v1", server.uri())),
-        AuthHeader::ApiKey("secret".to_string()),
-        Quirks::none(),
+    let credential = CredentialConfig {
+        name: "go".into(),
+        mode: ProviderMode::Enabled,
+        kind: ProviderKind::OpencodeGo,
+        auth: AuthConfig::ApiKey {
+            value: "secret".into(),
+        },
+        anthropic_base_url: Some(format!("{}/zen/go", server.uri())),
+        openai_base_url: Some(format!("{}/zen/go/v1", server.uri())),
+        format_mode: FormatMode::Both,
+        thinking_mode: ThinkingMode::SplitOnly,
+        max_concurrent: None,
+        sanitize_empty_tools: false,
+    };
+    let entry = |name: &str, format: Option<WireFormat>| ModelEntry {
+        name: name.into(),
+        strategy: RoutingStrategy::Failover,
+        targets: vec![ModelTarget {
+            credential: "go".into(),
+            model: "*".into(),
+            thinking_level: ThinkingLevel::Unset,
+            thinking_force: false,
+            format,
+        }],
+    };
+    let mut models: Vec<ModelEntry> = suggested_models(ProviderKind::OpencodeGo)
+        .iter()
+        .map(|(name, format)| entry(name, Some(*format)))
+        .collect();
+    models.push(entry("*", None));
+    build_from_model_list(
+        &[credential],
+        &models,
+        &Default::default(),
+        Default::default(),
         reqwest::Client::new(),
+        Arc::new(proxy::adapters::quota::InMemoryQuota::new(vec![])),
     )
-    .with_model_formats(ModelFormatTable::parse("grok-4.5=responses").unwrap())
+    .unwrap()
 }
 
 #[tokio::test]
@@ -1031,7 +1067,7 @@ async fn opencode_go_routes_a_responses_model_to_the_responses_endpoint() {
         .mount(&server)
         .await;
 
-    let provider = opencode_go_leaf(&server);
+    let provider = opencode_go_router(&server);
 
     let body = Bytes::from(
         r#"{"model":"grok-4.5","stream":false,"messages":[{"role":"user","content":"hi"}]}"#,
@@ -1050,14 +1086,14 @@ async fn opencode_go_routes_a_responses_model_to_the_responses_endpoint() {
     assert_eq!(v["choices"][0]["message"]["content"], "hello");
 }
 
-/// The `/messages` third of the endpoint table: an `anthropic`-ruled model
+/// The `/messages` third of the endpoint table: an `anthropic`-format model
 /// must land on `{base}/zen/go/v1/messages` — a different base from the other
-/// two endpoints, which is exactly the wiring most likely to be typo'd.
+/// two endpoints, which is exactly the wiring most likely to be typo'd. An
+/// OpenAI client proves the forced format, not the client's, picks the URL.
 #[tokio::test]
 async fn opencode_go_routes_an_anthropic_model_to_the_messages_endpoint() {
     use axum::http::HeaderMap;
     use bytes::Bytes;
-    use proxy::adapters::providers::model_formats::ModelFormatTable;
     use proxy::application::ports::UpstreamResponse;
 
     let server = MockServer::start().await;
@@ -1068,29 +1104,21 @@ async fn opencode_go_routes_an_anthropic_model_to_the_messages_endpoint() {
             "type": "message",
             "role": "assistant",
             "model": "minimax-m2",
-            "content": [{"type": "text", "text": "hi"}]
+            "content": [{"type": "text", "text": "hi"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
         })))
         .expect(1)
         .mount(&server)
         .await;
 
-    // The Anthropic base is `{server}/zen/go/v1` here so all three endpoints
-    // sit under one prefix, matching the shipped OpenCode Go preset shape.
-    let provider = UpstreamProvider::new(
-        "go".to_string(),
-        Some(format!("{}/zen/go/v1", server.uri())),
-        Some(format!("{}/zen/go/v1", server.uri())),
-        AuthHeader::ApiKey("secret".to_string()),
-        Quirks::none(),
-        reqwest::Client::new(),
-    )
-    .with_model_formats(ModelFormatTable::parse("minimax-*=anthropic").unwrap());
+    let provider = opencode_go_router(&server);
 
     let body = Bytes::from(
         r#"{"model":"minimax-m2","stream":false,"messages":[{"role":"user","content":"hi"}]}"#,
     );
     let resp = provider
-        .forward("/messages", &HeaderMap::new(), body, false)
+        .forward_openai("/chat/completions", &HeaderMap::new(), body, false)
         .await
         .unwrap();
 
@@ -1099,7 +1127,8 @@ async fn opencode_go_routes_an_anthropic_model_to_the_messages_endpoint() {
     };
     assert_eq!(status, 200);
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["id"], "msg_1");
+    // Translated back to the OpenAI client's shape.
+    assert_eq!(v["object"], "chat.completion");
     // `expect(1)` on the mock asserts /zen/go/v1/messages was the URL hit.
 }
 
@@ -1111,7 +1140,6 @@ async fn opencode_go_routes_an_anthropic_model_to_the_messages_endpoint() {
 async fn one_api_key_authenticates_all_three_endpoints() {
     use axum::http::HeaderMap;
     use bytes::Bytes;
-    use proxy::adapters::providers::model_formats::ModelFormatTable;
     use proxy::application::ports::UpstreamResponse;
 
     let server = MockServer::start().await;
@@ -1151,20 +1179,11 @@ async fn one_api_key_authenticates_all_three_endpoints() {
         .mount(&server)
         .await;
 
-    let base = format!("{}/zen/go/v1", server.uri());
-    let provider = UpstreamProvider::new(
-        "go".to_string(),
-        Some(base.clone()),
-        Some(base),
-        AuthHeader::ApiKey("secret".to_string()),
-        Quirks::none(),
-        reqwest::Client::new(),
-    )
-    .with_model_formats(ModelFormatTable::parse("minimax-*=anthropic,grok-4.5=responses").unwrap());
+    let provider = opencode_go_router(&server);
 
     let anthropic_body = Bytes::from(r#"{"model":"minimax-m2","stream":false,"messages":[]}"#);
     let status = match provider
-        .forward("/messages", &HeaderMap::new(), anthropic_body, false)
+        .forward("/v1/messages", &HeaderMap::new(), anthropic_body, false)
         .await
         .unwrap()
     {
@@ -1205,7 +1224,7 @@ async fn one_api_key_authenticates_all_three_endpoints() {
 }
 
 #[tokio::test]
-async fn opencode_go_routes_an_unruled_model_to_chat_completions() {
+async fn opencode_go_routes_an_unlisted_model_to_chat_completions() {
     use axum::http::HeaderMap;
     use bytes::Bytes;
     use proxy::application::ports::UpstreamResponse;
@@ -1226,7 +1245,7 @@ async fn opencode_go_routes_an_unruled_model_to_chat_completions() {
         .mount(&server)
         .await;
 
-    let provider = opencode_go_leaf(&server);
+    let provider = opencode_go_router(&server);
 
     let body = Bytes::from(
         r#"{"model":"kimi-k3","stream":false,"messages":[{"role":"user","content":"hi"}]}"#,
@@ -1252,7 +1271,6 @@ async fn anthropic_client_reaches_a_responses_model() {
     // translates O→Responses.
     use axum::http::HeaderMap;
     use bytes::Bytes;
-    use proxy::adapters::providers::RoutingProvider;
     use proxy::application::ports::UpstreamResponse;
 
     let server = MockServer::start().await;
@@ -1272,16 +1290,7 @@ async fn anthropic_client_reaches_a_responses_model() {
         .mount(&server)
         .await;
 
-    let leaf: Arc<dyn Provider> = Arc::new(opencode_go_leaf(&server));
-    let router = RoutingProvider::builder()
-        .rule(
-            "*",
-            proxy::config::RoutingStrategy::Failover,
-            leaf,
-            Vec::new(),
-        )
-        .unwrap()
-        .build();
+    let router = opencode_go_router(&server);
 
     let body = Bytes::from(
         r#"{"model":"grok-4.5","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}"#,
@@ -1311,7 +1320,6 @@ async fn anthropic_client_reaches_a_responses_model() {
 async fn count_tokens_for_a_responses_model_never_reaches_the_responses_endpoint() {
     use axum::http::HeaderMap;
     use bytes::Bytes;
-    use proxy::adapters::providers::RoutingProvider;
     use proxy::application::use_cases::CountTokensInput;
 
     let server = MockServer::start().await;
@@ -1332,18 +1340,7 @@ async fn count_tokens_for_a_responses_model_never_reaches_the_responses_endpoint
         .mount(&server)
         .await;
 
-    let leaf: Arc<dyn Provider> = Arc::new(opencode_go_leaf(&server));
-    let router: Arc<dyn Provider> = Arc::new(
-        RoutingProvider::builder()
-            .rule(
-                "*",
-                proxy::config::RoutingStrategy::Failover,
-                leaf,
-                Vec::new(),
-            )
-            .unwrap()
-            .build(),
-    );
+    let router = opencode_go_router(&server);
 
     let conn = Connection::open_in_memory().unwrap();
     ensure_current(&conn).unwrap();
@@ -1414,7 +1411,7 @@ async fn opencode_go_streams_a_responses_model_as_chat_completion_chunks() {
         .mount(&server)
         .await;
 
-    let provider = opencode_go_leaf(&server);
+    let provider = opencode_go_router(&server);
 
     let body = Bytes::from(
         r#"{"model":"grok-4.5","stream":true,"messages":[{"role":"user","content":"hi"}]}"#,

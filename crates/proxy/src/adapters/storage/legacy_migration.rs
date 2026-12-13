@@ -56,6 +56,15 @@ struct LegacyAlias {
 /// reflects the legacy tables as they are now, all in one transaction. A
 /// database without a `providers` table (already migrated away) is left alone.
 pub fn migrate_legacy_model_list(conn: &Connection) -> Result<(), ConfigError> {
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    copy_legacy_model_list(&tx)?;
+    tx.commit().map_err(db_err)
+}
+
+/// [`migrate_legacy_model_list`] without its own transaction, for a caller
+/// that must make further changes (dropping the legacy tables) atomically
+/// with the copy.
+pub(crate) fn copy_legacy_model_list(conn: &Connection) -> Result<(), ConfigError> {
     if !table_exists(conn, "providers")? {
         return Ok(());
     }
@@ -63,10 +72,7 @@ pub fn migrate_legacy_model_list(conn: &Connection) -> Result<(), ConfigError> {
     let rules = read_rules(conn)?;
     let aliases = read_aliases(conn)?;
     let (credentials, models) = migrate_legacy(&providers, &rules, &aliases);
-
-    let tx = conn.unchecked_transaction().map_err(db_err)?;
-    save_model_list(&tx, &credentials, &models)?;
-    tx.commit().map_err(db_err)
+    save_model_list(conn, &credentials, &models)
 }
 
 fn db_err(e: rusqlite::Error) -> ConfigError {

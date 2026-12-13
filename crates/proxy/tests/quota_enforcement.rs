@@ -91,7 +91,7 @@ fn unconfigured_provider_always_ok() {
 #[test]
 fn record_and_check_use_leaf_provider_config_name() {
     // Configure a quota for the leaf provider name that appears in RoutingProvider's
-    // PoolEntry::id — i.e. the value from ProviderConfig::name in the config.
+    // PoolEntry::id — i.e. the value from CredentialConfig::name in the config.
     let q: Arc<dyn QuotaPort> = Arc::new(InMemoryQuota::new(vec![cfg("zai", 1)]));
 
     // Simulate what RoutingProvider now does: record with the leaf config name.
@@ -119,8 +119,8 @@ fn record_and_check_use_leaf_provider_config_name() {
 fn hot_reload_preserves_quota_enforcement() {
     use proxy::adapters::providers::{LiveProvider, build_from_config};
     use proxy::config::{
-        AuthConfig, Config, MatchSpec, ProviderConfig, ProviderKind, ProviderMode, RoutingRule,
-        RoutingStrategy,
+        AuthConfig, Config, CredentialConfig, ModelEntry, ModelTarget, ProviderKind, ProviderMode,
+        RoutingStrategy, ThinkingLevel,
     };
 
     // One request allowed before reject.
@@ -138,9 +138,7 @@ fn hot_reload_preserves_quota_enforcement() {
         port: 0,
         proxy_db: std::path::PathBuf::new(),
         pricing_db: std::path::PathBuf::new(),
-        providers: vec![ProviderConfig {
-            thinking_level: proxy::config::ThinkingLevel::Unset,
-            thinking_force: false,
+        credentials: vec![CredentialConfig {
             name: "anthropic".into(),
             kind: ProviderKind::Anthropic,
             auth: AuthConfig::Passthrough,
@@ -151,20 +149,20 @@ fn hot_reload_preserves_quota_enforcement() {
             max_concurrent: None,
             sanitize_empty_tools: false,
             mode: ProviderMode::Enabled,
-            model_formats: None,
         }],
-        routing: vec![RoutingRule {
-            match_spec: MatchSpec {
-                model: Some("*".into()),
-            },
-            provider: "anthropic".into(),
-            fallback: vec![],
+        models: vec![ModelEntry {
+            name: "*".into(),
             strategy: RoutingStrategy::Failover,
-            priority: None,
+            targets: vec![ModelTarget {
+                credential: "anthropic".into(),
+                model: "*".into(),
+                thinking_level: ThinkingLevel::Unset,
+                thinking_force: false,
+                format: None,
+            }],
         }],
         affinity: Default::default(),
         quota: Vec::new(),
-        models: vec![],
         router: Default::default(),
     };
 
