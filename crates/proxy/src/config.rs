@@ -54,14 +54,156 @@ pub struct ModelAlias {
     pub name: String,
     #[serde(default)]
     pub strategy: RoutingStrategy,
-    pub targets: Vec<ModelTarget>,
+    pub targets: Vec<AliasTarget>,
 }
 
 /// One deployment behind an alias: which provider, and which model to send it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelTarget {
+pub struct AliasTarget {
     pub provider: String,
     pub model: String,
+}
+
+/// One upstream account or key: who the proxy is when it talks to that
+/// upstream. Replaces [`ProviderConfig`] without its per-model fields
+/// (`thinking_level`, `thinking_force`, `model_formats`), which live on a
+/// [`ModelTarget`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CredentialConfig {
+    pub name: String,
+    /// How far this credential participates. See [`ProviderMode`].
+    #[serde(default)]
+    pub mode: ProviderMode,
+    pub kind: ProviderKind,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
+    pub anthropic_base_url: Option<String>,
+    #[serde(default)]
+    pub openai_base_url: Option<String>,
+    /// Which of the configured endpoints the proxy may use. See [`FormatMode`].
+    #[serde(default)]
+    pub format_mode: FormatMode,
+    /// MiniMax wire quirk: how thinking content is stripped from responses.
+    #[serde(default)]
+    pub thinking_mode: ThinkingMode,
+    /// Max concurrent in-flight requests through this credential, shared by
+    /// every model target that names it. `None` falls back to the routing default.
+    #[serde(default)]
+    pub max_concurrent: Option<usize>,
+    /// Kimi wire quirk: drop no-op `bash` tool calls from Anthropic responses.
+    #[serde(default)]
+    pub sanitize_empty_tools: bool,
+}
+
+/// A model name clients can request (an exact name or a glob such as
+/// `minimax-*`), served by an ordered list of targets. Replaces
+/// [`ModelAlias`] and [`RoutingRule`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEntry {
+    pub name: String,
+    #[serde(default)]
+    pub strategy: RoutingStrategy,
+    pub targets: Vec<ModelTarget>,
+}
+
+/// One deployment behind a [`ModelEntry`]: which credential, which upstream
+/// model to send it, and how that model is driven.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelTarget {
+    pub credential: String,
+    /// Upstream model name. `"*"` passes the client's requested name through.
+    pub model: String,
+    #[serde(default)]
+    pub thinking_level: ThinkingLevel,
+    /// When true the level overrides whatever the client sent; when false it
+    /// only fills in what the client omitted.
+    #[serde(default)]
+    pub thinking_force: bool,
+    /// Forces the wire format for this model. `None` lets the credential's
+    /// URLs and `format_mode` decide.
+    #[serde(default)]
+    pub format: Option<WireFormat>,
+}
+
+/// Whether a model name is a glob rather than an exact name.
+fn is_wildcard_model_name(name: &str) -> bool {
+    name.contains(['*', '?', '['])
+}
+
+/// Check a credential list and a model list together: the rules in the
+/// design spec's "Validation" section.
+pub fn validate_model_list(
+    credentials: &[CredentialConfig],
+    models: &[ModelEntry],
+) -> Result<(), ConfigError> {
+    let invalid = |msg: String| Err(ConfigError::Validation(msg));
+    if credentials.is_empty() {
+        return invalid("no credentials configured".into());
+    }
+    let mut credential_names = std::collections::HashSet::new();
+    for c in credentials {
+        if !credential_names.insert(c.name.as_str()) {
+            return invalid(format!("duplicate credential name: {}", c.name));
+        }
+    }
+    let mut model_names = std::collections::HashSet::new();
+    for m in models {
+        if m.name.is_empty() || m.name.chars().any(char::is_whitespace) {
+            return invalid(format!(
+                "invalid model name {:?}: must be non-empty with no whitespace",
+                m.name
+            ));
+        }
+        if !model_names.insert(m.name.as_str()) {
+            return invalid(format!("duplicate model name: {}", m.name));
+        }
+        if is_wildcard_model_name(&m.name)
+            && let Err(e) = globset::Glob::new(&m.name)
+        {
+            return invalid(format!("invalid model glob '{}': {e}", m.name));
+        }
+        if m.targets.is_empty() {
+            return invalid(format!("model '{}' has no targets", m.name));
+        }
+        for (i, t) in m.targets.iter().enumerate() {
+            if t.model.trim().is_empty() {
+                return invalid(format!(
+                    "model '{}' target {i} has no upstream model",
+                    m.name
+                ));
+            }
+            let credential = credentials
+                .iter()
+                .find(|c| c.name == t.credential)
+                .ok_or_else(|| {
+                    ConfigError::Validation(format!(
+                        "model '{}' references unknown credential '{}'",
+                        m.name, t.credential
+                    ))
+                })?;
+            if credential.mode == ProviderMode::Disabled {
+                return invalid(format!(
+                    "model '{}' references disabled credential '{}'",
+                    m.name, t.credential
+                ));
+            }
+            if t.thinking_level != ThinkingLevel::Unset {
+                let offered =
+                    crate::adapters::providers::thinking::thinking_levels(credential.kind);
+                if !offered.contains(&t.thinking_level) {
+                    return invalid(format!(
+                        "model '{}' target {i}: thinking_level '{}' is not offered by credential '{}' (kind {:?})",
+                        m.name,
+                        t.thinking_level.as_str(),
+                        credential.name,
+                        credential.kind,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -308,12 +450,11 @@ pub enum FormatMode {
 /// `Responses` is the OpenAI Responses API (`/responses`), which the proxy
 /// only ever speaks upstream — clients never send it.
 ///
-/// Deliberately not `Serialize`/`Deserialize`: the persisted form of a rule is
-/// the `model_formats` string, parsed by [`parse_model_formats`]. That grammar
-/// accepts exactly `anthropic`, `openai`, and `responses` — serde derives would
-/// re-admit an `open_ai` spelling this vocabulary does not have (unlike
-/// [`FormatMode`], where `open_ai` is a real stored value).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Serialized as exactly `anthropic`, `openai` or `responses`. That is
+/// deliberately not [`FormatMode`]'s spelling set: serde's default snake_case
+/// would turn `OpenAi` into `open_ai`, so the rename is explicit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum WireFormat {
     Anthropic,
     OpenAi,
@@ -771,6 +912,163 @@ fn home() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn credential(name: &str, kind: ProviderKind, mode: ProviderMode) -> CredentialConfig {
+        CredentialConfig {
+            name: name.into(),
+            mode,
+            kind,
+            auth: AuthConfig::Passthrough,
+            anthropic_base_url: None,
+            openai_base_url: None,
+            format_mode: FormatMode::Both,
+            thinking_mode: ThinkingMode::SplitOnly,
+            max_concurrent: None,
+            sanitize_empty_tools: false,
+        }
+    }
+
+    fn target(credential: &str, model: &str) -> ModelTarget {
+        ModelTarget {
+            credential: credential.into(),
+            model: model.into(),
+            thinking_level: ThinkingLevel::Unset,
+            thinking_force: false,
+            format: None,
+        }
+    }
+
+    fn entry(name: &str, targets: Vec<ModelTarget>) -> ModelEntry {
+        ModelEntry {
+            name: name.into(),
+            strategy: RoutingStrategy::Failover,
+            targets,
+        }
+    }
+
+    fn one_credential() -> Vec<CredentialConfig> {
+        vec![credential(
+            "a",
+            ProviderKind::Anthropic,
+            ProviderMode::Enabled,
+        )]
+    }
+
+    fn validation_message(credentials: &[CredentialConfig], models: &[ModelEntry]) -> String {
+        validate_model_list(credentials, models)
+            .expect_err("expected a validation error")
+            .to_string()
+    }
+
+    #[test]
+    fn validate_model_list_rejects_empty_and_whitespace_names() {
+        for bad in ["", "two words", " lead"] {
+            let msg = validation_message(&one_credential(), &[entry(bad, vec![target("a", "m")])]);
+            assert!(msg.contains("invalid model name"), "{bad:?}: {msg}");
+        }
+    }
+
+    #[test]
+    fn validate_model_list_rejects_duplicate_model_names() {
+        let models = [
+            entry("smart", vec![target("a", "m")]),
+            entry("smart", vec![target("a", "n")]),
+        ];
+        assert!(validation_message(&one_credential(), &models).contains("duplicate model name"));
+    }
+
+    #[test]
+    fn validate_model_list_rejects_unknown_credential() {
+        let models = [entry("smart", vec![target("ghost", "m")])];
+        let msg = validation_message(&one_credential(), &models);
+        assert!(msg.contains("unknown credential 'ghost'"), "{msg}");
+    }
+
+    #[test]
+    fn validate_model_list_rejects_disabled_credential_but_accepts_monitor() {
+        let credentials = [
+            credential("off", ProviderKind::Anthropic, ProviderMode::Disabled),
+            credential("watch", ProviderKind::Anthropic, ProviderMode::Monitor),
+            credential("on", ProviderKind::Anthropic, ProviderMode::Enabled),
+        ];
+        let msg = validation_message(&credentials, &[entry("smart", vec![target("off", "m")])]);
+        assert!(msg.contains("disabled credential 'off'"), "{msg}");
+
+        let ok = [entry(
+            "smart",
+            vec![target("watch", "m"), target("on", "m")],
+        )];
+        assert!(validate_model_list(&credentials, &ok).is_ok());
+    }
+
+    #[test]
+    fn validate_model_list_rejects_thinking_level_outside_the_kinds_list() {
+        let mut t = target("ds", "deepseek-chat");
+        t.thinking_level = ThinkingLevel::Low; // DeepSeek offers only high/max
+        let credentials = [credential(
+            "ds",
+            ProviderKind::DeepSeek,
+            ProviderMode::Enabled,
+        )];
+        let msg = validation_message(&credentials, &[entry("deepseek", vec![t.clone()])]);
+        assert!(msg.contains("thinking_level 'low'"), "{msg}");
+
+        t.thinking_level = ThinkingLevel::High;
+        assert!(validate_model_list(&credentials, &[entry("deepseek", vec![t])]).is_ok());
+    }
+
+    #[test]
+    fn validate_model_list_rejects_invalid_glob() {
+        let models = [entry("claude-[", vec![target("a", "*")])];
+        assert!(validation_message(&one_credential(), &models).contains("invalid model glob"));
+    }
+
+    #[test]
+    fn validate_model_list_rejects_zero_credentials() {
+        let msg = validation_message(&[], &[]);
+        assert!(msg.contains("no credentials"), "{msg}");
+    }
+
+    #[test]
+    fn validate_model_list_rejects_a_model_without_targets_or_upstream_model() {
+        let msg = validation_message(&one_credential(), &[entry("smart", vec![])]);
+        assert!(msg.contains("no targets"), "{msg}");
+        let msg = validation_message(&one_credential(), &[entry("smart", vec![target("a", " ")])]);
+        assert!(msg.contains("no upstream model"), "{msg}");
+    }
+
+    #[test]
+    fn validate_model_list_accepts_wildcard_name_with_passthrough_model() {
+        let models = [
+            entry("minimax-*", vec![target("a", "*")]),
+            entry("*", vec![target("a", "*")]),
+        ];
+        assert!(validate_model_list(&one_credential(), &models).is_ok());
+    }
+
+    #[test]
+    fn model_target_serializes_format_as_the_wire_spelling() {
+        let mut t = target("og", "*");
+        t.format = Some(WireFormat::OpenAi);
+        let json = serde_json::to_value(&t).unwrap();
+        assert_eq!(json["format"], "openai");
+        let back: ModelTarget = serde_json::from_value(json).unwrap();
+        assert_eq!(back, t);
+
+        let minimal: ModelTarget =
+            serde_json::from_str(r#"{"credential":"a","model":"m"}"#).unwrap();
+        assert_eq!(minimal, target("a", "m"), "optional fields default");
+        for (wire, want) in [
+            ("anthropic", WireFormat::Anthropic),
+            ("responses", WireFormat::Responses),
+        ] {
+            let t: ModelTarget = serde_json::from_str(&format!(
+                r#"{{"credential":"a","model":"m","format":"{wire}"}}"#
+            ))
+            .unwrap();
+            assert_eq!(t.format, Some(want));
+        }
+    }
 
     #[test]
     fn provider_config_defaults_sanitize_empty_tools_to_false() {
@@ -1378,7 +1676,7 @@ mod tests {
             strategy: RoutingStrategy::Failover,
             targets: targets
                 .iter()
-                .map(|(p, m)| ModelTarget {
+                .map(|(p, m)| AliasTarget {
                     provider: (*p).into(),
                     model: (*m).into(),
                 })

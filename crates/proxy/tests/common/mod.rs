@@ -13,7 +13,7 @@ use proxy::adapters::storage::{SqliteRequestLogRepository, ensure_current};
 use proxy::application::ports::{ConfigRepository, QuotaPort, RequestLogPort, RequestLogReadPort};
 use proxy::application::use_cases::*;
 use proxy::config::{
-    AuthConfig, Config, FormatMode, MatchSpec, ModelAlias, ModelTarget, ProviderConfig,
+    AliasTarget, AuthConfig, Config, FormatMode, MatchSpec, ModelAlias, ProviderConfig,
     ProviderKind, ProviderMode, RoutingRule, RoutingStrategy, ThinkingLevel, ThinkingMode,
 };
 use proxy::frameworks::{AdminState, build_router};
@@ -87,7 +87,7 @@ pub fn alias(name: &str, provider: &str, model: &str) -> ModelAlias {
     ModelAlias {
         name: name.into(),
         strategy: RoutingStrategy::Failover,
-        targets: vec![ModelTarget {
+        targets: vec![AliasTarget {
             provider: provider.into(),
             model: model.into(),
         }],

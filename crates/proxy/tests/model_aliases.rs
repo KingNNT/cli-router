@@ -9,7 +9,7 @@ use proxy::adapters::providers::build_from_config;
 use proxy::adapters::quota::InMemoryQuota;
 use proxy::application::ports::{QuotaPort, UpstreamResponse};
 use proxy::config::{
-    AuthConfig, Config, FormatMode, MatchSpec, ModelAlias, ModelTarget, ProviderConfig,
+    AliasTarget, AuthConfig, Config, FormatMode, MatchSpec, ModelAlias, ProviderConfig,
     ProviderKind, ProviderMode, RoutingRule, RoutingStrategy,
 };
 use serde_json::{Value, json};
@@ -80,7 +80,7 @@ fn alias(name: &str, strategy: RoutingStrategy, targets: &[(&str, &str)]) -> Mod
         strategy,
         targets: targets
             .iter()
-            .map(|(p, m)| ModelTarget {
+            .map(|(p, m)| AliasTarget {
                 provider: (*p).into(),
                 model: (*m).into(),
             })

@@ -47,7 +47,7 @@ impl ListModels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{MatchSpec, ModelAlias, ModelTarget, RoutingRule, RoutingStrategy};
+    use crate::config::{AliasTarget, MatchSpec, ModelAlias, RoutingRule, RoutingStrategy};
 
     fn rule(pattern: Option<&str>, provider: &str) -> RoutingRule {
         RoutingRule {
@@ -65,7 +65,7 @@ mod tests {
         ModelAlias {
             name: name.into(),
             strategy: RoutingStrategy::Failover,
-            targets: vec![ModelTarget {
+            targets: vec![AliasTarget {
                 provider: "zai".into(),
                 model: "glm-5".into(),
             }],

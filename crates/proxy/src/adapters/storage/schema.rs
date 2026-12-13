@@ -2,6 +2,8 @@
 
 use rusqlite::{Connection, Error};
 
+use super::legacy_migration::migrate_legacy_model_list;
+
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, MIGRATION_V1),
     (2, MIGRATION_V2),
@@ -19,6 +21,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (14, MIGRATION_V14),
     (15, MIGRATION_V15),
     (16, MIGRATION_V16),
+    (17, MIGRATION_V17),
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -264,7 +267,47 @@ CREATE TABLE IF NOT EXISTS model_aliases (
 );
 "#;
 
+/// The credential and model lists that replace `providers`, `routing_rules`
+/// and `model_aliases`. `targets` is a JSON array of `ModelTarget`. This only
+/// creates the tables: filling them from the legacy tables needs Rust, so
+/// `ensure_current` runs `legacy_migration::migrate_legacy_model_list` right
+/// after. The legacy tables are not dropped here; the config switches over to
+/// the new tables later and drops them then.
+const MIGRATION_V17: &str = r#"
+CREATE TABLE IF NOT EXISTS credentials (
+    position             INTEGER NOT NULL,
+    name                 TEXT NOT NULL UNIQUE,
+    kind                 TEXT NOT NULL,
+    mode                 TEXT NOT NULL DEFAULT 'enabled',
+    base_url             TEXT,
+    openai_base_url      TEXT,
+    format_mode          TEXT NOT NULL DEFAULT 'both',
+    thinking_mode        TEXT NOT NULL DEFAULT 'split_only',
+    max_concurrent       INTEGER,
+    sanitize_empty_tools INTEGER NOT NULL DEFAULT 0,
+    auth_type            TEXT NOT NULL,
+    auth_api_key         TEXT,
+    auth_bearer          TEXT,
+    auth_access_token    TEXT,
+    auth_refresh_token   TEXT,
+    auth_expires_at_ms   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS models (
+    position INTEGER NOT NULL,
+    name     TEXT NOT NULL UNIQUE,
+    strategy TEXT NOT NULL DEFAULT 'failover',
+    targets  TEXT NOT NULL
+);
+"#;
+
 pub fn ensure_current(conn: &Connection) -> Result<(), Error> {
+    ensure_version(conn, i32::MAX)
+}
+
+/// Like [`ensure_current`] but stops after `max_version`. Lets tests build a
+/// database as an older release left it, then run the remaining migrations.
+pub fn ensure_version(conn: &Connection, max_version: i32) -> Result<(), Error> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     // WAL mode is safe with NORMAL — much faster writes without risking corruption.
@@ -277,8 +320,14 @@ pub fn ensure_current(conn: &Connection) -> Result<(), Error> {
 
     let mut current: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (target, sql) in MIGRATIONS {
-        if *target > current {
+        if *target > current && *target <= max_version {
             conn.execute_batch(sql)?;
+            if *target == 17 {
+                // The version is set only after the copy succeeds, so a failed
+                // copy is retried on the next start.
+                migrate_legacy_model_list(conn)
+                    .map_err(|e| Error::ToSqlConversionFailure(Box::new(e)))?;
+            }
             conn.pragma_update(None, "user_version", target)?;
             current = *target;
         }

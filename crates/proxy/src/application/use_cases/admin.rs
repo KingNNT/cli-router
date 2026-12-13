@@ -1218,7 +1218,7 @@ fn payload_to_config(
                     targets: m
                         .targets
                         .into_iter()
-                        .map(|t| crate::config::ModelTarget {
+                        .map(|t| crate::config::AliasTarget {
                             provider: t.provider,
                             model: t.model.trim().to_string(),
                         })

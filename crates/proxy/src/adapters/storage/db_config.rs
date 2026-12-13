@@ -6,9 +6,9 @@ use rusqlite::Connection;
 
 use crate::application::ports::ConfigRepository;
 use crate::config::{
-    AffinityConfig, AuthConfig, Config, ConfigError, FormatMode, MatchSpec, ModelAlias,
-    ProviderConfig, ProviderKind, ProviderMode, QuotaRule, RoutingRule, RoutingStrategy,
-    ThinkingLevel, ThinkingMode,
+    AffinityConfig, AuthConfig, Config, ConfigError, CredentialConfig, FormatMode, MatchSpec,
+    ModelAlias, ModelEntry, ModelTarget, ProviderConfig, ProviderKind, ProviderMode, QuotaRule,
+    RoutingRule, RoutingStrategy, ThinkingLevel, ThinkingMode,
 };
 
 /// Convert rusqlite errors into ConfigError::Validation.
@@ -364,6 +364,152 @@ fn load_models(conn: &Connection) -> Result<Vec<ModelAlias>, ConfigError> {
     .collect()
 }
 
+/// Read the `credentials` and `models` tables in list order.
+///
+/// Not yet used by [`DbConfigRepository`]: the legacy tables stay
+/// authoritative until the config switches over.
+pub fn load_model_list(
+    conn: &Connection,
+) -> Result<(Vec<CredentialConfig>, Vec<ModelEntry>), ConfigError> {
+    Ok((load_credentials(conn)?, load_model_entries(conn)?))
+}
+
+fn load_credentials(conn: &Connection) -> Result<Vec<CredentialConfig>, ConfigError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT name, kind, mode, base_url, openai_base_url, format_mode, thinking_mode,
+                    max_concurrent, sanitize_empty_tools, auth_type, auth_api_key, auth_bearer,
+                    auth_access_token, auth_refresh_token, auth_expires_at_ms
+             FROM credentials ORDER BY position",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(CredentialConfig {
+                name: row.get(0)?,
+                kind: parse_kind(&row.get::<_, String>(1)?),
+                mode: ProviderMode::parse(&row.get::<_, String>(2)?).unwrap_or_default(),
+                anthropic_base_url: none_if_empty(row.get(3)?),
+                openai_base_url: none_if_empty(row.get(4)?),
+                format_mode: match row.get::<_, String>(5)?.as_str() {
+                    "anthropic" => FormatMode::Anthropic,
+                    "openai" => FormatMode::OpenAi,
+                    _ => FormatMode::Both,
+                },
+                thinking_mode: match row.get::<_, String>(6)?.as_str() {
+                    "strip_all" => ThinkingMode::StripAll,
+                    _ => ThinkingMode::SplitOnly,
+                },
+                max_concurrent: row.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as usize),
+                sanitize_empty_tools: row.get::<_, i64>(8)? != 0,
+                auth: columns_to_auth(
+                    &row.get::<_, String>(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                    row.get(12)?,
+                    row.get(13)?,
+                    row.get(14)?,
+                ),
+            })
+        })
+        .map_err(db_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+}
+
+fn load_model_entries(conn: &Connection) -> Result<Vec<ModelEntry>, ConfigError> {
+    let mut stmt = conn
+        .prepare("SELECT name, strategy, targets FROM models ORDER BY position")
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(db_err)?;
+    rows.map(|r| {
+        let (name, strategy, targets) = r.map_err(db_err)?;
+        let targets: Vec<ModelTarget> = serde_json::from_str(&targets).map_err(|e| {
+            ConfigError::Validation(format!("model '{name}': invalid stored targets: {e}"))
+        })?;
+        Ok(ModelEntry {
+            name,
+            strategy: parse_strategy(&strategy),
+            targets,
+        })
+    })
+    .collect()
+}
+
+/// Replace the `credentials` and `models` tables with the given lists. Not
+/// transactional by itself: pass a transaction (it derefs to a connection) to
+/// make the replacement atomic.
+pub fn save_model_list(
+    conn: &Connection,
+    credentials: &[CredentialConfig],
+    models: &[ModelEntry],
+) -> Result<(), ConfigError> {
+    conn.execute("DELETE FROM credentials", [])
+        .map_err(db_err)?;
+    let mut stmt = conn
+        .prepare(
+            "INSERT INTO credentials (position, name, kind, mode, base_url, openai_base_url,
+                 format_mode, thinking_mode, max_concurrent, sanitize_empty_tools, auth_type,
+                 auth_api_key, auth_bearer, auth_access_token, auth_refresh_token, auth_expires_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        )
+        .map_err(db_err)?;
+    for (i, c) in credentials.iter().enumerate() {
+        let (auth_type, api_key, bearer, access_token, refresh_token, expires_at_ms) =
+            auth_to_columns(&c.auth);
+        stmt.execute(rusqlite::params![
+            i as i64,
+            c.name,
+            kind_to_str(c.kind),
+            c.mode.as_str(),
+            c.anthropic_base_url,
+            c.openai_base_url,
+            match c.format_mode {
+                FormatMode::Both => "both",
+                FormatMode::Anthropic => "anthropic",
+                FormatMode::OpenAi => "openai",
+            },
+            match c.thinking_mode {
+                ThinkingMode::SplitOnly => "split_only",
+                ThinkingMode::StripAll => "strip_all",
+            },
+            c.max_concurrent.map(|v| v as i64),
+            c.sanitize_empty_tools as i64,
+            auth_type,
+            api_key,
+            bearer,
+            access_token,
+            refresh_token,
+            expires_at_ms,
+        ])
+        .map_err(db_err)?;
+    }
+
+    conn.execute("DELETE FROM models", []).map_err(db_err)?;
+    let mut stmt = conn
+        .prepare("INSERT INTO models (position, name, strategy, targets) VALUES (?1, ?2, ?3, ?4)")
+        .map_err(db_err)?;
+    for (i, m) in models.iter().enumerate() {
+        let targets = serde_json::to_string(&m.targets)
+            .map_err(|e| ConfigError::Validation(e.to_string()))?;
+        stmt.execute(rusqlite::params![
+            i as i64,
+            m.name,
+            strategy_to_str(m.strategy),
+            targets
+        ])
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
 fn load_quota(conn: &Connection) -> Result<Vec<QuotaRule>, ConfigError> {
     let mut stmt = conn
         .prepare(
@@ -385,7 +531,7 @@ fn load_quota(conn: &Connection) -> Result<Vec<QuotaRule>, ConfigError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
 }
 
-fn parse_kind(s: &str) -> ProviderKind {
+pub(super) fn parse_kind(s: &str) -> ProviderKind {
     match s.trim().to_ascii_lowercase().as_str() {
         "anthropic" => ProviderKind::Anthropic,
         "zai" | "z.ai" | "z-ai" => ProviderKind::Zai,
@@ -428,7 +574,7 @@ fn strategy_to_str(s: RoutingStrategy) -> &'static str {
     }
 }
 
-fn columns_to_auth(
+pub(super) fn columns_to_auth(
     auth_type: &str,
     api_key: Option<String>,
     bearer: Option<String>,
@@ -612,7 +758,7 @@ mod tests {
 
     #[test]
     fn model_aliases_round_trip() {
-        use crate::config::{ModelAlias, ModelTarget};
+        use crate::config::{AliasTarget, ModelAlias};
         let repo = test_repo();
         let mut cfg = repo.load().unwrap();
         cfg.models = vec![
@@ -620,11 +766,11 @@ mod tests {
                 name: "smart".into(),
                 strategy: RoutingStrategy::RoundRobin,
                 targets: vec![
-                    ModelTarget {
+                    AliasTarget {
                         provider: "zai".into(),
                         model: "glm-5".into(),
                     },
-                    ModelTarget {
+                    AliasTarget {
                         provider: "deepseek".into(),
                         model: "deepseek-chat".into(),
                     },
@@ -633,7 +779,7 @@ mod tests {
             ModelAlias {
                 name: "fast".into(),
                 strategy: RoutingStrategy::Failover,
-                targets: vec![ModelTarget {
+                targets: vec![AliasTarget {
                     provider: "zai".into(),
                     model: "glm-4.5-air".into(),
                 }],
