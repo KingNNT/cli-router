@@ -1272,11 +1272,14 @@
             "$ref": "#/components/schemas/AffinityPayload"
           },
           "models": {
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
               "$ref": "#/components/schemas/ModelAliasPayload"
             },
-            "description": "Model aliases, in lookup order."
+            "description": "Model aliases, in lookup order. Absent (`null`) on a write keeps the\ncurrent aliases, so a client that predates the field cannot wipe them."
           },
           "port": {
             "type": "integer",
@@ -1308,7 +1311,15 @@
             }
           },
           "router": {
-            "$ref": "#/components/schemas/RouterSettingsPayload"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RouterSettingsPayload",
+                "description": "Retry/timeout settings. Absent on a write keeps the current ones."
+              }
+            ]
           },
           "routing": {
             "type": "array",

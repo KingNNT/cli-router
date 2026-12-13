@@ -1001,8 +1001,14 @@ impl RoutingProvider {
         let pool_size = route.pool.len();
         let order = self.compute_attempt_order(&route.pool, headers, &body);
 
-        for &idx in &order {
+        for (pos, &idx) in order.iter().enumerate() {
             let entry = &route.pool[idx];
+            // Cooling down the last usable entry would only turn its real
+            // failure into a synthetic "all rate-limited" 429 (and block the
+            // router's own retry), so the last one returns its failure as is.
+            let others_left = order[pos + 1..]
+                .iter()
+                .any(|&j| !route.pool[j].is_cooling_down());
             let attempt_name = entry.provider.name();
 
             // Skip if cooling down.
@@ -1068,9 +1074,9 @@ impl RoutingProvider {
                 }
                 Ok(UpstreamResponse::Buffered {
                     status,
-                    body: resp_body,
+                    body: ref resp_body,
                     ..
-                }) if status >= 500 => {
+                }) if status >= 500 && others_left => {
                     let preview =
                         String::from_utf8_lossy(&resp_body[..resp_body.len().min(200)]).to_string();
                     tracing::warn!(
@@ -1086,7 +1092,7 @@ impl RoutingProvider {
                     let resp = Self::translate_upstream_response(other, direction)?;
                     return Ok(annotate(resp, &entry.id, model));
                 }
-                Err(e) => {
+                Err(e) if others_left => {
                     tracing::warn!(
                         provider = attempt_name,
                         error = %e,
@@ -1095,6 +1101,7 @@ impl RoutingProvider {
                     entry.set_cooldown(DEFAULT_COOLDOWN_SECS * 1000);
                     continue;
                 }
+                Err(e) => return Err(e),
             }
         }
 

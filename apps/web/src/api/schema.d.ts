@@ -545,15 +545,18 @@ export interface components {
          */
         ConfigPayload: {
             affinity?: components["schemas"]["AffinityPayload"];
-            /** @description Model aliases, in lookup order. */
-            models?: components["schemas"]["ModelAliasPayload"][];
+            /**
+             * @description Model aliases, in lookup order. Absent (`null`) on a write keeps the
+             *     current aliases, so a client that predates the field cannot wipe them.
+             */
+            models?: components["schemas"]["ModelAliasPayload"][] | null;
             /** Format: int32 */
             port: number;
             pricing_db?: string | null;
             providers?: components["schemas"]["ProviderPayload"][];
             proxy_db?: string | null;
             quota?: components["schemas"]["QuotaPayload"][];
-            router?: components["schemas"]["RouterSettingsPayload"];
+            router?: null | components["schemas"]["RouterSettingsPayload"];
             routing?: components["schemas"]["RoutingRulePayload"][];
         };
         /** @description Request body for `POST /v1/messages/count_tokens`. */

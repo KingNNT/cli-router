@@ -2062,8 +2062,8 @@ mod modal_key_tests {
             affinity: AffinityPayload::default(),
             proxy_db: None,
             pricing_db: None,
-            models: vec![],
-            router: Default::default(),
+            models: None,
+            router: None,
         }));
         state
     }
@@ -2156,8 +2156,8 @@ mod modal_key_tests {
             affinity: AffinityPayload::default(),
             proxy_db: None,
             pricing_db: None,
-            models: vec![],
-            router: Default::default(),
+            models: None,
+            router: None,
         }));
         state
     }
@@ -2809,8 +2809,8 @@ mod modal_key_tests {
             affinity: AffinityPayload::default(),
             proxy_db: None,
             pricing_db: None,
-            models: vec![],
-            router: Default::default(),
+            models: None,
+            router: None,
         }));
         state.routing_selected = 0;
 

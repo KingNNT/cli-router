@@ -277,7 +277,23 @@ async fn timeout_on_last_target_is_an_upstream_timeout() {
 }
 
 #[tokio::test]
-async fn round_robin_retries_after_every_target_cools_down() {
+async fn round_robin_last_5xx_is_returned_and_retried() {
+    let server = server_with(FlakyThen {
+        failures: 1,
+        fail: ResponseTemplate::new(500),
+        seen: Default::default(),
+    })
+    .await;
+    // Without retries the client sees the upstream's own 500, not a
+    // "rate limited" 429 invented by the pool.
+    let cfg = config(
+        vec![provider("p", &server)],
+        RoutingStrategy::RoundRobin,
+        RouterSettings::default(),
+    );
+    assert_eq!(status(&send(&cfg).await.unwrap()), 500);
+    assert_eq!(hits(&server).await, 1);
+
     let server = server_with(FlakyThen {
         failures: 1,
         fail: ResponseTemplate::new(500),
@@ -289,13 +305,27 @@ async fn round_robin_retries_after_every_target_cools_down() {
         RoutingStrategy::RoundRobin,
         retries(1),
     );
-    // The only target cools down after its 500, so the retry finds no
-    // healthy target: round-robin reports the pool rate-limited rather than
-    // hammering a cooling provider.
+    assert_eq!(status(&send(&cfg).await.unwrap()), 200);
+    assert_eq!(hits(&server).await, 2);
+}
+
+#[tokio::test]
+async fn round_robin_all_429_is_still_rate_limited() {
+    let server = server_with(FlakyThen {
+        failures: 10,
+        fail: ResponseTemplate::new(429).insert_header("retry-after", "30"),
+        seen: Default::default(),
+    })
+    .await;
+    let cfg = config(
+        vec![provider("p", &server)],
+        RoutingStrategy::RoundRobin,
+        retries(2),
+    );
     match send(&cfg).await {
         Err(ProxyError::UpstreamRateLimited { .. }) => {}
         Err(other) => panic!("unexpected error {other:?}"),
         Ok(r) => panic!("unexpected status {}", status(&r)),
     }
-    assert_eq!(hits(&server).await, 1);
+    assert_eq!(hits(&server).await, 1, "a cooling pool is not retried");
 }

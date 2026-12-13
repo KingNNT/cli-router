@@ -112,11 +112,13 @@ pub struct ConfigPayload {
     pub proxy_db: Option<String>,
     #[serde(default)]
     pub pricing_db: Option<String>,
-    /// Model aliases, in lookup order.
+    /// Model aliases, in lookup order. Absent (`null`) on a write keeps the
+    /// current aliases, so a client that predates the field cannot wipe them.
     #[serde(default)]
-    pub models: Vec<ModelAliasPayload>,
+    pub models: Option<Vec<ModelAliasPayload>>,
+    /// Retry/timeout settings. Absent on a write keeps the current ones.
     #[serde(default)]
-    pub router: RouterSettingsPayload,
+    pub router: Option<RouterSettingsPayload>,
 }
 
 /// Body of a single-provider update. With `keep_stored_auth`, the server keeps
@@ -778,8 +780,8 @@ mod config_payload_tests {
             },
             proxy_db: None,
             pricing_db: None,
-            models: vec![],
-            router: Default::default(),
+            models: None,
+            router: None,
         };
         let json_str = serde_json::to_string(&payload).unwrap();
         let parsed: ConfigPayload = serde_json::from_str(&json_str).unwrap();

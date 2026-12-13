@@ -223,12 +223,19 @@ impl HandleMessages {
             Err(e) => {
                 // Record the failure so the row doesn't stay "started" forever.
                 let msg = e.to_string();
-                if let Err(log_err) = self.request_log.fail(
-                    &request_id,
-                    self.clock.now_ms(),
-                    &msg,
-                    &RequestUsage::default(),
-                ) {
+                // A timeout names the provider that stalled; other errors
+                // happen before (or without) a known leaf.
+                let attributed = RequestUsage {
+                    provider: match &e {
+                        ProxyError::UpstreamTimeout { provider, .. } => Some(provider.clone()),
+                        _ => None,
+                    },
+                    ..RequestUsage::default()
+                };
+                if let Err(log_err) =
+                    self.request_log
+                        .fail(&request_id, self.clock.now_ms(), &msg, &attributed)
+                {
                     tracing::error!(
                         request_id = %request_id,
                         error = %log_err,
@@ -969,6 +976,35 @@ mod tests {
         let failed = log.failed.lock().unwrap();
         assert_eq!(failed[0].3.provider.as_deref(), Some("zai"));
         assert_eq!(failed[0].3.upstream_model.as_deref(), Some("glm-5"));
+    }
+
+    #[tokio::test]
+    async fn upstream_timeout_row_is_attributed_to_the_timed_out_provider() {
+        let mut prov = FakeProvider::new(Ok("smart".into()));
+        prov.forward_response = Mutex::new(Some(Err(ProxyError::UpstreamTimeout {
+            provider: "zai".into(),
+            secs: 30,
+        })));
+        let log = Arc::new(FakeRequestLog::default());
+        let log_dyn: Arc<dyn RequestLogPort> = log.clone();
+        let uc = HandleMessages::new(
+            Arc::new(prov),
+            log_dyn,
+            fake_pricing(),
+            fake_clock(),
+            1,
+            noop_quota(),
+        );
+        let result = uc
+            .execute(HandleMessagesInput {
+                headers: HeaderMap::new(),
+                body: Bytes::from_static(br#"{"model":"smart"}"#),
+                api_format: ApiFormat::Anthropic,
+            })
+            .await;
+        assert!(matches!(result, Err(ProxyError::UpstreamTimeout { .. })));
+        let failed = log.failed.lock().unwrap();
+        assert_eq!(failed[0].3.provider.as_deref(), Some("zai"));
     }
 
     #[tokio::test]

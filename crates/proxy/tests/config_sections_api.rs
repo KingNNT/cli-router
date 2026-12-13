@@ -247,9 +247,10 @@ async fn put_models_updates_config() {
     let text = r.text().await.unwrap();
     assert_eq!(status, 200, "{text}");
     let cfg = get_config(&base).await;
-    assert_eq!(cfg.models.len(), 1);
-    assert_eq!(cfg.models[0].name, "smart");
-    assert_eq!(cfg.models[0].targets[0].model, "claude-sonnet-4");
+    let models = cfg.models.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].name, "smart");
+    assert_eq!(models[0].targets[0].model, "claude-sonnet-4");
 
     let bad = json!({"models": [{"name": "x", "targets": [{"provider": "ghost", "model": "m"}]}]});
     let r = c
