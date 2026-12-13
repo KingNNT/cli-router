@@ -33,6 +33,8 @@ curl -X PUT http://127.0.0.1:8787/admin/config \
   "routing":   [ /* RoutingRulePayload */ ], // luật định tuyến model → provider
   "quota":     [ /* QuotaPayload */ ],        // giới hạn quota theo cửa sổ thời gian
   "affinity":  { "enabled": true, "headers": ["x-session-id", "anthropic-session-id"] },
+  "models":    [ /* ModelAliasPayload */ ],  // model alias (xem §9)
+  "router":    { "num_retries": 0, "request_timeout_secs": null }, // retry/timeout (xem §10)
   "proxy_db":  null,            // optional override đường dẫn DB
   "pricing_db": null            // optional override đường dẫn pricing DB
 }
@@ -42,7 +44,7 @@ Ràng buộc validate (`Config::validate`):
 
 - Phải có **ít nhất 1 provider**.
 - `name` của provider phải **duy nhất**.
-- Phải có **ít nhất 1 routing rule**.
+- Phải có **ít nhất 1 routing rule hoặc 1 model alias**.
 - Mọi `provider` / `fallback` trong routing phải trỏ tới một `name` provider tồn tại.
 - Routing rule **không được** trỏ tới provider `disabled`; trỏ tới provider `monitor` thì hợp lệ
   (router bỏ qua tên đó lúc build — xem §5e).
@@ -577,9 +579,79 @@ xong, key subscription được lưu thành auth `bearer`
 
 ---
 
+## 9. Model alias (`models`) — "model ảo" kiểu LiteLLM
+
+Client gọi một tên ảo (vd `smart`), proxy phục vụ bằng danh sách `(provider, model thật)`:
+
+```jsonc
+// PUT /admin/models  (hoặc màn Models trên web UI)
+{
+  "models": [
+    {
+      "name": "smart",                 // tên client gửi trong "model"
+      "strategy": "failover",          // hoặc "round_robin" — giống routing rule
+      "targets": [
+        { "provider": "anthropic-work", "model": "claude-sonnet-4-5" },
+        { "provider": "zai",            "model": "glm-5" }
+      ]
+    }
+  ]
+}
+```
+
+- **Thứ tự tra cứu:** alias (khớp chính xác tên) → namespace `provider/model` → glob routing rule.
+  Alias thắng cả glob rule trùng tên.
+- Mỗi target **ghi đè `model` trong body** trước khi gửi; translation, failover, cooldown 429,
+  affinity, quota và `max_concurrent` hoạt động như routing rule (quota/concurrency tính theo provider).
+- Validate: tên không rỗng, không có khoảng trắng, duy nhất; ≥1 target; target có model; provider
+  phải tồn tại và không `disabled`. Target trỏ tới provider `monitor` bị bỏ qua lúc build; nếu
+  mọi target đều `monitor`, alias bị bỏ qua và request rơi xuống namespace/glob.
+- Không xoá được provider đang được alias dùng.
+- `GET /v1/models` liệt kê alias (owned_by `cli-router`) rồi tới routing rule có pattern là tên
+  model cụ thể (không chứa `* ? [ {`). Gửi header `anthropic-version` để nhận dạng Anthropic.
+
+Mỗi response từ data plane có header `x-cli-router-provider` (tên provider phục vụ) và
+`x-cli-router-model` (model thật đã gửi upstream). Request log lưu cả hai (`provider`,
+`upstream_model`) và tính giá theo model thật.
+
+## 10. Retry và timeout (`router`)
+
+Nằm trong section routing (`PUT /admin/routing` với `router`, hoặc màn Routing trên web UI);
+bỏ trống `router` thì giữ nguyên giá trị cũ. Áp dụng ngay khi lưu.
+
+| field | giá trị | ý nghĩa |
+|---|---|---|
+| `num_retries` | 0–5, mặc định 0 | số lần thử lại thêm khi gặp lỗi tạm thời |
+| `request_timeout_secs` | 1–3600 hoặc `null` (mặc định) | timeout mỗi lần gọi upstream, tính tới khi có response header |
+
+- **Được retry:** lỗi mạng, timeout, và response buffered 429 / 500 / 502 / 503 / 504 / 529.
+  Không retry 4xx khác, response streaming đã bắt đầu, hay 429 do quota/cooldown của chính proxy.
+- **Delay:** `min(500ms · 2^n, 8s)`; `retry-after` ≤ 8s thì chờ đúng giá trị đó, > 8s thì trả luôn
+  response cho client.
+- Timeout ở một target → chuyển target kế (failover) hoặc cooldown target (round-robin); nếu là
+  lần cuối, client nhận **504** `{"error":{"type":"timeout_error",…}}`. Stream đã bắt đầu vẫn dùng
+  idle timeout 180s như cũ.
+
+## 11. Endpoint tương thích OpenAI
+
+- `POST /v1/responses` — OpenAI Responses API, dịch sang Chat Completions rồi đi qua routing như
+  `/v1/chat/completions` (dùng được với mọi provider, kể cả Anthropic). Hỗ trợ `instructions`,
+  `input` (string hoặc item `message` / `function_call` / `function_call_output`; item `reasoning`
+  bị bỏ), function tools, `tool_choice`, `max_output_tokens`, `temperature`, `top_p`,
+  `reasoning.effort`, `text.format` (json_schema/json_object) và `stream`. **Không** hỗ trợ
+  `previous_response_id` (trả 400) và tool không phải function.
+- `GET /v1/models` — xem §9.
+- `GET /metrics` — Prometheus (chỉ loopback, như `/admin/*`): `cli_router_requests_total`,
+  `cli_router_tokens_total`, `cli_router_cost_usd_total` theo `provider`/`model` (model thật),
+  histogram `cli_router_request_duration_seconds` theo `provider`, gauge
+  `cli_router_requests_in_flight`. Số liệu tính từ lúc proxy khởi động.
+
+---
+
 ## Tham chiếu chéo
 
-- Routing / load balancing / priority / namespace: xem `RoutingRulePayload` và `RoutingStrategy` trong code.
+- Routing / load balancing / priority / namespace / alias / retry: `crates/proxy/src/adapters/providers/routing.rs`.
+- Responses API: `crates/proxy/src/adapters/translation/responses_to_chat.rs`; metrics: `crates/proxy/src/adapters/metrics.rs`.
 - Kiểu dữ liệu config: `crates/proxy/src/config.rs`; payload wire: `crates/proxy-admin-api/src/lib.rs`.
 - Default URL & xử lý auth từng provider: `crates/proxy/src/adapters/providers/{anthropic,zai,deepseek,openai,codex,minimax,kimi}.rs`.
 - `opencode_go` (default URL, auth, seed `model_formats`): `crates/proxy/src/adapters/providers/upstream.rs` (`default_urls`, `preset_model_formats`).

@@ -156,8 +156,10 @@ per-provider cost/usage queries are empty).
   `min(500ms·2^n, 8s)`; an upstream `retry-after` ≤ 8s raises the delay to
   it; `retry-after` > 8s stops retrying and returns the response.
 - `ConfigPayload.router { num_retries, request_timeout_secs }`;
-  `SettingsPayload.router` optional (absent keeps current). Web Settings
-  screen gets both fields.
+  `RoutingSectionPayload.router` optional (absent keeps current), edited on
+  the web Routing screen. (Not Settings: that screen is locked when the
+  proxy runs in Docker.) The timeout bounds the call until response headers;
+  an open stream keeps the 180s idle timeout.
 
 ### Metrics
 
