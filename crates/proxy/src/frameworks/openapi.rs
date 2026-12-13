@@ -198,6 +198,7 @@ pub struct CountTokensRequest {
             proxy_admin_api::ErrorDetail,
             proxy_admin_api::ProviderUpdateRequest,
             proxy_admin_api::RoutingSectionPayload,
+            proxy_admin_api::RouterSettingsPayload,
             proxy_admin_api::QuotaSectionPayload,
             proxy_admin_api::ModelsSectionPayload,
             proxy_admin_api::ModelAliasPayload,

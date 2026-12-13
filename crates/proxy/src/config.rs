@@ -26,7 +26,26 @@ pub struct Config {
     /// ordered list of `(provider, upstream model)` targets.
     #[serde(default)]
     pub models: Vec<ModelAlias>,
+    /// Retry and timeout behaviour for upstream calls.
+    #[serde(default)]
+    pub router: RouterSettings,
 }
+
+/// How the router retries transient failures and bounds upstream calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouterSettings {
+    /// Extra attempts after a retryable failure (0–5).
+    #[serde(default)]
+    pub num_retries: u32,
+    /// Per-attempt upstream timeout in seconds (1–3600); `None` = no limit.
+    #[serde(default)]
+    pub request_timeout_secs: Option<u64>,
+}
+
+/// Highest `RouterSettings::num_retries` accepted.
+pub const MAX_RETRIES: u32 = 5;
+/// Highest `RouterSettings::request_timeout_secs` accepted.
+pub const MAX_REQUEST_TIMEOUT_SECS: u64 = 3600;
 
 /// A model name clients can request, resolved by the router to one of its
 /// targets (LiteLLM's model group).
@@ -580,6 +599,18 @@ impl Config {
             ));
         }
         self.validate_models()?;
+        if self.router.num_retries > MAX_RETRIES {
+            return Err(ConfigError::Validation(format!(
+                "num_retries must be 0..={MAX_RETRIES}"
+            )));
+        }
+        if let Some(t) = self.router.request_timeout_secs
+            && !(1..=MAX_REQUEST_TIMEOUT_SECS).contains(&t)
+        {
+            return Err(ConfigError::Validation(format!(
+                "request_timeout_secs must be 1..={MAX_REQUEST_TIMEOUT_SECS}"
+            )));
+        }
         for (i, r) in self.routing.iter().enumerate() {
             let primary = self
                 .providers
@@ -942,6 +973,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
             models: vec![],
+            router: Default::default(),
         };
         assert!(
             cfg.validate().is_ok(),
@@ -982,6 +1014,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
             models: vec![],
+            router: Default::default(),
         };
         let err = cfg.validate().unwrap_err();
         assert!(
@@ -1039,6 +1072,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
             models: vec![],
+            router: Default::default(),
         };
         let err = cfg.validate().unwrap_err();
         assert!(
@@ -1058,6 +1092,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
             models: vec![],
+            router: Default::default(),
         };
         assert!(cfg.validate().is_err());
     }
@@ -1095,6 +1130,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
             models: vec![],
+            router: Default::default(),
         };
         let err = cfg.validate().unwrap_err();
         assert!(format!("{err}").contains("nonexistent"));
@@ -1150,6 +1186,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
             models: vec![],
+            router: Default::default(),
         };
         assert!(format!("{}", cfg.validate().unwrap_err()).contains("duplicate"));
     }
@@ -1187,6 +1224,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
             models: vec![],
+            router: Default::default(),
         };
         assert!(format!("{}", cfg.validate().unwrap_err()).contains("ghost"));
     }
@@ -1309,6 +1347,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: vec![],
             models: vec![],
+            router: Default::default(),
         };
         assert!(cfg.validate().is_ok());
         cfg.providers[0].model_formats = Some("glm-*=nope".into());
@@ -1363,6 +1402,7 @@ mod tests {
             affinity: AffinityConfig::default(),
             quota: vec![],
             models,
+            router: Default::default(),
         }
     }
 
@@ -1444,5 +1484,38 @@ mod tests {
     fn models_default_to_empty_when_absent_from_json() {
         let cfg: Config = serde_json::from_str(r#"{"providers":[]}"#).unwrap();
         assert!(cfg.models.is_empty());
+    }
+
+    #[test]
+    fn router_settings_default_to_no_retries_and_no_timeout() {
+        let cfg: Config = serde_json::from_str(r#"{"providers":[]}"#).unwrap();
+        assert_eq!(cfg.router, RouterSettings::default());
+        assert_eq!(cfg.router.num_retries, 0);
+        assert_eq!(cfg.router.request_timeout_secs, None);
+    }
+
+    #[test]
+    fn router_settings_are_range_checked() {
+        let with = |num_retries, request_timeout_secs| {
+            let mut cfg = alias_cfg(vec![alias("smart", &[("zai", "glm-5")])]);
+            cfg.router = RouterSettings {
+                num_retries,
+                request_timeout_secs,
+            };
+            cfg.validate().map_err(|e| e.to_string())
+        };
+        assert!(with(5, Some(1)).is_ok());
+        assert!(with(0, Some(3600)).is_ok());
+        assert!(with(6, None).unwrap_err().contains("num_retries"));
+        assert!(
+            with(0, Some(0))
+                .unwrap_err()
+                .contains("request_timeout_secs")
+        );
+        assert!(
+            with(0, Some(3601))
+                .unwrap_err()
+                .contains("request_timeout_secs")
+        );
     }
 }

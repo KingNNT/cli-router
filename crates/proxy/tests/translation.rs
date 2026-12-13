@@ -120,6 +120,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
         affinity: Default::default(),
         quota: Vec::new(),
         models: vec![],
+        router: Default::default(),
     }));
     let oauth_sessions = Arc::new(OAuthSessionStore::new());
     let http = reqwest::Client::new();

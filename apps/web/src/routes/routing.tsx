@@ -123,6 +123,46 @@ export function RoutingScreen() {
           </section>
 
           <section className="space-y-3">
+            <h2 className="font-medium text-lg">Retries and timeout</h2>
+            <div className="grid max-w-xl grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field
+                label="Retries"
+                hint="Extra attempts after a 429, 5xx, 529, network error or timeout."
+                error={showErrors ? errors?.retries : undefined}
+              >
+                {(id, describedBy) => (
+                  <Input
+                    id={id}
+                    aria-describedby={describedBy}
+                    inputMode="numeric"
+                    value={draft.retries}
+                    onChange={(e) =>
+                      edit({ ...draft, retries: e.target.value })
+                    }
+                  />
+                )}
+              </Field>
+              <Field
+                label="Request timeout (seconds)"
+                hint="Per attempt, until the upstream starts answering. Empty means no limit."
+                error={showErrors ? errors?.timeout : undefined}
+              >
+                {(id, describedBy) => (
+                  <Input
+                    id={id}
+                    aria-describedby={describedBy}
+                    inputMode="numeric"
+                    value={draft.timeout}
+                    onChange={(e) =>
+                      edit({ ...draft, timeout: e.target.value })
+                    }
+                  />
+                )}
+              </Field>
+            </div>
+          </section>
+
+          <section className="space-y-3">
             <h2 className="font-medium text-lg">Affinity</h2>
             <CheckboxField
               label="Sticky sessions"

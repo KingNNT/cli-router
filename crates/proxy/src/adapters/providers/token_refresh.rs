@@ -398,6 +398,7 @@ mod tests {
             affinity: Default::default(),
             quota: vec![],
             models: vec![],
+            router: Default::default(),
         }
     }
 

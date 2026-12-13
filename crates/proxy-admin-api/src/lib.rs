@@ -115,6 +115,8 @@ pub struct ConfigPayload {
     /// Model aliases, in lookup order.
     #[serde(default)]
     pub models: Vec<ModelAliasPayload>,
+    #[serde(default)]
+    pub router: RouterSettingsPayload,
 }
 
 /// Body of a single-provider update. With `keep_stored_auth`, the server keeps
@@ -127,12 +129,27 @@ pub struct ProviderUpdateRequest {
     pub keep_stored_auth: bool,
 }
 
-/// Routing section of the config: rules plus affinity settings.
+/// Routing section of the config: rules, affinity and router settings.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct RoutingSectionPayload {
     pub routing: Vec<RoutingRulePayload>,
     #[serde(default)]
     pub affinity: AffinityPayload,
+    /// Retry/timeout settings; absent keeps the current ones.
+    #[serde(default)]
+    pub router: Option<RouterSettingsPayload>,
+}
+
+/// Retries for transient upstream failures and a per-attempt timeout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RouterSettingsPayload {
+    /// Extra attempts after a retryable failure (429, 5xx, 529, transport
+    /// error, timeout), 0–5.
+    #[serde(default)]
+    pub num_retries: u32,
+    /// Per-attempt upstream timeout in seconds (1–3600); `null` = no limit.
+    #[serde(default)]
+    pub request_timeout_secs: Option<u64>,
 }
 
 /// Quota section of the config.
@@ -762,6 +779,7 @@ mod config_payload_tests {
             proxy_db: None,
             pricing_db: None,
             models: vec![],
+            router: Default::default(),
         };
         let json_str = serde_json::to_string(&payload).unwrap();
         let parsed: ConfigPayload = serde_json::from_str(&json_str).unwrap();

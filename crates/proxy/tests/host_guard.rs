@@ -68,6 +68,7 @@ async fn start() -> std::net::SocketAddr {
         affinity: Default::default(),
         quota: Vec::new(),
         models: vec![],
+        router: Default::default(),
     }));
     let http = reqwest::Client::new();
     let stub: Arc<dyn Provider> = Arc::new(UpstreamProvider::new(

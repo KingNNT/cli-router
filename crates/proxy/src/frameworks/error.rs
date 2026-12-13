@@ -83,6 +83,19 @@ impl IntoResponse for ProxyError {
                 })),
             )
                 .into_response(),
+            ProxyError::UpstreamTimeout { provider, secs } => {
+                tracing::warn!(provider = %provider, secs, "upstream timed out");
+                (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Json(serde_json::json!({
+                        "error": {
+                            "type": "timeout_error",
+                            "message": format!("upstream {provider} did not respond within {secs}s"),
+                        }
+                    })),
+                )
+                    .into_response()
+            }
             ProxyError::UpstreamUsage { provider, message } => {
                 tracing::warn!(provider = %provider, %message, "upstream usage query failed");
                 (
@@ -105,5 +118,24 @@ impl IntoResponse for ProxyError {
                     .into_response()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn upstream_timeout_is_a_504_timeout_error() {
+        let resp = ProxyError::UpstreamTimeout {
+            provider: "zai".into(),
+            secs: 30,
+        }
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["type"], "timeout_error");
+        assert!(v["error"]["message"].as_str().unwrap().contains("30s"));
     }
 }

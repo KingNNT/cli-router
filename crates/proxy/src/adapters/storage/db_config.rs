@@ -59,6 +59,14 @@ impl ConfigRepository for DbConfigRepository {
                 .unwrap_or_else(default_affinity_headers),
         };
 
+        let router = crate::config::RouterSettings {
+            num_retries: load_setting(&conn, "num_retries")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            request_timeout_secs: load_setting(&conn, "request_timeout_secs")
+                .and_then(|s| s.parse().ok()),
+        };
+
         let providers = load_providers(&conn)?;
         let routing = load_routing(&conn)?;
         let quota = load_quota(&conn)?;
@@ -73,6 +81,7 @@ impl ConfigRepository for DbConfigRepository {
             affinity,
             quota,
             models,
+            router,
         })
     }
 
@@ -102,6 +111,12 @@ impl ConfigRepository for DbConfigRepository {
                 .map_err(|e| ConfigError::Validation(e.to_string()))?;
             stmt.execute(["affinity_headers", &headers_json])
                 .map_err(db_err)?;
+            stmt.execute(["num_retries", &config.router.num_retries.to_string()])
+                .map_err(db_err)?;
+            if let Some(t) = config.router.request_timeout_secs {
+                stmt.execute(["request_timeout_secs", &t.to_string()])
+                    .map_err(db_err)?;
+            }
         }
 
         // Save providers
@@ -630,6 +645,22 @@ mod tests {
         cfg.models.truncate(1);
         repo.save(&cfg).unwrap();
         assert_eq!(repo.load().unwrap().models, cfg.models, "save replaces");
+    }
+
+    #[test]
+    fn router_settings_round_trip() {
+        let repo = test_repo();
+        let mut cfg = repo.load().unwrap();
+        assert_eq!(cfg.router, crate::config::RouterSettings::default());
+        cfg.router = crate::config::RouterSettings {
+            num_retries: 3,
+            request_timeout_secs: Some(90),
+        };
+        repo.save(&cfg).unwrap();
+        assert_eq!(repo.load().unwrap().router, cfg.router);
+        cfg.router.request_timeout_secs = None;
+        repo.save(&cfg).unwrap();
+        assert_eq!(repo.load().unwrap().router.request_timeout_secs, None);
     }
 
     #[test]

@@ -537,6 +537,7 @@ export interface components {
             providers?: components["schemas"]["ProviderPayload"][];
             proxy_db?: string | null;
             quota?: components["schemas"]["QuotaPayload"][];
+            router?: components["schemas"]["RouterSettingsPayload"];
             routing?: components["schemas"]["RoutingRulePayload"][];
         };
         /** @description Request body for `POST /v1/messages/count_tokens`. */
@@ -871,6 +872,20 @@ export interface components {
             /** @description Function tools. */
             tools?: unknown[] | null;
         };
+        /** @description Retries for transient upstream failures and a per-attempt timeout. */
+        RouterSettingsPayload: {
+            /**
+             * Format: int32
+             * @description Extra attempts after a retryable failure (429, 5xx, 529, transport
+             *     error, timeout), 0–5.
+             */
+            num_retries?: number;
+            /**
+             * Format: int64
+             * @description Per-attempt upstream timeout in seconds (1–3600); `null` = no limit.
+             */
+            request_timeout_secs?: number | null;
+        };
         RoutingRulePayload: {
             fallback?: string[];
             match: components["schemas"]["MatchPayload"];
@@ -879,9 +894,10 @@ export interface components {
             provider: string;
             strategy?: components["schemas"]["RoutingStrategyPayload"];
         };
-        /** @description Routing section of the config: rules plus affinity settings. */
+        /** @description Routing section of the config: rules, affinity and router settings. */
         RoutingSectionPayload: {
             affinity?: components["schemas"]["AffinityPayload"];
+            router?: null | components["schemas"]["RouterSettingsPayload"];
             routing: components["schemas"]["RoutingRulePayload"][];
         };
         /** @enum {string} */

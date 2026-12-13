@@ -107,6 +107,7 @@ pub fn config(providers: Vec<ProviderConfig>, routing: Vec<RoutingRule>) -> Conf
         },
         quota: vec![],
         models: vec![],
+        router: Default::default(),
     }
 }
 

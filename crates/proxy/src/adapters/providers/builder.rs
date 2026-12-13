@@ -248,6 +248,7 @@ pub fn build_routing_provider(
             .leaves(leaves.clone())
             .affinity(cfg.affinity.clone())
             .quota(quota)
+            .router(cfg.router)
             .build(),
     ))
 }
@@ -562,6 +563,7 @@ mod tests {
             affinity: Default::default(),
             quota: vec![],
             models: vec![],
+            router: Default::default(),
         };
         let leaves = build_leaves(&cfg.providers, reqwest::Client::new()).unwrap();
         assert!(leaves.contains_key("on"));
@@ -761,6 +763,7 @@ mod tests {
                 affinity: Default::default(),
                 quota: vec![],
                 models: vec![],
+                router: Default::default(),
             }
         };
         let adapters = build_account_usage(Arc::new(std::sync::RwLock::new(config)));
@@ -816,6 +819,7 @@ mod tests {
             affinity: Default::default(),
             quota: vec![],
             models: vec![],
+            router: Default::default(),
         }
     }
 

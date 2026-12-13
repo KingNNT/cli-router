@@ -82,6 +82,7 @@ mod tests {
             affinity: Default::default(),
             quota: vec![],
             models,
+            router: Default::default(),
         };
         ListModels::new(Arc::new(RwLock::new(cfg))).execute()
     }

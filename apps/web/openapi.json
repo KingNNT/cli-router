@@ -1288,6 +1288,9 @@
               "$ref": "#/components/schemas/QuotaPayload"
             }
           },
+          "router": {
+            "$ref": "#/components/schemas/RouterSettingsPayload"
+          },
           "routing": {
             "type": "array",
             "items": {
@@ -2211,6 +2214,27 @@
           }
         }
       },
+      "RouterSettingsPayload": {
+        "type": "object",
+        "description": "Retries for transient upstream failures and a per-attempt timeout.",
+        "properties": {
+          "num_retries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Extra attempts after a retryable failure (429, 5xx, 529, transport\nerror, timeout), 0–5.",
+            "minimum": 0
+          },
+          "request_timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Per-attempt upstream timeout in seconds (1–3600); `null` = no limit.",
+            "minimum": 0
+          }
+        }
+      },
       "RoutingRulePayload": {
         "type": "object",
         "required": [
@@ -2245,13 +2269,24 @@
       },
       "RoutingSectionPayload": {
         "type": "object",
-        "description": "Routing section of the config: rules plus affinity settings.",
+        "description": "Routing section of the config: rules, affinity and router settings.",
         "required": [
           "routing"
         ],
         "properties": {
           "affinity": {
             "$ref": "#/components/schemas/AffinityPayload"
+          },
+          "router": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RouterSettingsPayload",
+                "description": "Retry/timeout settings; absent keeps the current ones."
+              }
+            ]
           },
           "routing": {
             "type": "array",

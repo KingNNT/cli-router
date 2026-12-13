@@ -2063,6 +2063,7 @@ mod modal_key_tests {
             proxy_db: None,
             pricing_db: None,
             models: vec![],
+            router: Default::default(),
         }));
         state
     }
@@ -2156,6 +2157,7 @@ mod modal_key_tests {
             proxy_db: None,
             pricing_db: None,
             models: vec![],
+            router: Default::default(),
         }));
         state
     }
@@ -2808,6 +2810,7 @@ mod modal_key_tests {
             proxy_db: None,
             pricing_db: None,
             models: vec![],
+            router: Default::default(),
         }));
         state.routing_selected = 0;
 

@@ -32,6 +32,7 @@ async fn start() -> String {
         affinity: Default::default(),
         quota: Vec::new(),
         models: vec![],
+        router: Default::default(),
     }));
     let http = reqwest::Client::new();
     let stub: Arc<dyn Provider> = Arc::new(UpstreamProvider::new(

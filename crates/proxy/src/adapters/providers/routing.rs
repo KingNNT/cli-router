@@ -203,6 +203,8 @@ pub struct RoutingProvider {
     affinity: crate::config::AffinityConfig,
     /// Quota enforcement — checked per leaf provider before forwarding.
     quota: Arc<dyn QuotaPort>,
+    /// Retries and per-attempt timeout.
+    settings: crate::config::RouterSettings,
 }
 
 impl RoutingProvider {
@@ -235,6 +237,7 @@ pub struct RoutingProviderBuilder {
     leaves: std::collections::HashMap<String, Arc<dyn Provider>>,
     affinity: crate::config::AffinityConfig,
     quota: Arc<dyn QuotaPort>,
+    settings: crate::config::RouterSettings,
     /// Per-provider concurrency overrides, keyed by provider name. Providers
     /// absent from the map fall back to `DEFAULT_MAX_CONCURRENT`. Must be set
     /// via `.concurrency(...)` *before* any `.rule(...)` call to take effect.
@@ -250,6 +253,7 @@ impl Default for RoutingProviderBuilder {
             leaves: std::collections::HashMap::new(),
             affinity: Default::default(),
             quota: Arc::new(crate::adapters::quota::NoopQuota),
+            settings: Default::default(),
             concurrency: std::collections::HashMap::new(),
         }
     }
@@ -269,6 +273,12 @@ impl RoutingProviderBuilder {
 
     pub fn quota(mut self, quota: Arc<dyn QuotaPort>) -> Self {
         self.quota = quota;
+        self
+    }
+
+    /// Retry and timeout settings for upstream calls.
+    pub fn router(mut self, settings: crate::config::RouterSettings) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -375,6 +385,7 @@ impl RoutingProviderBuilder {
             leaves: self.leaves,
             affinity: self.affinity,
             quota: self.quota,
+            settings: self.settings,
         }
     }
 }
@@ -440,10 +451,43 @@ impl Provider for RoutingProvider {
 }
 
 impl RoutingProvider {
-    /// Resolve the request's model to a provider (namespace, then glob rule)
-    /// and forward it, translating between the client's and the leaf's wire
-    /// formats as needed.
+    /// Route the request, retrying transient failures up to
+    /// `settings.num_retries` times with capped exponential backoff.
     async fn route(
+        &self,
+        client_format: ApiFormat,
+        path: &str,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        let mut attempt: u32 = 0;
+        loop {
+            let result = self
+                .route_once(client_format, path, headers, body.clone(), streaming)
+                .await;
+            if attempt >= self.settings.num_retries {
+                return result;
+            }
+            let Some(delay) = retry_delay(&result, attempt) else {
+                return result;
+            };
+            tracing::warn!(
+                target: "routing",
+                attempt = attempt + 1,
+                delay_ms = delay.as_millis() as u64,
+                outcome = %describe(&result),
+                "retrying transient upstream failure"
+            );
+            tokio::time::sleep(delay).await;
+            attempt += 1;
+        }
+    }
+
+    /// Resolve the request's model to a provider (alias, namespace, then glob
+    /// rule) and forward it once, translating between the client's and the
+    /// leaf's wire formats as needed.
+    async fn route_once(
         &self,
         client_format: ApiFormat,
         path: &str,
@@ -488,15 +532,17 @@ impl RoutingProvider {
                 native_path = native_path,
                 "namespace route"
             );
-            let raw = Self::send(
-                provider.as_ref(),
-                format,
-                native_path,
-                headers,
-                send_body,
-                streaming,
-            )
-            .await?;
+            let raw = self
+                .send(
+                    namespace,
+                    provider.as_ref(),
+                    format,
+                    native_path,
+                    headers,
+                    send_body,
+                    streaming,
+                )
+                .await?;
             let resp = Self::translate_upstream_response(raw, direction)?;
             return Ok(annotate(resp, namespace, bare_model));
         }
@@ -573,8 +619,13 @@ impl RoutingProvider {
         Ok((direction, format, native_path, send_body))
     }
 
-    /// Call the leaf through the method matching its native `format`.
+    /// Call the leaf through the method matching its native `format`,
+    /// bounded by `settings.request_timeout_secs` (until response headers; a
+    /// stream that has started is governed by the stream idle timeout).
+    #[allow(clippy::too_many_arguments)]
     async fn send(
+        &self,
+        name: &str,
         provider: &dyn Provider,
         format: ApiFormat,
         path: &str,
@@ -582,14 +633,27 @@ impl RoutingProvider {
         body: Bytes,
         streaming: bool,
     ) -> Result<UpstreamResponse, ProxyError> {
-        match format {
-            ApiFormat::Anthropic => provider.forward(path, headers, body, streaming).await,
-            ApiFormat::OpenAI => {
-                provider
-                    .forward_openai(path, headers, body, streaming)
-                    .await
+        let call = async {
+            match format {
+                ApiFormat::Anthropic => provider.forward(path, headers, body, streaming).await,
+                ApiFormat::OpenAI => {
+                    provider
+                        .forward_openai(path, headers, body, streaming)
+                        .await
+                }
             }
-        }
+        };
+        let Some(secs) = self.settings.request_timeout_secs else {
+            return call.await;
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(secs), call)
+            .await
+            .unwrap_or_else(|_| {
+                Err(ProxyError::UpstreamTimeout {
+                    provider: name.to_string(),
+                    secs,
+                })
+            })
     }
 
     /// Translate a request body from `client_format` to the provider's native format.
@@ -844,15 +908,17 @@ impl RoutingProvider {
             let (model, body) = Self::target(entry, model, &body)?;
             let (direction, upstream_format, native_path, send_body) =
                 Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
-            let raw_resp = Self::send(
-                entry.provider.as_ref(),
-                upstream_format,
-                native_path,
-                headers,
-                send_body,
-                streaming,
-            )
-            .await;
+            let raw_resp = self
+                .send(
+                    &entry.id,
+                    entry.provider.as_ref(),
+                    upstream_format,
+                    native_path,
+                    headers,
+                    send_body,
+                    streaming,
+                )
+                .await;
 
             match raw_resp {
                 Ok(UpstreamResponse::Buffered {
@@ -972,15 +1038,17 @@ impl RoutingProvider {
             let (model, body) = Self::target(entry, model, &body)?;
             let (direction, upstream_format, native_path, send_body) =
                 Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
-            let raw_resp = Self::send(
-                entry.provider.as_ref(),
-                upstream_format,
-                native_path,
-                headers,
-                send_body,
-                streaming,
-            )
-            .await;
+            let raw_resp = self
+                .send(
+                    &entry.id,
+                    entry.provider.as_ref(),
+                    upstream_format,
+                    native_path,
+                    headers,
+                    send_body,
+                    streaming,
+                )
+                .await;
 
             match raw_resp {
                 Ok(UpstreamResponse::Buffered {
@@ -1048,6 +1116,57 @@ impl RoutingProvider {
                 pool_size
             ),
         })
+    }
+}
+
+/// Longest delay the router waits before a retry; an upstream asking for
+/// longer is answered with its own response instead.
+const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(8);
+/// First retry delay; doubles per attempt up to `MAX_RETRY_DELAY`.
+const BASE_RETRY_DELAY_MS: u64 = 500;
+
+/// How long to wait before retrying `result`, or `None` if it must not be
+/// retried: success, client errors, streams already flowing, the proxy's own
+/// quota/cool-down rejections, or an upstream `retry-after` beyond the cap.
+fn retry_delay(
+    result: &Result<UpstreamResponse, ProxyError>,
+    attempt: u32,
+) -> Option<std::time::Duration> {
+    let backoff = std::time::Duration::from_millis(
+        BASE_RETRY_DELAY_MS.saturating_mul(1u64 << attempt.min(16)),
+    )
+    .min(MAX_RETRY_DELAY);
+    match result {
+        Err(ProxyError::UpstreamTransport(_)) | Err(ProxyError::UpstreamTimeout { .. }) => {
+            Some(backoff)
+        }
+        Ok(UpstreamResponse::Buffered {
+            status: 429 | 500 | 502 | 503 | 504 | 529,
+            headers,
+            ..
+        }) => {
+            match headers
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+            {
+                Some(secs) => {
+                    let wanted = std::time::Duration::from_secs(secs);
+                    (wanted <= MAX_RETRY_DELAY).then(|| wanted.max(backoff))
+                }
+                None => Some(backoff),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Short label for a retried outcome, for logs.
+fn describe(result: &Result<UpstreamResponse, ProxyError>) -> String {
+    match result {
+        Ok(UpstreamResponse::Buffered { status, .. })
+        | Ok(UpstreamResponse::Streaming { status, .. }) => format!("status {status}"),
+        Err(e) => e.to_string(),
     }
 }
 

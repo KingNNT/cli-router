@@ -117,6 +117,7 @@ fn config(
         },
         quota: vec![],
         models,
+        router: Default::default(),
     };
     cfg.validate().expect("test config must be valid");
     cfg
