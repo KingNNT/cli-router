@@ -46,6 +46,16 @@ describe("Requests screen", () => {
     expect(await screen.findByText(/No requests yet/)).toBeInTheDocument();
   });
 
+  it("shows the upstream model when routing rewrote it", async () => {
+    setup(2, [
+      item(1, { model: "smart", upstream_model: "glm-5" }),
+      item(2, { model: "claude-sonnet", upstream_model: "claude-sonnet" }),
+    ]);
+    expect(await screen.findByText("smart → glm-5")).toBeInTheDocument();
+    expect(screen.getByText("claude-sonnet")).toBeInTheDocument();
+    expect(screen.queryByText(/claude-sonnet →/)).not.toBeInTheDocument();
+  });
+
   it("pages with limit 50 and offset using total_count", async () => {
     const first = Array.from({ length: 50 }, (_, i) => item(i));
     const { seen, user } = setup(120, first);

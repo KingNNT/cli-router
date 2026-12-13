@@ -6,6 +6,22 @@ use crate::application::errors::ProxyError;
 use crate::application::ports::{
     ApiFormat, BoxedByteStream, Provider, QuotaPort, RequestLogPort, UpstreamResponse, UsageParser,
 };
+
+/// Response header naming the provider that served a request (set by routing).
+const PROVIDER_HEADER: &str = "x-cli-router-provider";
+/// Response header naming the model actually sent upstream (set by routing).
+const MODEL_HEADER: &str = "x-cli-router-model";
+
+/// The `(provider, upstream model)` a routed response names in its headers.
+fn attribution(headers: &HeaderMap) -> (Option<String>, Option<String>) {
+    let get = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    (get(PROVIDER_HEADER), get(MODEL_HEADER))
+}
 use crate::domain::{RequestStart, RequestUsage, UsageRecord};
 use bytes::Bytes;
 use http::HeaderMap;
@@ -271,6 +287,7 @@ impl HandleMessages {
         provider_id: String,
         translation_direction: Option<String>,
     ) -> Result<HandleMessagesOutput, ProxyError> {
+        let (served_by, upstream_model) = attribution(&headers);
         if (200..300).contains(&status) {
             let usage = match api_format {
                 ApiFormat::Anthropic => self.provider.parse_usage_json(&body).unwrap_or_default(),
@@ -279,9 +296,12 @@ impl HandleMessages {
                     .parse_usage_json_openai(&body)
                     .unwrap_or_default(),
             };
-            let cost = compute_cost(&self.pricing, &model, &usage);
+            let priced_as = upstream_model.as_deref().unwrap_or(&model);
+            let cost = compute_cost(&self.pricing, priced_as, &usage);
             let mut req_usage = to_request_usage(&usage, cost);
             req_usage.translation_direction = translation_direction;
+            req_usage.provider = served_by;
+            req_usage.upstream_model = upstream_model;
             if let Err(e) = self
                 .request_log
                 .complete(&request_id, self.clock.now_ms(), &req_usage)
@@ -306,12 +326,15 @@ impl HandleMessages {
                 "upstream returned non-2xx response"
             );
             let msg = String::from_utf8_lossy(&body).to_string();
-            if let Err(e) = self.request_log.fail(
-                &request_id,
-                self.clock.now_ms(),
-                &msg,
-                &RequestUsage::default(),
-            ) {
+            let attributed = RequestUsage {
+                provider: served_by,
+                upstream_model,
+                ..RequestUsage::default()
+            };
+            if let Err(e) =
+                self.request_log
+                    .fail(&request_id, self.clock.now_ms(), &msg, &attributed)
+            {
                 tracing::error!(request_id = %request_id, error = %e, "failed to record errored row");
             }
             Ok(HandleMessagesOutput::Buffered {
@@ -353,11 +376,14 @@ impl HandleMessages {
         let clock = self.clock.clone();
         let quota = self.quota.clone();
         let req_id = request_id.clone();
-        let model_clone = model.clone();
+        let (served_by, upstream_model) = attribution(&headers);
+        let priced_as = upstream_model.clone().unwrap_or_else(|| model.clone());
         let on_finish = Box::new(move |usage: UsageRecord, normal: bool| {
-            let cost = compute_cost(&pricing, &model_clone, &usage);
+            let cost = compute_cost(&pricing, &priced_as, &usage);
             let mut req_usage = to_request_usage(&usage, cost);
             req_usage.translation_direction = translation_direction;
+            req_usage.provider = served_by;
+            req_usage.upstream_model = upstream_model;
             let result = if normal {
                 request_log.complete(&req_id, clock.now_ms(), &req_usage)
             } else {
@@ -411,7 +437,10 @@ fn to_request_usage(usage: &UsageRecord, cost_usd: Option<f64>) -> RequestUsage 
         cache_read_tokens: usage.cache_read_tokens,
         cache_creation_tokens: usage.cache_creation_tokens,
         cost_usd,
-        translation_direction: None, // caller sets this from UpstreamResponse
+        // Callers fill these in from the UpstreamResponse.
+        translation_direction: None,
+        provider: None,
+        upstream_model: None,
     }
 }
 
@@ -855,6 +884,91 @@ mod tests {
         assert_eq!(log.started.lock().unwrap().len(), 1);
         assert_eq!(log.completed.lock().unwrap().len(), 1);
         assert!(log.failed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn completed_row_records_leaf_provider_and_upstream_model() {
+        let mut prov = FakeProvider::new(Ok("smart".into()));
+        let mut headers = HeaderMap::new();
+        headers.insert("x-cli-router-provider", "zai".parse().unwrap());
+        headers.insert("x-cli-router-model", "glm-5".parse().unwrap());
+        prov.forward_response = Mutex::new(Some(Ok(UpstreamResponse::Buffered {
+            status: 200,
+            headers,
+            body: Bytes::from_static(br#"{"usage":{"input_tokens":1000,"output_tokens":0}}"#),
+            provider_id: "zai".into(),
+            translation_direction: None,
+        })));
+        prov.parse_usage_json_response = UsageRecord {
+            input_tokens: Some(1000),
+            output_tokens: Some(0),
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+        };
+        let pricing = Arc::new(FakePricingRepository::default());
+        pricing
+            .upsert_many(&[pricing_row("glm-5", 0.000001, 0.000002)])
+            .unwrap();
+        let log = Arc::new(FakeRequestLog::default());
+        let log_dyn: Arc<dyn RequestLogPort> = log.clone();
+        let uc = HandleMessages::new(
+            Arc::new(prov),
+            log_dyn,
+            pricing,
+            fake_clock(),
+            1,
+            noop_quota(),
+        );
+
+        uc.execute(HandleMessagesInput {
+            headers: HeaderMap::new(),
+            body: Bytes::from_static(br#"{"model":"smart"}"#),
+            api_format: ApiFormat::Anthropic,
+        })
+        .await
+        .unwrap();
+
+        let completed = log.completed.lock().unwrap();
+        let usage = &completed[0].2;
+        assert_eq!(usage.provider.as_deref(), Some("zai"));
+        assert_eq!(usage.upstream_model.as_deref(), Some("glm-5"));
+        let cost = usage.cost_usd.expect("priced by the upstream model");
+        assert!((cost - 0.001).abs() < 1e-12);
+    }
+
+    #[tokio::test]
+    async fn failed_row_records_leaf_provider() {
+        let mut prov = FakeProvider::new(Ok("smart".into()));
+        let mut headers = HeaderMap::new();
+        headers.insert("x-cli-router-provider", "zai".parse().unwrap());
+        headers.insert("x-cli-router-model", "glm-5".parse().unwrap());
+        prov.forward_response = Mutex::new(Some(Ok(UpstreamResponse::Buffered {
+            status: 500,
+            headers,
+            body: Bytes::from_static(b"{}"),
+            provider_id: "zai".into(),
+            translation_direction: None,
+        })));
+        let log = Arc::new(FakeRequestLog::default());
+        let log_dyn: Arc<dyn RequestLogPort> = log.clone();
+        let uc = HandleMessages::new(
+            Arc::new(prov),
+            log_dyn,
+            fake_pricing(),
+            fake_clock(),
+            1,
+            noop_quota(),
+        );
+        uc.execute(HandleMessagesInput {
+            headers: HeaderMap::new(),
+            body: Bytes::from_static(br#"{"model":"smart"}"#),
+            api_format: ApiFormat::Anthropic,
+        })
+        .await
+        .unwrap();
+        let failed = log.failed.lock().unwrap();
+        assert_eq!(failed[0].3.provider.as_deref(), Some("zai"));
+        assert_eq!(failed[0].3.upstream_model.as_deref(), Some("glm-5"));
     }
 
     #[tokio::test]

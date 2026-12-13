@@ -33,6 +33,36 @@ use tokio::sync::Semaphore;
 /// Default cooldown when upstream doesn't send Retry-After (seconds).
 const DEFAULT_COOLDOWN_SECS: u64 = 60;
 
+/// Response header naming the provider (config name) that served a request.
+pub const PROVIDER_HEADER: &str = "x-cli-router-provider";
+/// Response header naming the model actually sent upstream.
+pub const MODEL_HEADER: &str = "x-cli-router-model";
+
+/// Stamp the serving provider and upstream model onto a response: both as
+/// client-visible headers and as `provider_id` (quota and request log key).
+fn annotate(mut resp: UpstreamResponse, provider: &str, model: &str) -> UpstreamResponse {
+    let (headers, provider_id) = match &mut resp {
+        UpstreamResponse::Buffered {
+            headers,
+            provider_id,
+            ..
+        }
+        | UpstreamResponse::Streaming {
+            headers,
+            provider_id,
+            ..
+        } => (headers, provider_id),
+    };
+    if let Ok(v) = axum::http::HeaderValue::from_str(provider) {
+        headers.insert(PROVIDER_HEADER, v);
+    }
+    if let Ok(v) = axum::http::HeaderValue::from_str(model) {
+        headers.insert(MODEL_HEADER, v);
+    }
+    *provider_id = provider.to_string();
+    resp
+}
+
 // ── Route ──────────────────────────────────────────────────────────────────────
 
 struct Route {
@@ -160,10 +190,13 @@ impl RoutingProvider {
 
     /// If `model` contains a namespace prefix (e.g. "zai/glm-5"), look up
     /// the provider by name. Returns the provider and the bare model name.
-    fn resolve_provider<'a>(&'a self, model: &'a str) -> Option<(&'a Arc<dyn Provider>, &'a str)> {
+    fn resolve_provider<'a>(
+        &'a self,
+        model: &'a str,
+    ) -> Option<(&'a str, &'a Arc<dyn Provider>, &'a str)> {
         let (namespace, bare_model) = split_namespace(model)?;
         let provider = self.leaves.get(namespace)?;
-        Some((provider, bare_model))
+        Some((namespace, provider, bare_model))
     }
 }
 
@@ -225,26 +258,37 @@ impl RoutingProviderBuilder {
     }
 
     pub fn rule(
-        mut self,
+        self,
         pattern: &str,
         strategy: RoutingStrategy,
         primary: Arc<dyn Provider>,
         fallback: Vec<Arc<dyn Provider>>,
     ) -> Result<Self, globset::Error> {
+        let chain = std::iter::once(primary)
+            .chain(fallback)
+            .map(|p| (p.name().to_string(), p))
+            .collect();
+        self.rule_named(pattern, strategy, chain)
+    }
+
+    /// Add a rule whose pool members are identified by their config names
+    /// (the first entry is the primary). The name — not the leaf's `name()`,
+    /// which is a kind label for some providers — keys quota, concurrency,
+    /// affinity and request attribution.
+    pub fn rule_named(
+        mut self,
+        pattern: &str,
+        strategy: RoutingStrategy,
+        chain: Vec<(String, Arc<dyn Provider>)>,
+    ) -> Result<Self, globset::Error> {
         let matcher = Glob::new(pattern)?.compile_matcher();
-        let mut pool = Vec::with_capacity(1 + fallback.len());
-        let primary_id = primary.name().to_string();
-        let primary_max = self.concurrency_for(&primary_id);
-        pool.push(PoolEntry::with_concurrency(
-            primary.clone(),
-            primary_id,
-            primary_max,
-        ));
-        for fb in fallback {
-            let id = fb.name().to_string();
-            let max = self.concurrency_for(&id);
-            pool.push(PoolEntry::with_concurrency(fb, id, max));
-        }
+        let pool = chain
+            .into_iter()
+            .map(|(id, provider)| {
+                let max = self.concurrency_for(&id);
+                PoolEntry::with_concurrency(provider, id, max)
+            })
+            .collect();
         self.rules.push(Route {
             matcher,
             strategy,
@@ -308,83 +352,8 @@ impl Provider for RoutingProvider {
         body: Bytes,
         streaming: bool,
     ) -> Result<UpstreamResponse, ProxyError> {
-        let model = messages_protocol::parse_model(&body).map_err(ProxyError::BadRequest)?;
-
-        // Namespace routing: if model contains "/", extract namespace and route
-        // directly to the named provider.
-        if let Some((provider, bare_model)) = self.resolve_provider(&model) {
-            self.check_quota(provider.name())?;
-            let rewritten =
-                rewrite_model_in_body(&body, bare_model).map_err(ProxyError::BadRequest)?;
-            let rewritten_body = Bytes::from(rewritten);
-            let (direction, upstream_format) = Self::select_direction(
-                ApiFormat::Anthropic,
-                provider.supported_formats_for(bare_model),
-            );
-            let native_path = Self::translate_path(path, direction);
-            tracing::debug!(
-                target: "routing",
-                model = %model,
-                provider = provider.name(),
-                bare_model = %bare_model,
-                direction = direction.as_label().unwrap_or("passthrough"),
-                native_path = native_path,
-                "namespace route: translating request"
-            );
-            let send_body = Self::translate_request(&rewritten_body, direction)?;
-            let raw_resp = match upstream_format {
-                ApiFormat::Anthropic => {
-                    provider
-                        .forward(native_path, headers, send_body, streaming)
-                        .await
-                }
-                ApiFormat::OpenAI => {
-                    provider
-                        .forward_openai(native_path, headers, send_body, streaming)
-                        .await
-                }
-            }?;
-            return Self::translate_upstream_response(raw_resp, direction);
-        }
-
-        // If model contains "/" but we couldn't resolve, it's an unknown namespace.
-        if let Some((ns, _)) = split_namespace(&model) {
-            return Err(ProxyError::BadRequest(format!(
-                "unknown provider namespace '{ns}'"
-            )));
-        }
-
-        // No namespace — use existing glob-based routing.
-        let route = self.select(&model).ok_or_else(|| {
-            ProxyError::BadRequest(format!("no routing rule matches model '{model}'"))
-        })?;
-
-        match route.strategy {
-            RoutingStrategy::Failover => {
-                self.forward_failover(
-                    route,
-                    &model,
-                    path,
-                    headers,
-                    body,
-                    streaming,
-                    ApiFormat::Anthropic,
-                )
-                .await
-            }
-            RoutingStrategy::RoundRobin => {
-                self.forward_round_robin(
-                    route,
-                    &model,
-                    path,
-                    headers,
-                    body,
-                    streaming,
-                    ApiFormat::Anthropic,
-                )
-                .await
-            }
-        }
+        self.route(ApiFormat::Anthropic, path, headers, body, streaming)
+            .await
     }
 
     async fn forward_openai(
@@ -394,69 +363,123 @@ impl Provider for RoutingProvider {
         body: Bytes,
         streaming: bool,
     ) -> Result<UpstreamResponse, ProxyError> {
-        let model = messages_protocol::parse_model(&body).map_err(ProxyError::BadRequest)?;
-
-        // Namespace routing.
-        if let Some((provider, bare_model)) = self.resolve_provider(&model) {
-            self.check_quota(provider.name())?;
-            let rewritten =
-                rewrite_model_in_body(&body, bare_model).map_err(ProxyError::BadRequest)?;
-            let rewritten_body = Bytes::from(rewritten);
-            let (direction, upstream_format) = Self::select_direction(
-                ApiFormat::OpenAI,
-                provider.supported_formats_for(bare_model),
-            );
-            let native_path = Self::translate_path(path, direction);
-            tracing::debug!(
-                target: "routing",
-                model = %model,
-                provider = provider.name(),
-                bare_model = %bare_model,
-                direction = direction.as_label().unwrap_or("passthrough"),
-                native_path = native_path,
-                "namespace route: translating request (OpenAI client)"
-            );
-            let send_body = Self::translate_request(&rewritten_body, direction)?;
-            let raw_resp = match upstream_format {
-                ApiFormat::OpenAI => {
-                    provider
-                        .forward_openai(native_path, headers, send_body, streaming)
-                        .await
-                }
-                ApiFormat::Anthropic => {
-                    provider
-                        .forward(native_path, headers, send_body, streaming)
-                        .await
-                }
-            }?;
-            return Self::translate_upstream_response(raw_resp, direction);
-        }
-
-        if let Some((ns, _)) = split_namespace(&model) {
-            return Err(ProxyError::BadRequest(format!(
-                "unknown provider namespace '{ns}'"
-            )));
-        }
-
-        // Glob-based routing.
-        let route = self.select(&model).ok_or_else(|| {
-            ProxyError::BadRequest(format!("no routing rule matches model '{model}'"))
-        })?;
-
-        match route.strategy {
-            RoutingStrategy::Failover => {
-                self.forward_failover_openai(route, &model, path, headers, body, streaming)
-                    .await
-            }
-            RoutingStrategy::RoundRobin => {
-                self.forward_round_robin_openai(route, &model, path, headers, body, streaming)
-                    .await
-            }
-        }
+        self.route(ApiFormat::OpenAI, path, headers, body, streaming)
+            .await
     }
 }
 
 impl RoutingProvider {
+    /// Resolve the request's model to a provider (namespace, then glob rule)
+    /// and forward it, translating between the client's and the leaf's wire
+    /// formats as needed.
+    async fn route(
+        &self,
+        client_format: ApiFormat,
+        path: &str,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        let model = messages_protocol::parse_model(&body).map_err(ProxyError::BadRequest)?;
+
+        // Namespace routing: `provider/model` goes straight to the named provider.
+        if let Some((namespace, _)) = split_namespace(&model) {
+            let Some((namespace, provider, bare_model)) = self.resolve_provider(&model) else {
+                return Err(ProxyError::BadRequest(format!(
+                    "unknown provider namespace '{namespace}'"
+                )));
+            };
+            self.check_quota(namespace)?;
+            let rewritten = Bytes::from(
+                rewrite_model_in_body(&body, bare_model).map_err(ProxyError::BadRequest)?,
+            );
+            let (direction, format, native_path, send_body) = Self::prepare(
+                provider.as_ref(),
+                client_format,
+                bare_model,
+                path,
+                &rewritten,
+            )?;
+            tracing::debug!(
+                target: "routing",
+                model = %model,
+                provider = namespace,
+                bare_model = %bare_model,
+                direction = direction.as_label().unwrap_or("passthrough"),
+                native_path = native_path,
+                "namespace route"
+            );
+            let raw = Self::send(
+                provider.as_ref(),
+                format,
+                native_path,
+                headers,
+                send_body,
+                streaming,
+            )
+            .await?;
+            let resp = Self::translate_upstream_response(raw, direction)?;
+            return Ok(annotate(resp, namespace, bare_model));
+        }
+
+        let route = self.select(&model).ok_or_else(|| {
+            ProxyError::BadRequest(format!("no routing rule matches model '{model}'"))
+        })?;
+        match route.strategy {
+            RoutingStrategy::Failover => {
+                self.forward_failover(route, &model, path, headers, body, streaming, client_format)
+                    .await
+            }
+            RoutingStrategy::RoundRobin => {
+                self.forward_round_robin(
+                    route,
+                    &model,
+                    path,
+                    headers,
+                    body,
+                    streaming,
+                    client_format,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Pick the translation direction and upstream format for `model` on
+    /// `provider`, and translate the path and body accordingly.
+    fn prepare<'p>(
+        provider: &dyn Provider,
+        client_format: ApiFormat,
+        model: &str,
+        path: &'p str,
+        body: &Bytes,
+    ) -> Result<(Direction, ApiFormat, &'p str, Bytes), ProxyError> {
+        let (direction, format) =
+            Self::select_direction(client_format, provider.supported_formats_for(model));
+        let native_path = Self::translate_path(path, direction);
+        let send_body = Self::translate_request(body, direction)?;
+        Ok((direction, format, native_path, send_body))
+    }
+
+    /// Call the leaf through the method matching its native `format`.
+    async fn send(
+        provider: &dyn Provider,
+        format: ApiFormat,
+        path: &str,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        match format {
+            ApiFormat::Anthropic => provider.forward(path, headers, body, streaming).await,
+            ApiFormat::OpenAI => {
+                provider
+                    .forward_openai(path, headers, body, streaming)
+                    .await
+            }
+        }
+    }
+
     /// Translate a request body from `client_format` to the provider's native format.
     /// Returns `(translated_body, direction)`. For `Passthrough` the original body is returned.
     fn translate_request(body: &Bytes, direction: Direction) -> Result<Bytes, ProxyError> {
@@ -706,26 +729,17 @@ impl RoutingProvider {
                 }
             };
 
-            let (direction, upstream_format) =
-                Self::select_direction(client_format, entry.provider.supported_formats_for(model));
-            let native_path = Self::translate_path(path, direction);
-            let send_body = Self::translate_request(&body, direction)?;
-
-            // Call the leaf provider using its native format.
-            let raw_resp = match upstream_format {
-                ApiFormat::Anthropic => {
-                    entry
-                        .provider
-                        .forward(native_path, headers, send_body, streaming)
-                        .await
-                }
-                ApiFormat::OpenAI => {
-                    entry
-                        .provider
-                        .forward_openai(native_path, headers, send_body, streaming)
-                        .await
-                }
-            };
+            let (direction, upstream_format, native_path, send_body) =
+                Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
+            let raw_resp = Self::send(
+                entry.provider.as_ref(),
+                upstream_format,
+                native_path,
+                headers,
+                send_body,
+                streaming,
+            )
+            .await;
 
             match raw_resp {
                 Ok(UpstreamResponse::Buffered {
@@ -766,12 +780,13 @@ impl RoutingProvider {
                             provider_id: attempt_name.to_string(),
                             translation_direction: None,
                         });
-                        return Ok(translated);
+                        return Ok(annotate(translated, &entry.id, model));
                     }
                     continue;
                 }
                 Ok(other) => {
-                    return Self::translate_upstream_response(other, direction);
+                    let resp = Self::translate_upstream_response(other, direction)?;
+                    return Ok(annotate(resp, &entry.id, model));
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -841,25 +856,17 @@ impl RoutingProvider {
                 }
             };
 
-            let (direction, upstream_format) =
-                Self::select_direction(client_format, entry.provider.supported_formats_for(model));
-            let native_path = Self::translate_path(path, direction);
-            let send_body = Self::translate_request(&body, direction)?;
-
-            let raw_resp = match upstream_format {
-                ApiFormat::Anthropic => {
-                    entry
-                        .provider
-                        .forward(native_path, headers, send_body, streaming)
-                        .await
-                }
-                ApiFormat::OpenAI => {
-                    entry
-                        .provider
-                        .forward_openai(native_path, headers, send_body, streaming)
-                        .await
-                }
-            };
+            let (direction, upstream_format, native_path, send_body) =
+                Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
+            let raw_resp = Self::send(
+                entry.provider.as_ref(),
+                upstream_format,
+                native_path,
+                headers,
+                send_body,
+                streaming,
+            )
+            .await;
 
             match raw_resp {
                 Ok(UpstreamResponse::Buffered {
@@ -893,7 +900,10 @@ impl RoutingProvider {
                     entry.set_cooldown(DEFAULT_COOLDOWN_SECS * 1000);
                     continue;
                 }
-                Ok(other) => return Self::translate_upstream_response(other, direction),
+                Ok(other) => {
+                    let resp = Self::translate_upstream_response(other, direction)?;
+                    return Ok(annotate(resp, &entry.id, model));
+                }
                 Err(e) => {
                     tracing::warn!(
                         provider = attempt_name,
@@ -907,262 +917,6 @@ impl RoutingProvider {
         }
 
         // All providers are cooling down. Return 429 with shortest remaining cooldown.
-        let min_remaining = route
-            .pool
-            .iter()
-            .map(|e| e.remaining_cooldown_ms())
-            .filter(|&ms| ms > 0)
-            .min()
-            .unwrap_or(DEFAULT_COOLDOWN_SECS * 1000);
-
-        let retry_after_secs = min_remaining.div_ceil(1000);
-
-        Err(ProxyError::UpstreamRateLimited {
-            retry_after_secs,
-            message: format!(
-                "all {} providers in round-robin pool are rate-limited",
-                pool_size
-            ),
-        })
-    }
-
-    /// Failover for OpenAI-format client requests.
-    async fn forward_failover_openai(
-        &self,
-        route: &Route,
-        model: &str,
-        path: &str,
-        headers: &HeaderMap,
-        body: Bytes,
-        streaming: bool,
-    ) -> Result<UpstreamResponse, ProxyError> {
-        let total = route.pool.len();
-        let mut last_err: Option<ProxyError> = None;
-
-        for (i, entry) in route.pool.iter().enumerate() {
-            let attempt_name = entry.provider.name();
-            // Pre-flight quota check against the leaf provider's config name.
-            if let Err(e) = self.check_quota(&entry.id) {
-                if i + 1 == total {
-                    return Err(e);
-                }
-                last_err = Some(e);
-                continue;
-            }
-
-            // Acquire concurrency permit.
-            let _permit = match entry.semaphore.try_acquire() {
-                Ok(p) => p,
-                Err(_) => {
-                    tracing::warn!(
-                        provider = attempt_name,
-                        "concurrency limit reached; trying next fallback"
-                    );
-                    if i + 1 == total {
-                        return Err(ProxyError::UpstreamRateLimited {
-                            retry_after_secs: 5,
-                            message: format!("provider '{attempt_name}' concurrency limit reached"),
-                        });
-                    }
-                    continue;
-                }
-            };
-
-            let (direction, upstream_format) = Self::select_direction(
-                ApiFormat::OpenAI,
-                entry.provider.supported_formats_for(model),
-            );
-            let native_path = Self::translate_path(path, direction);
-            let send_body = Self::translate_request(&body, direction)?;
-
-            let raw_resp = match upstream_format {
-                ApiFormat::OpenAI => {
-                    entry
-                        .provider
-                        .forward_openai(native_path, headers, send_body, streaming)
-                        .await
-                }
-                ApiFormat::Anthropic => {
-                    entry
-                        .provider
-                        .forward(native_path, headers, send_body, streaming)
-                        .await
-                }
-            };
-
-            match raw_resp {
-                Ok(UpstreamResponse::Buffered {
-                    status,
-                    headers: resp_headers,
-                    body: resp_body,
-                    provider_id,
-                    ..
-                }) if status >= 500 => {
-                    let preview =
-                        String::from_utf8_lossy(&resp_body[..resp_body.len().min(200)]).to_string();
-                    tracing::warn!(
-                        provider = attempt_name,
-                        status,
-                        body = %preview,
-                        attempt = i,
-                        "upstream 5xx; trying next fallback"
-                    );
-                    if i + 1 == total {
-                        let translated = Self::translate_upstream_response(
-                            UpstreamResponse::Buffered {
-                                status,
-                                headers: resp_headers,
-                                body: resp_body,
-                                provider_id,
-                                translation_direction: None,
-                            },
-                            direction,
-                        )
-                        .unwrap_or_else(|_| UpstreamResponse::Buffered {
-                            status: 502,
-                            headers: HeaderMap::new(),
-                            body: Bytes::from_static(
-                                b"{\"error\":{\"type\":\"translation_error\"}}",
-                            ),
-                            provider_id: attempt_name.to_string(),
-                            translation_direction: None,
-                        });
-                        return Ok(translated);
-                    }
-                    continue;
-                }
-                Ok(other) => {
-                    return Self::translate_upstream_response(other, direction);
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        provider = attempt_name,
-                        error = %e,
-                        attempt = i,
-                        "upstream error; trying next fallback"
-                    );
-                    last_err = Some(e);
-                    continue;
-                }
-            }
-        }
-
-        Err(last_err.unwrap_or_else(|| ProxyError::BadRequest("routing chain exhausted".into())))
-    }
-
-    /// Round-robin for OpenAI-format client requests.
-    async fn forward_round_robin_openai(
-        &self,
-        route: &Route,
-        model: &str,
-        path: &str,
-        headers: &HeaderMap,
-        body: Bytes,
-        streaming: bool,
-    ) -> Result<UpstreamResponse, ProxyError> {
-        let pool_size = route.pool.len();
-        let order = self.compute_attempt_order(&route.pool, headers, &body);
-
-        for &idx in &order {
-            let entry = &route.pool[idx];
-            let attempt_name = entry.provider.name();
-
-            if entry.is_cooling_down() {
-                tracing::debug!(
-                    provider = attempt_name,
-                    idx,
-                    "skipping cooling-down provider"
-                );
-                continue;
-            }
-
-            // Pre-flight quota check against the leaf provider's config name.
-            if let Err(e) = self.check_quota(&entry.id) {
-                tracing::debug!(provider = %entry.id, "skipping quota-exceeded provider in round-robin");
-                let _ = e; // try next provider
-                continue;
-            }
-
-            // Acquire concurrency permit.
-            let _permit = match entry.semaphore.try_acquire() {
-                Ok(p) => p,
-                Err(_) => {
-                    tracing::debug!(
-                        provider = attempt_name,
-                        idx,
-                        "skipping concurrency-limited provider"
-                    );
-                    continue;
-                }
-            };
-
-            let (direction, upstream_format) = Self::select_direction(
-                ApiFormat::OpenAI,
-                entry.provider.supported_formats_for(model),
-            );
-            let native_path = Self::translate_path(path, direction);
-            let send_body = Self::translate_request(&body, direction)?;
-
-            let raw_resp = match upstream_format {
-                ApiFormat::OpenAI => {
-                    entry
-                        .provider
-                        .forward_openai(native_path, headers, send_body, streaming)
-                        .await
-                }
-                ApiFormat::Anthropic => {
-                    entry
-                        .provider
-                        .forward(native_path, headers, send_body, streaming)
-                        .await
-                }
-            };
-
-            match raw_resp {
-                Ok(UpstreamResponse::Buffered {
-                    status,
-                    headers: resp_headers,
-                    ..
-                }) if status == 429 => {
-                    let cooldown_ms = extract_retry_after_ms(&resp_headers) * 1000;
-                    tracing::warn!(
-                        provider = attempt_name,
-                        status,
-                        cooldown_secs = cooldown_ms / 1000,
-                        "upstream 429 (rate limited); cooling down"
-                    );
-                    entry.set_cooldown(cooldown_ms);
-                    continue;
-                }
-                Ok(UpstreamResponse::Buffered {
-                    status,
-                    body: resp_body,
-                    ..
-                }) if status >= 500 => {
-                    let preview =
-                        String::from_utf8_lossy(&resp_body[..resp_body.len().min(200)]).to_string();
-                    tracing::warn!(
-                        provider = attempt_name,
-                        status,
-                        body = %preview,
-                        "upstream 5xx; cooling down"
-                    );
-                    entry.set_cooldown(DEFAULT_COOLDOWN_SECS * 1000);
-                    continue;
-                }
-                Ok(other) => return Self::translate_upstream_response(other, direction),
-                Err(e) => {
-                    tracing::warn!(
-                        provider = attempt_name,
-                        error = %e,
-                        "upstream error; cooling down"
-                    );
-                    entry.set_cooldown(DEFAULT_COOLDOWN_SECS * 1000);
-                    continue;
-                }
-            }
-        }
-
         let min_remaining = route
             .pool
             .iter()
@@ -1389,7 +1143,8 @@ mod tests {
 
         let resolved = router.resolve_provider("zai/glm-5");
         assert!(resolved.is_some(), "namespace should resolve provider");
-        let (provider, bare_model) = resolved.unwrap();
+        let (namespace, provider, bare_model) = resolved.unwrap();
+        assert_eq!(namespace, "zai");
         assert_eq!(provider.name(), "zai");
         assert_eq!(bare_model, "glm-5");
     }
@@ -1623,6 +1378,68 @@ mod tests {
             .unwrap();
 
         assert_eq!(calls.lock().unwrap().as_slice(), &["forward_openai"]);
+    }
+
+    fn header<'a>(resp: &'a UpstreamResponse, name: &str) -> Option<&'a str> {
+        let h = match resp {
+            UpstreamResponse::Buffered { headers, .. } => headers,
+            UpstreamResponse::Streaming { headers, .. } => headers,
+        };
+        h.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    fn provider_id(resp: &UpstreamResponse) -> &str {
+        match resp {
+            UpstreamResponse::Buffered { provider_id, .. } => provider_id,
+            UpstreamResponse::Streaming { provider_id, .. } => provider_id,
+        }
+    }
+
+    #[tokio::test]
+    async fn glob_route_sets_attribution_headers() {
+        let router = router_with_single_rule("*", fake_provider_supporting_both());
+        let body = Bytes::from(r#"{"model":"kimi-k3","messages":[]}"#);
+        let resp = router
+            .forward_openai("/chat/completions", &HeaderMap::new(), body, false)
+            .await
+            .unwrap();
+        assert_eq!(header(&resp, PROVIDER_HEADER), Some("recorder"));
+        assert_eq!(header(&resp, MODEL_HEADER), Some("kimi-k3"));
+        assert_eq!(provider_id(&resp), "recorder");
+    }
+
+    #[tokio::test]
+    async fn namespace_route_sets_attribution_headers() {
+        let router = router_with_namespaced_leaf("go", fake_provider_supporting_both());
+        let body = Bytes::from(r#"{"model":"go/qwen3.7-max","messages":[]}"#);
+        let resp = router
+            .forward("/v1/messages", &HeaderMap::new(), body, false)
+            .await
+            .unwrap();
+        // The namespace is the provider's config name, not the leaf's `name()`.
+        assert_eq!(header(&resp, PROVIDER_HEADER), Some("go"));
+        assert_eq!(header(&resp, MODEL_HEADER), Some("qwen3.7-max"));
+        assert_eq!(provider_id(&resp), "go");
+    }
+
+    #[tokio::test]
+    async fn named_rule_attributes_to_the_config_name() {
+        let leaf: Arc<dyn Provider> = Arc::new(fake_provider_supporting_both());
+        let router = RoutingProvider::builder()
+            .rule_named(
+                "*",
+                RoutingStrategy::Failover,
+                vec![("my-codex".to_string(), leaf)],
+            )
+            .unwrap()
+            .build();
+        let body = Bytes::from(r#"{"model":"gpt-5","messages":[]}"#);
+        let resp = router
+            .forward_openai("/chat/completions", &HeaderMap::new(), body, false)
+            .await
+            .unwrap();
+        assert_eq!(header(&resp, PROVIDER_HEADER), Some("my-codex"));
+        assert_eq!(provider_id(&resp), "my-codex");
     }
 
     #[test]

@@ -2081,6 +2081,7 @@ mod modal_key_tests {
             cost_usd: None,
             error_message: None,
             translation_direction: None,
+            upstream_model: None,
         }
     }
 

@@ -765,6 +765,12 @@ export interface components {
              *     `None` when the request was a passthrough (no translation).
              */
             translation_direction?: string | null;
+            /**
+             * @description Model actually sent upstream when it differs from `model` (aliases,
+             *     `provider/model` namespaces). `None` for rows recorded before it was
+             *     tracked.
+             */
+            upstream_model?: string | null;
         };
         /** @description `GET /admin/requests/recent?limit=N&offset=M` */
         RecentRequestsResponse: {

@@ -1973,6 +1973,13 @@
               "null"
             ],
             "description": "Cross-format translation direction, e.g. `\"anthropic→openai\"`.\n`None` when the request was a passthrough (no translation)."
+          },
+          "upstream_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Model actually sent upstream when it differs from `model` (aliases,\n`provider/model` namespaces). `None` for rows recorded before it was\ntracked."
           }
         }
       },

@@ -207,20 +207,18 @@ pub fn build_routing_provider(
                 "routing rule primary is in monitor mode; using its fallback"
             );
         }
-        let primary = leaves
-            .get(primary_name)
-            .ok_or_else(|| BuildError::UnknownProvider(primary_name.clone()))?
-            .clone();
-        let fallback: Vec<Arc<dyn Provider>> = chain
+        let named: Vec<(String, Arc<dyn Provider>)> = std::iter::once(primary_name)
+            .chain(chain)
             .map(|n| {
                 leaves
                     .get(n)
                     .cloned()
+                    .map(|p| (n.clone(), p))
                     .ok_or_else(|| BuildError::UnknownProvider(n.clone()))
             })
             .collect::<Result<_, _>>()?;
         builder = builder
-            .rule(pattern, rule.strategy, primary, fallback)
+            .rule_named(pattern, rule.strategy, named)
             .map_err(|e| BuildError::BadPattern(pattern.into(), e.to_string()))?;
     }
     Ok(Arc::new(

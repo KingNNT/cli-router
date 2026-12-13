@@ -37,6 +37,14 @@ function StatusBadge({ status }: { status: string }) {
   return <Badge variant={variant}>{status}</Badge>;
 }
 
+/** `alias → upstream` when routing sent a different model upstream. */
+function modelLabel(item: Item) {
+  const upstream = item.upstream_model;
+  return upstream && upstream !== item.model
+    ? `${item.model} → ${upstream}`
+    : item.model;
+}
+
 function RequestRow({ item }: { item: Item }) {
   return (
     <TableRow>
@@ -44,7 +52,7 @@ function RequestRow({ item }: { item: Item }) {
         {formatDateTime(item.started_at_ms)}
       </TableCell>
       <TableCell>{item.provider}</TableCell>
-      <TableCell className="font-mono text-xs">{item.model}</TableCell>
+      <TableCell className="font-mono text-xs">{modelLabel(item)}</TableCell>
       <TableCell>
         <div className="flex flex-col items-start gap-1">
           <StatusBadge status={item.status} />

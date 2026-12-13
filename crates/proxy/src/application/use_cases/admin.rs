@@ -961,6 +961,7 @@ fn row_to_dto(r: RequestRow) -> RecentRequestItem {
         cost_usd: r.cost_usd,
         error_message: r.error_message,
         translation_direction: r.translation_direction,
+        upstream_model: r.upstream_model,
     }
 }
 

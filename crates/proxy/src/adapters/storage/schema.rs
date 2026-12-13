@@ -17,6 +17,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (12, MIGRATION_V12),
     (13, MIGRATION_V13),
     (14, MIGRATION_V14),
+    (15, MIGRATION_V15),
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -244,6 +245,12 @@ const MIGRATION_V14: &str = r#"
 ALTER TABLE providers ADD COLUMN mode TEXT NOT NULL DEFAULT 'enabled';
 
 UPDATE providers SET mode = 'disabled' WHERE enabled = 0;
+"#;
+
+/// The model actually sent upstream, when it differs from the requested one
+/// (aliases, `provider/model` namespaces).
+const MIGRATION_V15: &str = r#"
+ALTER TABLE requests ADD COLUMN upstream_model TEXT;
 "#;
 
 pub fn ensure_current(conn: &Connection) -> Result<(), Error> {
@@ -650,6 +657,22 @@ mod tests {
             force, 0,
             "force defaults off so existing behaviour is preserved"
         );
+    }
+
+    #[test]
+    fn v15_adds_upstream_model() {
+        let conn = open_in_memory();
+        ensure_current(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO requests (id, user_id, provider, model, status, started_at, upstream_model)
+             VALUES ('r', 1, 'p', 'm', 'started', 1, 'u')",
+            [],
+        )
+        .unwrap();
+        let v: String = conn
+            .query_row("SELECT upstream_model FROM requests", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, "u");
     }
 
     #[test]
