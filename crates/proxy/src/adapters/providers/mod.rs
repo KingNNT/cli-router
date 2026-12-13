@@ -15,7 +15,8 @@ mod tool_sanitizer;
 pub mod upstream;
 
 pub use builder::{
-    BuildError, build_from_config, build_leaf, build_leaves, build_routing_provider,
+    BuildError, build_credential_leaf, build_from_config, build_from_model_list, build_leaf,
+    build_leaves, build_routing_provider,
 };
 pub use codex::CodexProvider;
 pub use live::LiveProvider;

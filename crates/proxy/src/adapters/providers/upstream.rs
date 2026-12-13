@@ -184,99 +184,6 @@ impl UpstreamProvider {
         }
     }
 
-    /// POST to `{base}/responses`, translating the Chat Completions body on the
-    /// way out and the Responses payload on the way back. Streaming responses
-    /// are wrapped in the SSE translator; buffered ones are converted whole.
-    async fn forward_responses(
-        &self,
-        headers: &HeaderMap,
-        body: Bytes,
-        streaming: bool,
-    ) -> Result<UpstreamResponse, ProxyError> {
-        // OpenCode Go serves `/responses` off the same base as
-        // `/chat/completions`; a provider with no OpenAI URL has no Responses
-        // endpoint either.
-        let base = self.openai_base_url.as_deref().ok_or_else(|| {
-            ProxyError::BadRequest(format!(
-                "provider '{}' has no Responses endpoint",
-                self.name
-            ))
-        })?;
-        let name = &self.name;
-        let chat: Value = serde_json::from_slice(&body).map_err(|e| {
-            ProxyError::BadRequest(format!("provider '{name}': invalid JSON body: {e}"))
-        })?;
-        let translated = translate_request(&chat, &ResponsesDialect::vanilla()).map_err(|e| {
-            ProxyError::BadRequest(format!(
-                "provider '{name}': responses translation failed: {e}"
-            ))
-        })?;
-        let out = Bytes::from(serde_json::to_vec(&translated).map_err(|e| {
-            ProxyError::BadRequest(format!(
-                "provider '{name}': failed to serialize responses body: {e}"
-            ))
-        })?);
-
-        let resp = messages_protocol::forward(
-            &self.http,
-            base,
-            &self.auth_for_openai(),
-            "/responses",
-            headers,
-            out,
-            streaming,
-            self.name(),
-        )
-        .await?;
-
-        Ok(match resp {
-            UpstreamResponse::Streaming {
-                status,
-                headers,
-                body,
-                provider_id,
-                translation_direction,
-            } => UpstreamResponse::Streaming {
-                status,
-                headers,
-                body: Box::pin(ResponsesSseTranslator::new(body)),
-                provider_id,
-                translation_direction,
-            },
-            UpstreamResponse::Buffered {
-                status,
-                headers,
-                body,
-                provider_id,
-                translation_direction,
-            } if (200..300).contains(&status) => {
-                let value: Value = serde_json::from_slice(&body).map_err(|e| {
-                    ProxyError::BadRequest(format!(
-                        "provider '{name}': invalid Responses body: {e}"
-                    ))
-                })?;
-                let chat = translate_buffered_response(&value).map_err(|e| {
-                    ProxyError::BadRequest(format!(
-                        "provider '{name}': responses translation failed: {e}"
-                    ))
-                })?;
-                UpstreamResponse::Buffered {
-                    status,
-                    headers,
-                    body: Bytes::from(serde_json::to_vec(&chat).map_err(|e| {
-                        ProxyError::BadRequest(format!(
-                            "provider '{name}': failed to serialize chat body: {e}"
-                        ))
-                    })?),
-                    provider_id,
-                    translation_direction,
-                }
-            }
-            // Non-2xx bodies pass through untranslated, as everywhere else.
-            other => other,
-        })
-    }
-
     /// Apply Anthropic-format request quirks: merge the resolved thinking
     /// patch, if any.
     fn apply_anthropic_request_quirks(&self, body: Bytes) -> Bytes {
@@ -578,6 +485,98 @@ impl Provider for UpstreamProvider {
         )
         .await?;
         Ok(self.apply_anthropic_response_quirks(resp))
+    }
+    /// POST to `{base}/responses`, translating the Chat Completions body on the
+    /// way out and the Responses payload on the way back. Streaming responses
+    /// are wrapped in the SSE translator; buffered ones are converted whole.
+    async fn forward_responses(
+        &self,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        // OpenCode Go serves `/responses` off the same base as
+        // `/chat/completions`; a provider with no OpenAI URL has no Responses
+        // endpoint either.
+        let base = self.openai_base_url.as_deref().ok_or_else(|| {
+            ProxyError::BadRequest(format!(
+                "provider '{}' has no Responses endpoint",
+                self.name
+            ))
+        })?;
+        let name = &self.name;
+        let chat: Value = serde_json::from_slice(&body).map_err(|e| {
+            ProxyError::BadRequest(format!("provider '{name}': invalid JSON body: {e}"))
+        })?;
+        let translated = translate_request(&chat, &ResponsesDialect::vanilla()).map_err(|e| {
+            ProxyError::BadRequest(format!(
+                "provider '{name}': responses translation failed: {e}"
+            ))
+        })?;
+        let out = Bytes::from(serde_json::to_vec(&translated).map_err(|e| {
+            ProxyError::BadRequest(format!(
+                "provider '{name}': failed to serialize responses body: {e}"
+            ))
+        })?);
+
+        let resp = messages_protocol::forward(
+            &self.http,
+            base,
+            &self.auth_for_openai(),
+            "/responses",
+            headers,
+            out,
+            streaming,
+            self.name(),
+        )
+        .await?;
+
+        Ok(match resp {
+            UpstreamResponse::Streaming {
+                status,
+                headers,
+                body,
+                provider_id,
+                translation_direction,
+            } => UpstreamResponse::Streaming {
+                status,
+                headers,
+                body: Box::pin(ResponsesSseTranslator::new(body)),
+                provider_id,
+                translation_direction,
+            },
+            UpstreamResponse::Buffered {
+                status,
+                headers,
+                body,
+                provider_id,
+                translation_direction,
+            } if (200..300).contains(&status) => {
+                let value: Value = serde_json::from_slice(&body).map_err(|e| {
+                    ProxyError::BadRequest(format!(
+                        "provider '{name}': invalid Responses body: {e}"
+                    ))
+                })?;
+                let chat = translate_buffered_response(&value).map_err(|e| {
+                    ProxyError::BadRequest(format!(
+                        "provider '{name}': responses translation failed: {e}"
+                    ))
+                })?;
+                UpstreamResponse::Buffered {
+                    status,
+                    headers,
+                    body: Bytes::from(serde_json::to_vec(&chat).map_err(|e| {
+                        ProxyError::BadRequest(format!(
+                            "provider '{name}': failed to serialize chat body: {e}"
+                        ))
+                    })?),
+                    provider_id,
+                    translation_direction,
+                }
+            }
+            // Non-2xx bodies pass through untranslated, as everywhere else.
+            other => other,
+        })
     }
     async fn forward_openai(
         &self,

@@ -8,10 +8,14 @@ use super::account_usage::{
 };
 use super::minimax_stream;
 use super::model_formats::ModelFormatTable;
+use super::routing::{TargetSettings, TargetSpec};
 use super::upstream::{UpstreamProvider, quirks_for};
 use super::{AuthHeader, CodexProvider, RoutingProvider};
 use crate::application::ports::{AccountUsagePort, AccountUsageRegistry, Provider, QuotaPort};
-use crate::config::{AuthConfig, Config, ProviderConfig, ProviderKind};
+use crate::config::{
+    AffinityConfig, AuthConfig, Config, CredentialConfig, ModelEntry, ModelTarget, ProviderConfig,
+    ProviderKind, ProviderMode, RouterSettings, is_wildcard_model_name,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -25,14 +29,16 @@ pub enum BuildError {
     AuthResolve(String),
     #[error("invalid model_formats: {0}")]
     InvalidModelFormats(String),
+    #[error("model '{model}' names credential '{credential}', which is not in the credential list")]
+    UnknownCredential { model: String, credential: String },
+    #[error("model '{model}' names disabled credential '{credential}'")]
+    DisabledCredential { model: String, credential: String },
 }
 
-/// Build a single leaf provider from one `ProviderConfig` row.
-pub fn build_leaf(
-    p: &ProviderConfig,
-    http: reqwest::Client,
-) -> Result<Arc<dyn Provider>, BuildError> {
-    let auth = match &p.auth {
+/// Resolve a stored auth config into the header form the leaf sends.
+/// `name` only labels the error when Codex auto-auth cannot read its file.
+fn auth_header(name: &str, auth: &AuthConfig) -> Result<AuthHeader, BuildError> {
+    Ok(match auth {
         AuthConfig::Passthrough => AuthHeader::Passthrough,
         AuthConfig::ApiKey { value } => AuthHeader::ApiKey(value.clone()),
         AuthConfig::Bearer { value } => AuthHeader::Bearer(value.clone()),
@@ -58,7 +64,7 @@ pub fn build_leaf(
             let tokens = crate::adapters::oauth::openai::read_auth_json()
                 .map_err(|e| BuildError::AuthResolve(format!(
                     "provider '{}': CodexAuto requires ~/.codex/auth.json. Run 'codex login' first. ({e})",
-                    p.name
+                    name
                 )))?;
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -71,7 +77,90 @@ pub fn build_leaf(
                 expires_at_ms,
             }
         }
+    })
+}
+
+/// The fields a leaf is assembled from. Shared by the legacy `ProviderConfig`
+/// path (which carries thinking and `model_formats` on the leaf) and the
+/// `CredentialConfig` path (which carries neither: the router applies them per
+/// model target).
+struct LeafParts<'a> {
+    name: &'a str,
+    kind: ProviderKind,
+    auth: AuthHeader,
+    anthropic_base_url: &'a Option<String>,
+    openai_base_url: &'a Option<String>,
+    format_mode: crate::config::FormatMode,
+    thinking_mode: crate::config::ThinkingMode,
+    sanitize_empty_tools: bool,
+    thinking_anthropic: Option<super::thinking::ThinkingInjection>,
+    thinking_openai: Option<super::thinking::ThinkingInjection>,
+    model_formats: ModelFormatTable,
+}
+
+fn assemble_leaf(
+    parts: LeafParts<'_>,
+    http: reqwest::Client,
+) -> Result<Arc<dyn Provider>, BuildError> {
+    let LeafParts {
+        name,
+        kind,
+        auth,
+        anthropic_base_url,
+        openai_base_url,
+        format_mode,
+        thinking_mode,
+        sanitize_empty_tools,
+        thinking_anthropic,
+        thinking_openai,
+        model_formats,
+    } = parts;
+
+    // Codex is bespoke: translates to the OpenAI Responses API.
+    if let ProviderKind::Codex = kind {
+        return Ok(Arc::new(CodexProvider::configure_with_thinking(
+            http,
+            openai_base_url.clone(),
+            auth,
+            thinking_openai,
+        )));
+    }
+
+    // Validate at least one endpoint is configured.
+    let has_anthropic = anthropic_base_url.as_deref().is_some_and(|s| !s.is_empty());
+    let has_openai = openai_base_url.as_deref().is_some_and(|s| !s.is_empty());
+    if !has_anthropic && !has_openai {
+        return Err(BuildError::AuthResolve(format!(
+            "provider '{name}': at least one of anthropic_base_url / openai_base_url is required"
+        )));
+    }
+
+    let thinking = match thinking_mode {
+        crate::config::ThinkingMode::SplitOnly => minimax_stream::ThinkingMode::SplitOnly,
+        crate::config::ThinkingMode::StripAll => minimax_stream::ThinkingMode::StripAll,
     };
+    let quirks = quirks_for(kind, thinking, sanitize_empty_tools);
+    Ok(Arc::new(
+        UpstreamProvider::new(
+            name.to_string(),
+            anthropic_base_url.clone(),
+            openai_base_url.clone(),
+            auth,
+            quirks,
+            http,
+        )
+        .with_format_mode(format_mode)
+        .with_model_formats(model_formats)
+        .with_thinking(thinking_anthropic, thinking_openai),
+    ))
+}
+
+/// Build a single leaf provider from one `ProviderConfig` row.
+pub fn build_leaf(
+    p: &ProviderConfig,
+    http: reqwest::Client,
+) -> Result<Arc<dyn Provider>, BuildError> {
+    let auth = auth_header(&p.name, &p.auth)?;
     let (thinking_anthropic, thinking_openai) =
         match super::thinking::thinking_patch(p.kind, p.thinking_level) {
             Some(patch) => (
@@ -84,35 +173,6 @@ pub fn build_leaf(
             ),
             None => (None, None),
         };
-
-    // Codex is bespoke: translates to the OpenAI Responses API.
-    if let ProviderKind::Codex = p.kind {
-        return Ok(Arc::new(CodexProvider::configure_with_thinking(
-            http,
-            p.openai_base_url.clone(),
-            auth,
-            thinking_openai,
-        )));
-    }
-
-    // Validate at least one endpoint is configured.
-    let has_anthropic = p
-        .anthropic_base_url
-        .as_deref()
-        .is_some_and(|s| !s.is_empty());
-    let has_openai = p.openai_base_url.as_deref().is_some_and(|s| !s.is_empty());
-    if !has_anthropic && !has_openai {
-        return Err(BuildError::AuthResolve(format!(
-            "provider '{}': at least one of anthropic_base_url / openai_base_url is required",
-            p.name
-        )));
-    }
-
-    let thinking = match p.thinking_mode {
-        crate::config::ThinkingMode::SplitOnly => minimax_stream::ThinkingMode::SplitOnly,
-        crate::config::ThinkingMode::StripAll => minimax_stream::ThinkingMode::StripAll,
-    };
-    let quirks = quirks_for(p.kind, thinking, p.sanitize_empty_tools);
     // Compiled once at build time, not per request.
     let model_formats = match p.model_formats.as_deref() {
         Some(rules) if !rules.trim().is_empty() => {
@@ -120,19 +180,46 @@ pub fn build_leaf(
         }
         _ => ModelFormatTable::empty(),
     };
-    Ok(Arc::new(
-        UpstreamProvider::new(
-            p.name.clone(),
-            p.anthropic_base_url.clone(),
-            p.openai_base_url.clone(),
+    assemble_leaf(
+        LeafParts {
+            name: &p.name,
+            kind: p.kind,
             auth,
-            quirks,
-            http,
-        )
-        .with_format_mode(p.format_mode)
-        .with_model_formats(model_formats)
-        .with_thinking(thinking_anthropic, thinking_openai),
-    ))
+            anthropic_base_url: &p.anthropic_base_url,
+            openai_base_url: &p.openai_base_url,
+            format_mode: p.format_mode,
+            thinking_mode: p.thinking_mode,
+            sanitize_empty_tools: p.sanitize_empty_tools,
+            thinking_anthropic,
+            thinking_openai,
+            model_formats,
+        },
+        http,
+    )
+}
+
+/// Build the leaf for one credential. Thinking and wire format are not part
+/// of the leaf: the router applies them per model target.
+pub fn build_credential_leaf(
+    c: &CredentialConfig,
+    http: reqwest::Client,
+) -> Result<Arc<dyn Provider>, BuildError> {
+    assemble_leaf(
+        LeafParts {
+            name: &c.name,
+            kind: c.kind,
+            auth: auth_header(&c.name, &c.auth)?,
+            anthropic_base_url: &c.anthropic_base_url,
+            openai_base_url: &c.openai_base_url,
+            format_mode: c.format_mode,
+            thinking_mode: c.thinking_mode,
+            sanitize_empty_tools: c.sanitize_empty_tools,
+            thinking_anthropic: None,
+            thinking_openai: None,
+            model_formats: ModelFormatTable::empty(),
+        },
+        http,
+    )
 }
 
 /// Build the per-name leaf map.
@@ -264,6 +351,122 @@ pub fn build_from_config(
 ) -> Result<Arc<dyn Provider>, BuildError> {
     let leaves = build_leaves(&cfg.providers, http)?;
     build_routing_provider(cfg, &leaves, quota)
+}
+
+/// The per-target settings a model target asks for on a credential of `kind`:
+/// the thinking patch (one branch per wire format) and the forced format.
+fn target_settings(kind: ProviderKind, target: &ModelTarget) -> TargetSettings {
+    let (thinking_anthropic, thinking_openai) =
+        match super::thinking::thinking_patch(kind, target.thinking_level) {
+            Some(patch) => (
+                patch
+                    .anthropic
+                    .map(|v| super::thinking::ThinkingInjection::new(v, target.thinking_force)),
+                patch
+                    .openai
+                    .map(|v| super::thinking::ThinkingInjection::new(v, target.thinking_force)),
+            ),
+            None => (None, None),
+        };
+    TargetSettings {
+        thinking_anthropic,
+        thinking_openai,
+        format: target.format,
+    }
+}
+
+/// Build the router for a credential list and a model list.
+///
+/// Resolution is exact model name, then `credential/model` namespace, then
+/// wildcard model names in list order. A credential in `monitor` mode is
+/// never routed to: it is dropped from every model's targets, and a model
+/// left with no target is skipped so the request falls through to the next
+/// match. A target naming a missing or `disabled` credential fails the build.
+///
+/// Pass the live quota handle so enforcement survives hot reload; tests that
+/// do not need enforcement pass `Arc::new(NoopQuota)`.
+pub fn build_from_model_list(
+    credentials: &[CredentialConfig],
+    models: &[ModelEntry],
+    affinity: &AffinityConfig,
+    router: RouterSettings,
+    http: reqwest::Client,
+    quota: Arc<dyn QuotaPort>,
+) -> Result<Arc<dyn Provider>, BuildError> {
+    let leaves: HashMap<String, Arc<dyn Provider>> = credentials
+        .iter()
+        .filter(|c| c.mode.is_routable())
+        .map(|c| Ok((c.name.clone(), build_credential_leaf(c, http.clone())?)))
+        .collect::<Result<_, BuildError>>()?;
+    let concurrency: HashMap<String, usize> = credentials
+        .iter()
+        .filter_map(|c| c.max_concurrent.map(|n| (c.name.clone(), n)))
+        .collect();
+
+    let mut builder = RoutingProvider::builder().concurrency(concurrency);
+    for model in models {
+        let wildcard = is_wildcard_model_name(&model.name);
+        let mut targets = Vec::with_capacity(model.targets.len());
+        for t in &model.targets {
+            let credential = credentials
+                .iter()
+                .find(|c| c.name == t.credential)
+                .ok_or_else(|| BuildError::UnknownCredential {
+                    model: model.name.clone(),
+                    credential: t.credential.clone(),
+                })?;
+            match credential.mode {
+                ProviderMode::Enabled => {}
+                ProviderMode::Monitor => continue,
+                ProviderMode::Disabled => {
+                    return Err(BuildError::DisabledCredential {
+                        model: model.name.clone(),
+                        credential: t.credential.clone(),
+                    });
+                }
+            }
+            let settings = target_settings(credential.kind, t);
+            // A `credential/model` request inherits how the first model entry
+            // naming that credential serves a model of this name.
+            let glob = if wildcard {
+                model.name.clone()
+            } else {
+                globset::escape(&model.name)
+            };
+            builder = builder
+                .inherit_for_namespace(&t.credential, &glob, settings.clone())
+                .map_err(|e| BuildError::BadPattern(model.name.clone(), e.to_string()))?;
+            targets.push(TargetSpec {
+                id: t.credential.clone(),
+                leaf: leaves[&t.credential].clone(),
+                // `"*"` passes the client's model name through.
+                model: (t.model != "*").then(|| t.model.clone()),
+                settings,
+            });
+        }
+        if targets.is_empty() {
+            tracing::warn!(
+                model = %model.name,
+                "model skipped: every target is in monitor mode"
+            );
+            continue;
+        }
+        builder = if wildcard {
+            builder
+                .wildcard_model(&model.name, model.strategy, targets)
+                .map_err(|e| BuildError::BadPattern(model.name.clone(), e.to_string()))?
+        } else {
+            builder.exact_model(&model.name, model.strategy, targets)
+        };
+    }
+    Ok(Arc::new(
+        builder
+            .leaves(leaves)
+            .affinity(affinity.clone())
+            .quota(quota)
+            .router(router)
+            .build(),
+    ))
 }
 
 /// Build the per-name account usage adapter map.
@@ -496,6 +699,83 @@ mod tests {
         // endpoint; the patch itself is covered by the UpstreamProvider tests.
         let provider = build_leaf(&cfg, reqwest::Client::new()).unwrap();
         assert!(provider.supported_formats().openai);
+    }
+
+    fn credential(name: &str, mode: ProviderMode) -> CredentialConfig {
+        CredentialConfig {
+            name: name.into(),
+            mode,
+            kind: ProviderKind::DeepSeek,
+            auth: AuthConfig::Bearer { value: "k".into() },
+            anthropic_base_url: None,
+            openai_base_url: Some("https://api.deepseek.com/v1".into()),
+            format_mode: crate::config::FormatMode::Both,
+            thinking_mode: ThinkingMode::SplitOnly,
+            max_concurrent: None,
+            sanitize_empty_tools: false,
+        }
+    }
+
+    fn model(name: &str, credential: &str) -> ModelEntry {
+        ModelEntry {
+            name: name.into(),
+            strategy: crate::config::RoutingStrategy::Failover,
+            targets: vec![ModelTarget {
+                credential: credential.into(),
+                model: "*".into(),
+                thinking_level: crate::config::ThinkingLevel::Unset,
+                thinking_force: false,
+                format: None,
+            }],
+        }
+    }
+
+    fn build_list(
+        credentials: &[CredentialConfig],
+        models: &[ModelEntry],
+    ) -> Result<Arc<dyn Provider>, BuildError> {
+        build_from_model_list(
+            credentials,
+            models,
+            &AffinityConfig::default(),
+            RouterSettings::default(),
+            reqwest::Client::new(),
+            Arc::new(crate::adapters::quota::NoopQuota),
+        )
+    }
+
+    #[test]
+    fn credential_leaf_with_no_urls_is_rejected() {
+        let mut c = credential("bad", ProviderMode::Enabled);
+        c.openai_base_url = None;
+        assert!(build_credential_leaf(&c, reqwest::Client::new()).is_err());
+    }
+
+    #[test]
+    fn model_list_build_skips_monitor_credentials_but_rejects_unknown_and_disabled() {
+        let creds = [
+            credential("on", ProviderMode::Enabled),
+            credential("parked", ProviderMode::Monitor),
+            credential("off", ProviderMode::Disabled),
+        ];
+        assert!(build_list(&creds, &[model("a", "on"), model("b", "parked")]).is_ok());
+        assert!(matches!(
+            build_list(&creds, &[model("a", "typo")]),
+            Err(BuildError::UnknownCredential { .. })
+        ));
+        assert!(matches!(
+            build_list(&creds, &[model("a", "off")]),
+            Err(BuildError::DisabledCredential { .. })
+        ));
+    }
+
+    #[test]
+    fn model_list_build_rejects_a_bad_glob() {
+        let creds = [credential("on", ProviderMode::Enabled)];
+        assert!(matches!(
+            build_list(&creds, &[model("a[", "on")]),
+            Err(BuildError::BadPattern(..))
+        ));
     }
 
     #[test]

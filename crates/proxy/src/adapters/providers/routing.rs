@@ -20,7 +20,7 @@ use crate::application::errors::ProxyError;
 use crate::application::ports::{
     ApiFormat, Direction, FormatSupport, Provider, QuotaPort, UpstreamResponse, UsageParser,
 };
-use crate::config::RoutingStrategy;
+use crate::config::{RoutingStrategy, WireFormat};
 use crate::domain::UsageRecord;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -79,6 +79,34 @@ struct Route {
 /// or looser bound.
 const DEFAULT_MAX_CONCURRENT: usize = 64;
 
+/// How one model target drives its credential: the thinking patch to inject
+/// per wire format and an optional forced wire format. The default changes
+/// nothing, which is what rule pools and bare namespace targets use.
+#[derive(Clone, Default)]
+pub struct TargetSettings {
+    pub thinking_anthropic: Option<super::thinking::ThinkingInjection>,
+    pub thinking_openai: Option<super::thinking::ThinkingInjection>,
+    pub format: Option<WireFormat>,
+}
+
+/// One pool member to register with the builder.
+pub struct TargetSpec {
+    /// Credential name from config. Keys quota, concurrency and attribution.
+    pub id: String,
+    pub leaf: Arc<dyn Provider>,
+    /// Upstream model override. `None` sends the client's model.
+    pub model: Option<String>,
+    pub settings: TargetSettings,
+}
+
+/// What a `credential/model` request inherits when the model list already says
+/// how `credential` serves models matching `matcher`.
+struct InheritedSettings {
+    credential: String,
+    matcher: GlobMatcher,
+    settings: TargetSettings,
+}
+
 struct PoolEntry {
     provider: Arc<dyn Provider>,
     /// Provider name from config. Keys quota, concurrency and attribution.
@@ -88,6 +116,8 @@ struct PoolEntry {
     /// Affinity identity: `id`, or `id/model` for alias targets so two targets
     /// on one provider score independently.
     affinity_id: String,
+    /// Per-target thinking patch and forced wire format.
+    settings: TargetSettings,
     /// Epoch millis when cooldown expires. 0 = healthy.
     cooldown_until: AtomicU64,
     /// Limits in-flight upstream requests. Prevents thundering herd and helps
@@ -116,9 +146,15 @@ impl PoolEntry {
             id,
             model,
             affinity_id,
+            settings: TargetSettings::default(),
             cooldown_until: AtomicU64::new(0),
             semaphore,
         }
+    }
+
+    fn with_settings(mut self, settings: TargetSettings) -> Self {
+        self.settings = settings;
+        self
     }
 
     fn is_cooling_down(&self) -> bool {
@@ -173,6 +209,35 @@ impl super::affinity::PoolMember for PoolEntry {
     }
 }
 
+impl TargetSettings {
+    /// Narrow the formats a leaf offers to the forced wire format. A format
+    /// the leaf has no endpoint for is ignored rather than black-holing the
+    /// model. `Responses` is an OpenAI-path detail: routing only needs OpenAI.
+    fn narrow(&self, base: FormatSupport) -> FormatSupport {
+        match self.format {
+            Some(WireFormat::Anthropic) if base.anthropic => FormatSupport {
+                anthropic: true,
+                openai: false,
+            },
+            Some(WireFormat::OpenAi | WireFormat::Responses) if base.openai => FormatSupport {
+                anthropic: false,
+                openai: true,
+            },
+            _ => base,
+        }
+    }
+}
+
+/// A request ready to send to one leaf.
+struct Prepared<'p> {
+    direction: Direction,
+    format: ApiFormat,
+    path: &'p str,
+    body: Bytes,
+    /// Send through the leaf's Responses endpoint instead of Chat Completions.
+    responses: bool,
+}
+
 // ── RoutingProvider ────────────────────────────────────────────────────────────
 
 /// Split `model` on the first `/`. Returns `Some((namespace, bare_model))`
@@ -199,6 +264,8 @@ pub struct RoutingProvider {
     rr_counter: AtomicUsize,
     /// Name → provider map for namespace routing (e.g. "zai" → its `UpstreamProvider`).
     leaves: std::collections::HashMap<String, Arc<dyn Provider>>,
+    /// Settings a namespace request inherits, in model-list order.
+    inherited: Vec<InheritedSettings>,
     /// Conversation-affinity config. Controls sticky rendezvous hashing.
     affinity: crate::config::AffinityConfig,
     /// Quota enforcement — checked per leaf provider before forwarding.
@@ -226,6 +293,17 @@ impl RoutingProvider {
         let provider = self.leaves.get(namespace)?;
         Some((namespace, provider, bare_model))
     }
+
+    /// The settings `credential/bare_model` inherits: those of the first
+    /// model-list target (list order) on `credential` whose model name matches
+    /// `bare_model`. Defaults when no entry says how to serve it.
+    fn inherited_settings(&self, credential: &str, bare_model: &str) -> TargetSettings {
+        self.inherited
+            .iter()
+            .find(|i| i.credential == credential && i.matcher.is_match(bare_model))
+            .map(|i| i.settings.clone())
+            .unwrap_or_default()
+    }
 }
 
 pub struct RoutingProviderBuilder {
@@ -235,6 +313,7 @@ pub struct RoutingProviderBuilder {
     /// `max_concurrent` caps the provider as a whole.
     semaphores: std::collections::HashMap<String, Arc<Semaphore>>,
     leaves: std::collections::HashMap<String, Arc<dyn Provider>>,
+    inherited: Vec<InheritedSettings>,
     affinity: crate::config::AffinityConfig,
     quota: Arc<dyn QuotaPort>,
     settings: crate::config::RouterSettings,
@@ -251,6 +330,7 @@ impl Default for RoutingProviderBuilder {
             aliases: std::collections::HashMap::new(),
             semaphores: std::collections::HashMap::new(),
             leaves: std::collections::HashMap::new(),
+            inherited: Vec::new(),
             affinity: Default::default(),
             quota: Arc::new(crate::adapters::quota::NoopQuota),
             settings: Default::default(),
@@ -318,43 +398,53 @@ impl RoutingProviderBuilder {
     /// which is a kind label for some providers — keys quota, concurrency,
     /// affinity and request attribution.
     pub fn rule_named(
-        mut self,
+        self,
         pattern: &str,
         strategy: RoutingStrategy,
         chain: Vec<(String, Arc<dyn Provider>)>,
     ) -> Result<Self, globset::Error> {
-        let matcher = Glob::new(pattern)?.compile_matcher();
-        let pool = chain
+        let targets = chain
             .into_iter()
-            .map(|(id, provider)| {
-                let sem = self.semaphore_for(&id);
-                PoolEntry::targeting(provider, id, None, sem)
+            .map(|(id, leaf)| TargetSpec {
+                id,
+                leaf,
+                model: None,
+                settings: TargetSettings::default(),
             })
             .collect();
-        self.rules.push(Route {
-            matcher,
-            strategy,
-            pool,
-        });
-        Ok(self)
+        self.wildcard_model(pattern, strategy, targets)
     }
 
     /// Add a model alias served by `targets` — `(provider config name, leaf,
     /// upstream model)` in order. A later alias with the same name replaces
     /// an earlier one.
     pub fn alias(
-        mut self,
+        self,
         name: &str,
         strategy: RoutingStrategy,
         targets: Vec<(String, Arc<dyn Provider>, String)>,
     ) -> Self {
-        let pool = targets
+        let targets = targets
             .into_iter()
-            .map(|(id, provider, model)| {
-                let sem = self.semaphore_for(&id);
-                PoolEntry::targeting(provider, id, Some(model), sem)
+            .map(|(id, leaf, model)| TargetSpec {
+                id,
+                leaf,
+                model: Some(model),
+                settings: TargetSettings::default(),
             })
             .collect();
+        self.exact_model(name, strategy, targets)
+    }
+
+    /// Add a model matched by its exact name, checked before namespaces and
+    /// wildcards. A later model with the same name replaces an earlier one.
+    pub fn exact_model(
+        mut self,
+        name: &str,
+        strategy: RoutingStrategy,
+        targets: Vec<TargetSpec>,
+    ) -> Self {
+        let pool = self.pool(targets);
         let matcher = Glob::new(&globset::escape(name))
             .expect("an escaped literal is a valid glob")
             .compile_matcher();
@@ -367,6 +457,51 @@ impl RoutingProviderBuilder {
             },
         );
         self
+    }
+
+    /// Add a model matched by glob `pattern`. Wildcards are tried in the order
+    /// they are added; the first match wins.
+    pub fn wildcard_model(
+        mut self,
+        pattern: &str,
+        strategy: RoutingStrategy,
+        targets: Vec<TargetSpec>,
+    ) -> Result<Self, globset::Error> {
+        let matcher = Glob::new(pattern)?.compile_matcher();
+        let pool = self.pool(targets);
+        self.rules.push(Route {
+            matcher,
+            strategy,
+            pool,
+        });
+        Ok(self)
+    }
+
+    /// Record that `credential/<model>` requests for models matching
+    /// `model_glob` inherit `settings`. The first registration for a given
+    /// credential and model wins, so register in model-list order.
+    pub fn inherit_for_namespace(
+        mut self,
+        credential: &str,
+        model_glob: &str,
+        settings: TargetSettings,
+    ) -> Result<Self, globset::Error> {
+        self.inherited.push(InheritedSettings {
+            credential: credential.to_string(),
+            matcher: Glob::new(model_glob)?.compile_matcher(),
+            settings,
+        });
+        Ok(self)
+    }
+
+    fn pool(&mut self, targets: Vec<TargetSpec>) -> Vec<PoolEntry> {
+        targets
+            .into_iter()
+            .map(|t| {
+                let sem = self.semaphore_for(&t.id);
+                PoolEntry::targeting(t.leaf, t.id, t.model, sem).with_settings(t.settings)
+            })
+            .collect()
     }
 
     fn semaphore_for(&mut self, name: &str) -> Arc<Semaphore> {
@@ -383,6 +518,7 @@ impl RoutingProviderBuilder {
             aliases: self.aliases,
             rr_counter: AtomicUsize::new(0),
             leaves: self.leaves,
+            inherited: self.inherited,
             affinity: self.affinity,
             quota: self.quota,
             settings: self.settings,
@@ -516,32 +652,27 @@ impl RoutingProvider {
             let rewritten = Bytes::from(
                 rewrite_model_in_body(&body, bare_model).map_err(ProxyError::BadRequest)?,
             );
-            let (direction, format, native_path, send_body) = Self::prepare(
+            let settings = self.inherited_settings(namespace, bare_model);
+            let plan = Self::prepare(
                 provider.as_ref(),
+                &settings,
                 client_format,
                 bare_model,
                 path,
                 &rewritten,
             )?;
+            let direction = plan.direction;
             tracing::debug!(
                 target: "routing",
                 model = %model,
                 provider = namespace,
                 bare_model = %bare_model,
                 direction = direction.as_label().unwrap_or("passthrough"),
-                native_path = native_path,
+                native_path = plan.path,
                 "namespace route"
             );
             let raw = self
-                .send(
-                    namespace,
-                    provider.as_ref(),
-                    format,
-                    native_path,
-                    headers,
-                    send_body,
-                    streaming,
-                )
+                .send(namespace, provider.as_ref(), plan, headers, streaming)
                 .await?;
             let resp = Self::translate_upstream_response(raw, direction)?;
             return Ok(annotate(resp, namespace, bare_model));
@@ -604,38 +735,68 @@ impl RoutingProvider {
     }
 
     /// Pick the translation direction and upstream format for `model` on
-    /// `provider`, and translate the path and body accordingly.
+    /// `provider`, translate the path and body accordingly, and inject the
+    /// target's thinking patch for the format actually sent.
     fn prepare<'p>(
         provider: &dyn Provider,
+        settings: &TargetSettings,
         client_format: ApiFormat,
         model: &str,
         path: &'p str,
         body: &Bytes,
-    ) -> Result<(Direction, ApiFormat, &'p str, Bytes), ProxyError> {
-        let (direction, format) =
-            Self::select_direction(client_format, provider.supported_formats_for(model));
+    ) -> Result<Prepared<'p>, ProxyError> {
+        let (direction, format) = Self::select_direction(
+            client_format,
+            settings.narrow(provider.supported_formats_for(model)),
+        );
         let native_path = Self::translate_path(path, direction);
-        let send_body = Self::translate_request(body, direction)?;
-        Ok((direction, format, native_path, send_body))
+        let mut send_body = Self::translate_request(body, direction)?;
+        let thinking = match format {
+            ApiFormat::Anthropic => &settings.thinking_anthropic,
+            ApiFormat::OpenAI => &settings.thinking_openai,
+        };
+        if let Some(injection) = thinking {
+            send_body = injection.apply(send_body);
+        }
+        // `/chat/completions` is the only path a chat request arrives on;
+        // sibling endpoints (e.g. `count_tokens`) must never become a billed
+        // `/responses` generation.
+        let responses = settings.format == Some(WireFormat::Responses)
+            && format == ApiFormat::OpenAI
+            && native_path == "/chat/completions";
+        Ok(Prepared {
+            direction,
+            format,
+            path: native_path,
+            body: send_body,
+            responses,
+        })
     }
 
     /// Call the leaf through the method matching its native `format`,
     /// bounded by `settings.request_timeout_secs` (until response headers; a
     /// stream that has started is governed by the stream idle timeout).
-    #[allow(clippy::too_many_arguments)]
     async fn send(
         &self,
         name: &str,
         provider: &dyn Provider,
-        format: ApiFormat,
-        path: &str,
+        plan: Prepared<'_>,
         headers: &HeaderMap,
-        body: Bytes,
         streaming: bool,
     ) -> Result<UpstreamResponse, ProxyError> {
+        let Prepared {
+            format,
+            path,
+            body,
+            responses,
+            ..
+        } = plan;
         let call = async {
             match format {
                 ApiFormat::Anthropic => provider.forward(path, headers, body, streaming).await,
+                ApiFormat::OpenAI if responses => {
+                    provider.forward_responses(headers, body, streaming).await
+                }
                 ApiFormat::OpenAI => {
                     provider
                         .forward_openai(path, headers, body, streaming)
@@ -906,18 +1067,17 @@ impl RoutingProvider {
             };
 
             let (model, body) = Self::target(entry, model, &body)?;
-            let (direction, upstream_format, native_path, send_body) =
-                Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
+            let plan = Self::prepare(
+                entry.provider.as_ref(),
+                &entry.settings,
+                client_format,
+                model,
+                path,
+                &body,
+            )?;
+            let direction = plan.direction;
             let raw_resp = self
-                .send(
-                    &entry.id,
-                    entry.provider.as_ref(),
-                    upstream_format,
-                    native_path,
-                    headers,
-                    send_body,
-                    streaming,
-                )
+                .send(&entry.id, entry.provider.as_ref(), plan, headers, streaming)
                 .await;
 
             match raw_resp {
@@ -1042,18 +1202,17 @@ impl RoutingProvider {
             };
 
             let (model, body) = Self::target(entry, model, &body)?;
-            let (direction, upstream_format, native_path, send_body) =
-                Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
+            let plan = Self::prepare(
+                entry.provider.as_ref(),
+                &entry.settings,
+                client_format,
+                model,
+                path,
+                &body,
+            )?;
+            let direction = plan.direction;
             let raw_resp = self
-                .send(
-                    &entry.id,
-                    entry.provider.as_ref(),
-                    upstream_format,
-                    native_path,
-                    headers,
-                    send_body,
-                    streaming,
-                )
+                .send(&entry.id, entry.provider.as_ref(), plan, headers, streaming)
                 .await;
 
             match raw_resp {
@@ -1701,6 +1860,58 @@ mod tests {
             .unwrap();
         assert_eq!(header(&resp, PROVIDER_HEADER), Some("my-codex"));
         assert_eq!(provider_id(&resp), "my-codex");
+    }
+
+    fn forced(format: Option<WireFormat>) -> TargetSettings {
+        TargetSettings {
+            format,
+            ..TargetSettings::default()
+        }
+    }
+
+    #[test]
+    fn narrow_forces_the_wire_format_the_leaf_offers() {
+        let both = FormatSupport::both();
+        let anthropic = forced(Some(WireFormat::Anthropic)).narrow(both);
+        assert!(anthropic.anthropic && !anthropic.openai);
+        for f in [WireFormat::OpenAi, WireFormat::Responses] {
+            let openai = forced(Some(f)).narrow(both);
+            assert!(!openai.anthropic && openai.openai, "{f:?}");
+        }
+        let unforced = forced(None).narrow(both);
+        assert!(unforced.anthropic && unforced.openai);
+    }
+
+    #[test]
+    fn narrow_ignores_a_format_the_leaf_has_no_endpoint_for() {
+        let openai_only = FormatSupport {
+            anthropic: false,
+            openai: true,
+        };
+        let s = forced(Some(WireFormat::Anthropic)).narrow(openai_only);
+        assert!(!s.anthropic && s.openai);
+    }
+
+    #[test]
+    fn namespace_inherits_the_first_matching_entry_for_its_credential() {
+        let mut anthropic = TargetSettings::default();
+        anthropic.format = Some(WireFormat::Anthropic);
+        let mut responses = TargetSettings::default();
+        responses.format = Some(WireFormat::Responses);
+        let router = RoutingProvider::builder()
+            .inherit_for_namespace("og", "minimax-*", anthropic)
+            .unwrap()
+            .inherit_for_namespace("og", "minimax-*", responses)
+            .unwrap()
+            .inherit_for_namespace("other", "glm-5", TargetSettings::default())
+            .unwrap()
+            .build();
+        assert_eq!(
+            router.inherited_settings("og", "minimax-m2").format,
+            Some(WireFormat::Anthropic)
+        );
+        assert_eq!(router.inherited_settings("og", "glm-5").format, None);
+        assert_eq!(router.inherited_settings("nope", "minimax-m2").format, None);
     }
 
     #[test]

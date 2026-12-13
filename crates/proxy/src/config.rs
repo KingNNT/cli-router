@@ -127,7 +127,7 @@ pub struct ModelTarget {
 }
 
 /// Whether a model name is a glob rather than an exact name.
-fn is_wildcard_model_name(name: &str) -> bool {
+pub fn is_wildcard_model_name(name: &str) -> bool {
     name.contains(['*', '?', '[', '{'])
 }
 

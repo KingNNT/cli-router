@@ -162,6 +162,22 @@ pub trait Provider: Send + Sync {
             self.name()
         )))
     }
+
+    /// Forward a Chat Completions body through the upstream's Responses API,
+    /// translating the request out and the response back. Default returns an
+    /// error — only providers with a `/responses` endpoint override this.
+    async fn forward_responses(
+        &self,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        let _ = (headers, body, streaming);
+        Err(ProxyError::BadRequest(format!(
+            "provider '{}' has no Responses endpoint",
+            self.name()
+        )))
+    }
 }
 
 #[cfg(test)]
