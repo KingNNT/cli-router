@@ -109,7 +109,13 @@ docker compose -p cli-router exec -T proxy sqlite3 ~/.local/share/cli-router/pro
 **One-time migration** from the old LaunchAgent/systemd service: run
 `mise run prod:service:uninstall`, then `mise run prod:docker:up`. The old
 `~/.cargo/bin/cli-router-proxy` binary can be removed with `cargo uninstall proxy`
-(optional).
+(optional). Enable "Start Docker Desktop when you sign in" so the prod stack comes
+back after a reboot (the containers use `restart: unless-stopped`).
+
+**Host `analysis` and `pricing.db`.** `pricing.db` lives in the bind-mounted data
+directory too. The `analysis` TUI on the host may write it while the proxy container
+reads it — an accepted risk (the proxy only reads pricing; SQLite locking covers it).
+Do not run other host tools that write `proxy.db`.
 
 Tests live alongside code (`#[cfg(test)] mod tests`), as crate-level integration tests under `crates/<crate>/tests/`, and as `///` doc examples on public value-object constructors.
 

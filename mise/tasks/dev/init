@@ -30,7 +30,7 @@ mkdir -p "$DEV_DATA_DIR"
 if stack_running cli-router; then
     # Prod stack is up: clone on the container side so the live WAL is read
     # safely (a host copy of the WAL is not reliable across file sharing).
-    docker compose -p cli-router exec -T proxy sqlite3 "$PROD_DB" ".backup '$DEV_DB'"
+    COMPOSE_FILE=docker-compose.yml docker compose -p cli-router exec -T proxy sqlite3 "$PROD_DB" ".backup '$DEV_DB'"
 elif stack_running cli-router-dev; then
     echo "error: the dev stack is running. Run 'mise run local:docker:down' first."
     exit 1

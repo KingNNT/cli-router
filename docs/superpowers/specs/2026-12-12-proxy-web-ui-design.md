@@ -210,6 +210,8 @@ Applied to every parity screen:
 
 ### Dev & build workflow
 
+> Superseded by 2026-12-12-proxy-docker-design.md: the mise tasks named here (`dev:web`, `web:build`, `dev:proxy`, `prod:service:*`, `prod:apps:install-proxy`) were replaced by the Docker tasks.
+
 - `mise run dev:web` — Vite dev server, proxies `/admin` and
   `/api-docs` to the dev proxy port from `dev:paths`.
 - `mise run web:build` — `bun install && bun run build` in `apps/web`.
