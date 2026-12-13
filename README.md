@@ -2,8 +2,8 @@
 
 A Rust workspace with three binary apps and two shared library crates:
 
-- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax) with multi-provider routing, admin API, OAuth flows for Anthropic and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), Swagger/OpenAPI docs, and hot reload. Captures token usage to SQLite per request. Config stored in SQLite (single source of truth).
-- **`proxy-tui`** — terminal admin client for the proxy. View status, edit config, manage providers, test connectivity, and run OAuth flows (Anthropic and OpenAI) — all from the terminal.
+- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax) with a two-list config (`credentials[]` + `models[]`), admin API, OAuth flows for Anthropic and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), Swagger/OpenAPI docs, and hot reload. Captures token usage to SQLite per request. Config stored in SQLite (single source of truth).
+- **`proxy-tui`** — terminal admin client for the proxy. View status, edit config, manage credentials, test connectivity, and run OAuth flows (Anthropic and OpenAI) — all from the terminal.
 - **`analysis`** — terminal UI for analysing OpenCode and Claude Code usage (costs, token counts, model breakdowns, project insights). Companion to the proxy for historical analysis.
 
 Shared libraries:
@@ -16,16 +16,16 @@ Built with [axum](https://github.com/tokio-rs/axum) (proxy), [Ratatui](https://r
 
 ### `proxy` — HTTP proxy with usage capture and admin control plane
 
-- **Multi-provider routing** — configure multiple LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax) with glob-based model matching and fallback chains. Override per-request with `provider-name/model` namespace syntax (e.g. `zai/glm-5`).
+- **Credentials and models** — config is two lists: `credentials[]` (one account/key each: Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, …) and `models[]` (a model name — exact, virtual like `smart`, or a wildcard like `minimax-*` — served by ordered `(credential, upstream model)` targets with failover or round-robin and fallback). Resolution: exact model name → `credential/model` namespace override (e.g. `zai/glm-5`) → wildcard names in list order.
 - **Dual-protocol support** — accepts both Anthropic (`/v1/messages`) and OpenAI (`/v1/chat/completions`) request formats with automatic cross-format translation. Works with Claude Code, OpenCode, Cursor, Codex CLI, and any OpenAI-compatible client.
-- **Model aliases** — virtual model names (e.g. `smart`) served by ordered `(provider, model)` targets with failover or round-robin, checked before glob rules. Responses carry `x-cli-router-provider` / `x-cli-router-model`.
-- **OpenAI-compatible extras** — `GET /v1/models` (aliases + literal routing models, OpenAI or Anthropic shape) and `POST /v1/responses` (Responses API, translated to Chat Completions so it works with every provider).
+- **Per-target settings** — each model target carries its own `thinking_level`/`thinking_force` and wire `format` (`anthropic` | `openai` | `responses`); target `model: "*"` passes the client's model name through. Responses carry `x-cli-router-provider` (the credential) / `x-cli-router-model`.
+- **OpenAI-compatible extras** — `GET /v1/models` (every model name, including wildcard patterns; OpenAI or Anthropic shape) and `POST /v1/responses` (Responses API, translated to Chat Completions so it works with every provider).
 - **Retries and timeout** — optional retries for 429/5xx/529/network errors with backoff and a per-attempt upstream timeout (504 on expiry).
 - **Prometheus metrics** — `GET /metrics` (loopback only): requests, tokens and cost by provider/model, duration histogram, in-flight gauge.
 - **Token counting** — `/v1/messages/count_tokens` endpoint with upstream forwarding and local estimation fallback.
 - **Streaming support** — forwards SSE streaming and buffered JSON responses unchanged
 - **Token usage logging** — parses upstream events to extract input/output/cache token counts, looks up cost, writes to `~/.local/share/cli-router/proxy.db`
-- **SQLite-backed config** — config stored in the same SQLite database (single source of truth). Admin API reads/writes DB directly. TOML import via `--import-config` for migration only. Per-provider config includes `thinking_level`/`thinking_force` (upstream reasoning effort, per kind) and `thinking_mode` (MiniMax).
+- **SQLite-backed config** — config stored in the same SQLite database (single source of truth). Admin API reads/writes DB directly. Per-credential quirks include `thinking_mode` (MiniMax), `sanitize_empty_tools` (Kimi), `format_mode` and `max_concurrent`; thinking level and wire format are set per model target. Details: `docs/specs/provider-config.md`.
 - **Admin API** — `GET/PUT /admin/config`, `PUT /admin/{models,quota,settings}`, `POST /admin/credentials`, `PUT|DELETE /admin/credentials/:name`, `GET /admin/credential-kinds`, `GET /admin/status`, `GET /admin/requests/recent`, `GET /admin/usage/summary`, `GET /admin/account/usage`, `GET /admin/quota/status`, `POST /admin/credentials/:name/test`, `POST /admin/oauth/anthropic/{start,complete}`, `POST /admin/oauth/openai/{start,complete}`
 - **OAuth** — PKCE-based browser flow for Anthropic, OAuth flow for OpenAI, both with automatic token refresh (background task refreshes tokens every 60s, persists to DB). Codex `CodexAuto` auth reads from `~/.codex/auth.json`.
 - **401 retry** — on auth failure, automatically refreshes OAuth token and retries once
@@ -34,12 +34,12 @@ Built with [axum](https://github.com/tokio-rs/axum) (proxy), [Ratatui](https://r
 
 ### `proxy-tui` — admin terminal client
 
-- **Status view** — uptime, request counts by provider and status
+- **Status view** — uptime, request counts by credential and status
 - **Config editor** — organized tabs (Credentials, Models (read-only; edit models in the web UI), Quotas, Settings) with keyboard and mouse navigation. Structured forms for all config fields.
-- **Account view** — provider balances, quota status, and per-model usage breakdown
+- **Account view** — credential balances, quota status, and per-model usage breakdown
 - **Usage view** — aggregate usage summaries (daily totals, per-model breakdowns) from the proxy request log
 - **OAuth flow** — start/complete Anthropic and OpenAI OAuth with browser-based flows
-- **Provider testing** — ping any configured provider to verify connectivity
+- **Credential testing** — ping any configured credential to verify connectivity
 - **First-run wizard** — guided setup when no config file exists
 
 ### `analysis` — usage dashboard

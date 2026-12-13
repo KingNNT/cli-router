@@ -29,16 +29,6 @@ Config is stored in the SQLite database (`~/.local/share/cli-router/proxy.db`) �
 > reference for what to put in each credential's `auth` and options; to configure the
 > proxy today, create credentials and a model list through the web UI, TUI or admin API.
 
-### Importing a legacy config.toml
-
-If you have an existing `config.toml`, import it into the DB once:
-
-```bash
-cargo run -p proxy -- --import-config ~/.config/cli-router/config.toml
-```
-
-This reads the TOML file, writes it to the DB, and exits. After that, all config is managed through the admin API/TUI — the TOML file is no longer needed.
-
 ### Database path override:
 
 ```bash
@@ -354,27 +344,35 @@ Without `priority`, rules are checked in TOML order.
 
 ## Namespace Routing
 
-Override routing rules by prefixing the model name with a provider name and `/`:
+A model name is resolved in this order:
+
+1. **Exact `models[]` name** (e.g. `smart`, or any name you defined literally — it may even contain `/`).
+2. **`credential/model` namespace** — prefix the model with a credential name and `/` to go straight to that credential.
+3. **Wildcard `models[]` names** (`minimax-*`, `*`), first match in list order.
 
 ```
-<provider-name>/<model>
+<credential-name>/<model>
 ```
 
 | Client sends | Routed to | Upstream receives |
 |---|---|---|
-| `zai/glm-5` | provider `zai` | `{"model":"glm-5"}` |
-| `anthropic-work/claude-sonnet-4` | provider `anthropic-work` | `{"model":"claude-sonnet-4"}` |
-| `glm-5` | normal routing rules | `{"model":"glm-5"}` |
+| `zai/glm-5` | credential `zai` | `{"model":"glm-5"}` |
+| `anthropic-work/claude-sonnet-4` | credential `anthropic-work` | `{"model":"claude-sonnet-4"}` |
+| `glm-5` | exact name, else wildcard entries in list order | per the matching target's `model` |
 
-**Namespace always wins** — it bypasses glob-based routing rules entirely. The proxy strips the prefix before forwarding, so the upstream only sees the bare model name.
+The proxy strips the prefix before forwarding, so the upstream only sees the bare model name. A namespace
+request **inherits** `thinking_level`, `thinking_force` and `format` from the first `models[]` entry (list order)
+whose name matches the bare model and which has a target on that credential; with no such entry the defaults
+apply. A credential in `monitor` or `disabled` mode does not resolve.
 
-If the namespace doesn't match any configured provider name, the proxy returns:
+If the namespace doesn't match any usable credential name (and no exact model has that name), the proxy returns:
 
 ```
 400 Bad Request: unknown provider namespace 'nonexistent'
 ```
 
-This is useful when you have multiple providers of the same kind and want explicit control over which one handles a request, or when testing a specific provider without changing routing rules.
+This is useful when you have several credentials of the same kind and want explicit control over which one
+handles a request, or when testing a specific credential without changing the model list.
 
 ---
 
@@ -487,10 +485,10 @@ curl http://127.0.0.1:8788/api-docs/openapi.json | jq .info
 
 ## Full Config Example
 
-This TOML shows the config shape that can be imported via `--import-config`. After import, all changes go through the admin API/TUI.
+This TOML shows the **legacy** `[[providers]]` / `[[routing]]` shape for reference only; it can no longer be imported. Express the same setup as `credentials[]` + `models[]` (see [`specs/provider-config.md`](specs/provider-config.md)) and apply it through the admin API, TUI or web UI.
 
 ```toml
-# Example config.toml for --import-config
+# Legacy-shape example (reference only)
 
 [[providers]]
 name = "anthropic-a"
@@ -562,15 +560,9 @@ The proxy binds to `127.0.0.1:8787` by default. Configure the port via the admin
 
 ```bash
 # Via admin API
-curl -X PUT http://127.0.0.1:8787/admin/config \
+curl -X PUT http://127.0.0.1:8787/admin/settings \
   -H "content-type: application/json" \
-  -d '{"port": 9000, "credentials": [], "models": []}'
-```
-
-Or import via TOML with `--import-config`:
-
-```toml
-port = 9000
+  -d '{"port": 9000}'
 ```
 
 ---

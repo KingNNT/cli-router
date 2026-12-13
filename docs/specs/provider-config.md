@@ -733,7 +733,12 @@ thể không nói chuyện được với proxy mới — cài lại).
    thay vì ghi đè cả config.
 3. **Entry trùng tên bị bỏ (kèm `warn!`).** Nếu config cũ có hai rule/alias cùng tên (cùng glob hay cùng tên alias),
    migration giữ cái **đầu** (khớp hành vi first-match-wins cũ) và bỏ cái sau với một dòng cảnh báo trong log.
-4. Truy cập chỉ bằng **namespace** (vd. `opencode-go/minimax-m2`) không còn tự lấy `model_formats` của provider; nó kế
+4. **Rule literal đứng sau một glob đã khớp nó nay đi tới credential của chính nó.** Migration giữ nguyên thứ tự list cũ,
+   nhưng tên không chứa glob thành entry **chính xác**, và tên chính xác được kiểm tra **trước** mọi wildcard. Vì vậy một rule
+   literal đặt **sau** một rule catch-all/wildcard cũng khớp nó (vd. `*`→`minimax` rồi `deepseek`→`deepseek`) — trước đây bị che
+   (first-match-wins) — giờ route tới credential riêng. Migration ghi một `warn!` (chỉ tên model + tên credential) cho từng
+   trường hợp; nếu muốn giữ hành vi cũ, xóa entry literal đó khỏi `models[]`.
+5. Truy cập chỉ bằng **namespace** (vd. `opencode-go/minimax-m2`) không còn tự lấy `model_formats` của provider; nó kế
    thừa từ model entry khớp đầu tiên (§9, bước 2). Nếu không có entry nào, dùng mặc định.
 
 ---

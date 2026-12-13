@@ -43,7 +43,7 @@ pub struct AnthropicMessage {
 /// Request body for `POST /v1/chat/completions` (OpenAI Chat API).
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct OpenAIChatRequest {
-    /// Model identifier. Use `provider/model` namespace syntax to override routing.
+    /// Model identifier. Use `credential/model` namespace syntax to override routing.
     pub model: String,
     /// Conversation messages.
     pub messages: Vec<OpenAIChatMessage>,

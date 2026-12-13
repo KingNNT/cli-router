@@ -750,7 +750,7 @@ export interface components {
             max_tokens?: number | null;
             /** @description Conversation messages. */
             messages: components["schemas"]["OpenAIChatMessage"][];
-            /** @description Model identifier. Use `provider/model` namespace syntax to override routing. */
+            /** @description Model identifier. Use `credential/model` namespace syntax to override routing. */
             model: string;
             /** @description Enable server-sent events streaming. */
             stream?: boolean | null;
@@ -844,8 +844,8 @@ export interface components {
              */
             translation_direction?: string | null;
             /**
-             * @description Model actually sent upstream when it differs from `model` (aliases,
-             *     `provider/model` namespaces). `None` for rows recorded before it was
+             * @description Model actually sent upstream when it differs from `model` (virtual model names,
+             *     `credential/model` namespaces). `None` for rows recorded before it was
              *     tracked.
              */
             upstream_model?: string | null;
@@ -1835,7 +1835,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Model aliases and literal routing models, OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent) */
+            /** @description Every model name (exact and wildcard patterns), OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent) */
             200: {
                 headers: {
                     [name: string]: unknown;

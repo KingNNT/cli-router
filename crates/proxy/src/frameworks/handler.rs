@@ -260,7 +260,7 @@ pub async fn responses(
          description = "When present, the list uses the Anthropic Models API shape"),
     ),
     responses(
-        (status = 200, description = "Model aliases and literal routing models, OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent)"),
+        (status = 200, description = "Every model name (exact and wildcard patterns), OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent)"),
     ),
     tag = "Proxy"
 )]

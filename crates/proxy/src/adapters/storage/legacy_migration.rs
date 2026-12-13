@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use super::db_config::{columns_to_auth, parse_kind, save_model_list};
 use crate::config::{
     AuthConfig, ConfigError, CredentialConfig, FormatMode, ModelEntry, ModelTarget, ProviderKind,
-    ProviderMode, RoutingStrategy, ThinkingLevel, ThinkingMode, WireFormat,
+    ProviderMode, RoutingStrategy, ThinkingLevel, ThinkingMode, WireFormat, is_wildcard_model_name,
 };
 
 /// A `providers` row.
@@ -236,6 +236,25 @@ fn legacy_format_for(formats: &[(String, WireFormat)], model: &str) -> Option<Wi
         .map(|(_, format)| *format)
 }
 
+/// The glob of the first rule in `earlier` that matches `name`, when `name`
+/// is a literal (non-glob) name. A literal becomes an exact model entry, and
+/// exact names are checked before any wildcard, so such a rule changes from
+/// shadowed to reachable.
+fn earlier_glob_shadowing<'a>(earlier: &[&'a LegacyRule], name: &str) -> Option<&'a str> {
+    if is_wildcard_model_name(name) {
+        return None;
+    }
+    earlier
+        .iter()
+        .filter(|r| is_wildcard_model_name(&r.glob))
+        .find(|r| {
+            Glob::new(&r.glob)
+                .map(|g| g.compile_matcher().is_match(name))
+                .unwrap_or(false)
+        })
+        .map(|r| r.glob.as_str())
+}
+
 /// Convert legacy rows to the credential and model lists.
 ///
 /// Model order: aliases first (exact names, so position only matters between
@@ -343,7 +362,16 @@ fn migrate_legacy(
     ordered_rules.sort_by_key(|r| r.priority);
     let mut formats_emitted: HashSet<&str> = HashSet::new();
     let mut seen_primary: HashSet<&str> = HashSet::new();
-    for rule in ordered_rules {
+    for (i, rule) in ordered_rules.iter().enumerate() {
+        if let Some(earlier) = earlier_glob_shadowing(&ordered_rules[..i], &rule.glob) {
+            tracing::warn!(
+                model = %rule.glob,
+                credential = %rule.provider,
+                earlier_glob = %earlier,
+                "legacy rule is a literal name that an earlier glob rule also matched; it was \
+                 shadowed before and now routes to its own credential"
+            );
+        }
         // Only the catch-all can be preceded by format models without
         // changing which model reaches which provider.
         if let Some(p) = provider(&rule.provider)
@@ -442,6 +470,24 @@ mod tests {
                 targets: vec![passthrough("deepseek")],
             }]
         );
+    }
+
+    #[test]
+    fn a_literal_rule_after_a_matching_glob_is_detected_and_order_is_unchanged() {
+        let providers = [
+            provider("minimax", ProviderKind::Minimax),
+            provider("deepseek", ProviderKind::DeepSeek),
+        ];
+        let rules = [
+            rule(0, "*", "minimax", &[]),
+            rule(1, "deepseek", "deepseek", &[]),
+        ];
+        let ordered: Vec<&LegacyRule> = rules.iter().collect();
+        assert_eq!(earlier_glob_shadowing(&ordered[..1], "deepseek"), Some("*"));
+        assert_eq!(earlier_glob_shadowing(&ordered[..1], "glm-*"), None);
+        assert_eq!(earlier_glob_shadowing(&ordered[..0], "deepseek"), None);
+        let (_, models) = migrate_legacy(&providers, &rules, &[]);
+        assert_eq!(names(&models), ["*", "deepseek"]);
     }
 
     #[test]

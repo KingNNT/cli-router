@@ -340,8 +340,8 @@ pub struct RecentRequestItem {
     /// `None` when the request was a passthrough (no translation).
     #[serde(default)]
     pub translation_direction: Option<String>,
-    /// Model actually sent upstream when it differs from `model` (aliases,
-    /// `provider/model` namespaces). `None` for rows recorded before it was
+    /// Model actually sent upstream when it differs from `model` (virtual model names,
+    /// `credential/model` namespaces). `None` for rows recorded before it was
     /// tracked.
     #[serde(default)]
     pub upstream_model: Option<String>,
