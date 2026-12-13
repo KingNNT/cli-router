@@ -21,18 +21,18 @@ import { Label } from "@/components/ui/label";
 type StartOAuthResponse = components["schemas"]["StartOAuthResponse"];
 
 export type LoginDialogProps = {
-  providerName: string;
-  /** Name of the stored credentials a successful sign-in replaces, if any. */
+  credentialName: string;
+  /** Name of the stored auth a successful sign-in replaces, if any. */
   replacesAuth?: string;
   onClose: () => void;
 };
 
-/** Warns that signing in overwrites credentials of another auth type. */
+/** Warns that signing in overwrites the auth of another auth type. */
 export function ReplacesAuthNote({ replacesAuth }: { replacesAuth?: string }) {
   if (!replacesAuth) return null;
   return (
     <p className="text-muted-foreground text-sm">
-      Signing in replaces this provider's current {replacesAuth} credentials.
+      Signing in replaces this credential's stored {replacesAuth} auth.
     </p>
   );
 }
@@ -44,14 +44,14 @@ export function ReplacesAuthNote({ replacesAuth }: { replacesAuth?: string }) {
  */
 export function useStartOnOpen(
   flow: LoginFlow,
-  providerName: string,
+  credentialName: string,
   onStarted?: (session: StartOAuthResponse) => void,
 ) {
   const start = useStartLogin(flow);
   const onStartedRef = useRef(onStarted);
   onStartedRef.current = onStarted;
   const restart = () =>
-    start.mutate(providerName, {
+    start.mutate(credentialName, {
       onSuccess: (session) => onStartedRef.current?.(session),
     });
   const started = useRef(false);
@@ -75,7 +75,7 @@ export function codeFromPaste(pasted: string): string {
  * failed exchange needs a fresh start.
  */
 export function AnthropicOAuthDialog({
-  providerName,
+  credentialName,
   replacesAuth,
   onClose,
 }: LoginDialogProps) {
@@ -83,7 +83,7 @@ export function AnthropicOAuthDialog({
   const complete = useCompleteLogin("anthropic");
   const { start, restart } = useStartOnOpen(
     "anthropic",
-    providerName,
+    credentialName,
     (session) => window.open(session.authorization_url, "_blank", "noopener"),
   );
   const session = start.data;
@@ -96,7 +96,7 @@ export function AnthropicOAuthDialog({
       {
         state_id: session.state_id,
         code: codeFromPaste(pasted),
-        provider_name: providerName,
+        credential_name: credentialName,
       },
       { onSuccess: (result) => result.success && onClose() },
     );
@@ -112,10 +112,10 @@ export function AnthropicOAuthDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Sign in {providerName}</DialogTitle>
+          <DialogTitle>Sign in {credentialName}</DialogTitle>
           <DialogDescription>
             Sign in with your Claude account to store OAuth tokens on this
-            provider.
+            credential.
           </DialogDescription>
         </DialogHeader>
         <ReplacesAuthNote replacesAuth={replacesAuth} />
@@ -179,19 +179,19 @@ export function AnthropicOAuthDialog({
  * `~/.codex/auth.json`.
  */
 export function OpenAiOAuthDialog({
-  providerName,
+  credentialName,
   replacesAuth,
   onClose,
 }: LoginDialogProps) {
   const complete = useCompleteLogin("openai");
-  const { start, restart } = useStartOnOpen("openai", providerName);
+  const { start, restart } = useStartOnOpen("openai", credentialName);
   const session = start.data;
   const failure = loginFailure(complete);
 
   const importToken = () => {
     if (!session) return;
     complete.mutate(
-      { state_id: session.state_id, code: "", provider_name: providerName },
+      { state_id: session.state_id, code: "", credential_name: credentialName },
       { onSuccess: (result) => result.success && onClose() },
     );
   };
@@ -200,7 +200,7 @@ export function OpenAiOAuthDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Sign in {providerName}</DialogTitle>
+          <DialogTitle>Sign in {credentialName}</DialogTitle>
           <DialogDescription>
             Imports the ChatGPT token that <code>codex login</code> caches in{" "}
             <code>~/.codex/auth.json</code> on the proxy's machine.

@@ -5,7 +5,7 @@ import type { components } from "@/api/schema";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
 import { chooseOption } from "@/test/select";
-import { config } from "./providers/fixtures";
+import { config } from "./accounts/fixtures";
 
 type Schemas = components["schemas"];
 type ConfigPayload = Schemas["ConfigPayload"];
@@ -44,9 +44,9 @@ describe("Quota screen", () => {
         },
       ],
     });
-    expect(await screen.findByLabelText("Provider, rule 1")).toHaveTextContent(
-      "zai-coder",
-    );
+    expect(
+      await screen.findByLabelText("Credential, rule 1"),
+    ).toHaveTextContent("zai-coder");
     expect(screen.getByLabelText("Window, rule 1")).toHaveTextContent(
       "Calendar",
     );
@@ -93,7 +93,7 @@ describe("Quota screen", () => {
     expect(screen.getByLabelText("Warn %, rule 1")).toHaveValue("80");
     await chooseOption(
       user,
-      screen.getByLabelText("Provider, rule 1"),
+      screen.getByLabelText("Credential, rule 1"),
       "zai-coder",
     );
     const rolling = screen.getByLabelText("Rolling window, rule 1");
@@ -160,7 +160,7 @@ describe("Quota screen", () => {
     await user.click(screen.getByRole("button", { name: "Add quota rule" }));
     await chooseOption(
       user,
-      screen.getByLabelText("Provider, rule 1"),
+      screen.getByLabelText("Credential, rule 1"),
       "zai-coder",
     );
     const rolling = screen.getByLabelText("Rolling window, rule 1");
@@ -177,7 +177,7 @@ describe("Quota screen", () => {
     await user.click(screen.getByRole("button", { name: "Add quota rule" }));
     await chooseOption(
       user,
-      screen.getByLabelText("Provider, rule 1"),
+      screen.getByLabelText("Credential, rule 1"),
       "zai-coder",
     );
     await user.click(save());
@@ -191,7 +191,7 @@ describe("Quota screen", () => {
     const { user, router } = setup(config);
     await screen.findByRole("button", { name: "Add quota rule" });
     await user.click(screen.getByRole("button", { name: "Add quota rule" }));
-    await user.click(screen.getByRole("link", { name: "Routing" }));
+    await user.click(screen.getByRole("link", { name: "Models" }));
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/quota");
   });

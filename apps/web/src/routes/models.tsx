@@ -1,13 +1,21 @@
-import { ArrowDown, ArrowUp, Boxes, Plus, Trash2, X } from "lucide-react";
-import { useMemo } from "react";
-import { useConfig, useUpdateModels } from "@/api/queries";
+import {
+  ArrowDown,
+  ArrowUp,
+  Boxes,
+  LayoutTemplate,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useId, useMemo, useState } from "react";
+import { useConfig, useCredentialKinds, useUpdateModels } from "@/api/queries";
+import { CredentialPicker } from "@/components/CredentialPicker";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { ListEmpty } from "@/components/ListEmpty";
 import { notifySaved, notifySaveFailed } from "@/components/notify";
 import { OptionSelect } from "@/components/OptionSelect";
 import { PageHeader } from "@/components/PageHeader";
 import { PageSkeleton } from "@/components/PageSkeleton";
-import { ProviderSelect } from "@/components/ProviderSelect";
 import { SaveBar } from "@/components/SaveBar";
 import { UnsavedGuard } from "@/components/UnsavedGuard";
 import { Button } from "@/components/ui/button";
@@ -17,33 +25,56 @@ import {
   CardFooter,
   CardHeader,
 } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useSectionDraft } from "@/components/useSectionDraft";
 import {
-  type AliasDraft,
-  newAlias,
+  FORMATS,
+  levelsFor,
+  type ModelContext,
+  type ModelDraft,
+  modelFromSuggestion,
+  moveItem,
+  newModel,
   newTarget,
+  STRATEGIES,
+  type Strategy,
+  selectableCredentials,
   type TargetDraft,
   toModelsDraft,
   toModelsSection,
+  UNSET_LEVEL,
   validateModels,
+  withCredential,
 } from "./modelsModel";
-import { moveItem, STRATEGIES, type Strategy } from "./routingModel";
 
 export function ModelsScreen() {
   const config = useConfig();
+  const kindsQuery = useCredentialKinds();
   const update = useUpdateModels();
+  const [templateOpen, setTemplateOpen] = useState(false);
   const server = useMemo(
     () => (config.data ? toModelsDraft(config.data) : null),
     [config.data],
   );
   const { draft, dirty, showErrors, edit, discard, revealErrors, saved } =
     useSectionDraft(server, (d) => JSON.stringify(toModelsSection(d)), update);
-  const providers = (config.data?.providers ?? []).map((p) => p.name);
-  const errors = draft ? validateModels(draft) : [];
+  const credentials = config.data?.credentials ?? [];
+  const kinds = kindsQuery.data?.kinds ?? [];
+  const context: ModelContext = { credentials, kinds };
+  const selectable = selectableCredentials(credentials);
+  const errors = draft ? validateModels(draft, context) : [];
 
-  const editAlias = (index: number, patch: Partial<AliasDraft>) =>
-    draft && edit(draft.map((a, i) => (i === index ? { ...a, ...patch } : a)));
+  const editModel = (index: number, patch: Partial<ModelDraft>) =>
+    draft && edit(draft.map((m, i) => (i === index ? { ...m, ...patch } : m)));
 
   const save = () => {
     if (!draft) return;
@@ -58,53 +89,81 @@ export function ModelsScreen() {
     });
   };
 
-  const addAlias = () =>
-    draft && edit([...draft, newAlias(providers[0] ?? "")]);
+  const addModel = () =>
+    draft && edit([...draft, newModel(selectable[0] ?? "")]);
+
+  const loadError = config.error ?? kindsQuery.error;
 
   return (
     <>
       <UnsavedGuard dirty={dirty} />
       <PageHeader
         title="Models"
-        description="An alias is a model name clients can ask for. The proxy sends it to the targets in order, rewriting the model for each one. Aliases are checked before routing rules."
+        description="A model is a name clients can ask for: exact (smart) or a wildcard (minimax-*). The proxy sends it to the targets in order, each with its own upstream model, thinking level and wire format. Exact names are checked before wildcards."
         actions={
           draft && (
-            <Button onClick={addAlias}>
-              <Plus aria-hidden />
-              Add model
-            </Button>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setTemplateOpen(true)}>
+                <LayoutTemplate aria-hidden />
+                Add from template
+              </Button>
+              <Button onClick={addModel}>
+                <Plus aria-hidden />
+                Add model
+              </Button>
+            </div>
           )
         }
       />
 
-      {config.error && (
-        <ErrorBanner error={config.error} onRetry={() => config.refetch()} />
+      {loadError && (
+        <ErrorBanner
+          error={loadError}
+          onRetry={() => {
+            void config.refetch();
+            void kindsQuery.refetch();
+          }}
+        />
       )}
       {update.isError && <ErrorBanner error={update.error} title="Not saved" />}
-      {config.isPending && !config.error && <PageSkeleton />}
+      {config.isPending && !loadError && <PageSkeleton />}
 
       {draft && draft.length === 0 && (
         <ListEmpty
           icon={Boxes}
-          title="No model aliases yet"
-          description="Give clients one name, like “smart”, and serve it from one or more providers."
+          title="No models yet"
+          description="Give clients a model name, like “smart” or “minimax-*”, and serve it from one or more credentials."
         />
       )}
 
       {draft && draft.length > 0 && (
         <ol className="space-y-4">
-          {draft.map((alias, i) => (
-            <AliasCard
-              key={alias.key}
-              alias={alias}
+          {draft.map((model, i) => (
+            <ModelCard
+              key={model.key}
+              model={model}
               index={i}
-              providers={providers}
+              selectable={selectable}
+              context={context}
               error={showErrors ? errors[i] : undefined}
-              onChange={(patch) => editAlias(i, patch)}
+              onChange={(patch) => editModel(i, patch)}
               onDelete={() => edit(draft.filter((_, j) => j !== i))}
             />
           ))}
         </ol>
+      )}
+
+      {draft && (
+        <TemplateDialog
+          open={templateOpen}
+          onOpenChange={setTemplateOpen}
+          context={context}
+          taken={draft.map((m) => m.name.trim())}
+          onPick={(model) => {
+            edit([...draft, model]);
+            setTemplateOpen(false);
+          }}
+        />
       )}
 
       <SaveBar
@@ -117,43 +176,108 @@ export function ModelsScreen() {
   );
 }
 
-type AliasCardProps = {
-  alias: AliasDraft;
+type TemplateDialogProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  context: ModelContext;
+  /** Model names already in the draft; their suggestions are not offered. */
+  taken: string[];
+  onPick: (model: ModelDraft) => void;
+};
+
+/** Offers each usable credential's kind `suggested_models` as ready-made entries. */
+function TemplateDialog({
+  open,
+  onOpenChange,
+  context,
+  taken,
+  onPick,
+}: TemplateDialogProps) {
+  const usable = new Set(selectableCredentials(context.credentials));
+  const offers = context.credentials
+    .filter((c) => usable.has(c.name))
+    .flatMap((c) =>
+      (context.kinds.find((k) => k.kind === c.kind)?.suggested_models ?? [])
+        .filter((s) => !taken.includes(s.name))
+        .map((suggestion) => ({ credential: c.name, suggestion })),
+    );
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add from template</DialogTitle>
+          <DialogDescription>
+            Suggested models for your credentials. Each passes the client's
+            model name through to one credential, with the wire format that kind
+            needs.
+          </DialogDescription>
+        </DialogHeader>
+        {offers.length === 0 ? (
+          <p className="text-muted-foreground text-sm">
+            No suggestions for your credentials, or they are already added.
+          </p>
+        ) : (
+          <ul className="grid gap-2">
+            {offers.map(({ credential, suggestion }) => (
+              <li key={`${credential}/${suggestion.name}`}>
+                <Button
+                  variant="outline"
+                  className="w-full justify-start font-normal"
+                  onClick={() =>
+                    onPick(modelFromSuggestion(suggestion, credential))
+                  }
+                >
+                  <span className="font-mono">{suggestion.name}</span>
+                  <span className="text-muted-foreground">
+                    via {credential} · {suggestion.format}
+                  </span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+type ModelCardProps = {
+  model: ModelDraft;
   index: number;
-  providers: readonly string[];
+  selectable: readonly string[];
+  context: ModelContext;
   error: string | undefined;
-  onChange: (patch: Partial<AliasDraft>) => void;
+  onChange: (patch: Partial<ModelDraft>) => void;
   onDelete: () => void;
 };
 
-function AliasCard({
-  alias,
+function ModelCard({
+  model,
   index,
-  providers,
+  selectable,
+  context,
   error,
   onChange,
   onDelete,
-}: AliasCardProps) {
+}: ModelCardProps) {
   const n = index + 1;
-  const editTarget = (t: number, patch: Partial<TargetDraft>) =>
-    onChange({
-      targets: alias.targets.map((x, j) => (j === t ? { ...x, ...patch } : x)),
-    });
+  const editTarget = (t: number, next: TargetDraft) =>
+    onChange({ targets: model.targets.map((x, j) => (j === t ? next : x)) });
   return (
     <li>
       <Card>
         <CardHeader className="flex flex-row items-center gap-2">
           <Input
-            aria-label={`Alias name, model ${n}`}
-            placeholder="Alias, e.g. smart"
+            aria-label={`Name, model ${n}`}
+            placeholder="Name, e.g. smart or minimax-*"
             className="max-w-xs font-mono font-medium"
-            value={alias.name}
+            value={model.name}
             onChange={(e) => onChange({ name: e.target.value })}
           />
           <OptionSelect
             label={`Strategy, model ${n}`}
             className="w-40"
-            value={alias.strategy}
+            value={model.strategy}
             options={STRATEGIES}
             onChange={(strategy) =>
               onChange({ strategy: strategy as Strategy })
@@ -170,69 +294,25 @@ function AliasCard({
           </Button>
         </CardHeader>
         <CardContent>
-          <ol className="space-y-2">
-            {alias.targets.map((target, t) => {
-              const label = `model ${n} target ${t + 1}`;
-              return (
-                <li
-                  key={target.key}
-                  className="grid grid-cols-[1.5rem_1fr_1fr_auto] items-center gap-2"
-                >
-                  <span className="text-right text-muted-foreground text-xs tabular-nums">
-                    {t + 1}
-                  </span>
-                  <ProviderSelect
-                    label={`Provider, ${label}`}
-                    value={target.provider}
-                    providers={providers}
-                    onChange={(provider) => editTarget(t, { provider })}
-                  />
-                  <Input
-                    aria-label={`Upstream model, ${label}`}
-                    placeholder="Upstream model, e.g. glm-5"
-                    className="font-mono"
-                    value={target.model}
-                    onChange={(e) => editTarget(t, { model: e.target.value })}
-                  />
-                  <div className="flex">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label={`Move target ${t + 1} up, model ${n}`}
-                      disabled={t === 0}
-                      onClick={() =>
-                        onChange({ targets: moveItem(alias.targets, t, -1) })
-                      }
-                    >
-                      <ArrowUp aria-hidden />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label={`Move target ${t + 1} down, model ${n}`}
-                      disabled={t === alias.targets.length - 1}
-                      onClick={() =>
-                        onChange({ targets: moveItem(alias.targets, t, 1) })
-                      }
-                    >
-                      <ArrowDown aria-hidden />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label={`Remove target ${t + 1}, model ${n}`}
-                      onClick={() =>
-                        onChange({
-                          targets: alias.targets.filter((_, j) => j !== t),
-                        })
-                      }
-                    >
-                      <X aria-hidden />
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
+          <ol className="space-y-3">
+            {model.targets.map((target, t) => (
+              <TargetRow
+                key={target.key}
+                target={target}
+                modelNumber={n}
+                position={t}
+                count={model.targets.length}
+                selectable={selectable}
+                context={context}
+                onChange={(next) => editTarget(t, next)}
+                onMove={(delta) =>
+                  onChange({ targets: moveItem(model.targets, t, delta) })
+                }
+                onRemove={() =>
+                  onChange({ targets: model.targets.filter((_, j) => j !== t) })
+                }
+              />
+            ))}
           </ol>
           {error && <p className="mt-3 text-destructive text-sm">{error}</p>}
         </CardContent>
@@ -243,7 +323,7 @@ function AliasCard({
             aria-label={`Add target, model ${n}`}
             onClick={() =>
               onChange({
-                targets: [...alias.targets, newTarget(providers[0])],
+                targets: [...model.targets, newTarget(selectable[0])],
               })
             }
           >
@@ -252,6 +332,141 @@ function AliasCard({
           </Button>
         </CardFooter>
       </Card>
+    </li>
+  );
+}
+
+type TargetRowProps = {
+  target: TargetDraft;
+  /** 1-based model number, used in accessible names. */
+  modelNumber: number;
+  position: number;
+  count: number;
+  selectable: readonly string[];
+  context: ModelContext;
+  onChange: (next: TargetDraft) => void;
+  onMove: (delta: -1 | 1) => void;
+  onRemove: () => void;
+};
+
+function TargetRow({
+  target,
+  modelNumber,
+  position,
+  count,
+  selectable,
+  context,
+  onChange,
+  onMove,
+  onRemove,
+}: TargetRowProps) {
+  const kind = context.kinds.find(
+    (k) =>
+      k.kind ===
+      context.credentials.find((c) => c.name === target.credential)?.kind,
+  );
+  const forceId = useId();
+  const label = `model ${modelNumber} target ${position + 1}`;
+  const levels = levelsFor(kind);
+  const hasLevel = target.thinkingLevel !== UNSET_LEVEL;
+  // A stored level the kind no longer offers stays visible rather than
+  // being silently replaced; validation flags it.
+  const levelOptions = [UNSET_LEVEL, ...levels];
+  if (!levelOptions.includes(target.thinkingLevel)) {
+    levelOptions.push(target.thinkingLevel);
+  }
+  return (
+    <li className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[1.5rem_1fr_1fr_auto] sm:items-center">
+      <span className="text-muted-foreground text-xs tabular-nums sm:text-right">
+        {position + 1}
+      </span>
+      <CredentialPicker
+        label={`Credential, ${label}`}
+        value={target.credential}
+        credentials={selectable}
+        onChange={(credential) =>
+          onChange(withCredential(target, credential, context))
+        }
+      />
+      <Input
+        aria-label={`Upstream model, ${label}`}
+        placeholder="Upstream model, or * for the client's"
+        className="font-mono"
+        value={target.model}
+        onChange={(e) => onChange({ ...target, model: e.target.value })}
+      />
+      <div className="flex">
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={`Move target ${position + 1} up, model ${modelNumber}`}
+          disabled={position === 0}
+          onClick={() => onMove(-1)}
+        >
+          <ArrowUp aria-hidden />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={`Move target ${position + 1} down, model ${modelNumber}`}
+          disabled={position === count - 1}
+          onClick={() => onMove(1)}
+        >
+          <ArrowDown aria-hidden />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={`Remove target ${position + 1}, model ${modelNumber}`}
+          onClick={onRemove}
+        >
+          <X aria-hidden />
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 sm:col-start-2 sm:col-end-5">
+        {(levels.length > 0 || hasLevel) && (
+          <OptionSelect
+            label={`Thinking level, ${label}`}
+            className="w-44"
+            value={target.thinkingLevel}
+            options={levelOptions.map((v) => ({
+              value: v,
+              label: v === UNSET_LEVEL ? "Thinking: unset" : `Thinking: ${v}`,
+            }))}
+            onChange={(thinkingLevel) =>
+              onChange({
+                ...target,
+                thinkingLevel,
+                thinkingForce:
+                  thinkingLevel === UNSET_LEVEL ? false : target.thinkingForce,
+              })
+            }
+          />
+        )}
+        {hasLevel && (
+          <div className="flex items-center gap-2 text-sm">
+            <Checkbox
+              id={forceId}
+              aria-label={`Force thinking level, ${label}`}
+              checked={target.thinkingForce}
+              onCheckedChange={(c) =>
+                onChange({ ...target, thinkingForce: c === true })
+              }
+            />
+            <Label htmlFor={forceId}>Override the client's setting</Label>
+          </div>
+        )}
+        <OptionSelect
+          label={`Format, ${label}`}
+          className="w-48"
+          value={target.format}
+          options={FORMATS.map((f) => ({
+            value: f.value,
+            label: f.value === "" ? "Format: default" : `Format: ${f.label}`,
+          }))}
+          onChange={(format) => onChange({ ...target, format })}
+        />
+      </div>
     </li>
   );
 }

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
-import { config } from "./providers/fixtures";
+import { config } from "./accounts/fixtures";
 
 type Schemas = components["schemas"];
 type ConfigPayload = Schemas["ConfigPayload"];
@@ -16,16 +16,31 @@ const current: ConfigPayload = {
   pricing_db: null,
 };
 
-function setup(respond?: (body: Settings) => Response, managed = false) {
+/** The config the daemon returns after applying `body`. */
+function applied(stored: ConfigPayload, body: Settings): ConfigPayload {
+  const { affinity, router, ...rest } = body;
+  return {
+    ...stored,
+    ...rest,
+    ...(affinity ? { affinity } : {}),
+    ...(router ? { router } : {}),
+  };
+}
+
+function setup(
+  respond?: (body: Settings) => Response,
+  managed = false,
+  stored: ConfigPayload = current,
+) {
   const user = userEvent.setup();
   const bodies: Settings[] = [];
   const view = renderApp("/ui/settings", {
-    "GET /admin/config": () => json<ConfigPayload>(current),
+    "GET /admin/config": () => json<ConfigPayload>(stored),
     "GET /admin/status": () => json({ managed_by_container: managed }),
     "PUT /admin/settings": async (req) => {
       const body = (await req.clone().json()) as Settings;
       bodies.push(body);
-      return respond?.(body) ?? json<ConfigPayload>({ ...current, ...body });
+      return respond?.(body) ?? json<ConfigPayload>(applied(stored, body));
     },
   });
   return { user, bodies, ...view };
@@ -82,7 +97,7 @@ describe("Settings screen", () => {
       "PUT /admin/settings": async (req) => {
         const body = (await req.clone().json()) as Settings;
         bodies.push(body);
-        return json<ConfigPayload>({ ...current, ...body });
+        return json<ConfigPayload>(applied(current, body));
       },
     });
 
@@ -105,6 +120,53 @@ describe("Settings screen", () => {
     expect(bodies).toHaveLength(0);
   });
 
+  it("shows affinity and retry settings from the config", async () => {
+    setup(undefined, false, {
+      ...current,
+      affinity: { enabled: false, headers: ["x-session", "x-user"] },
+      router: { num_retries: 2, request_timeout_secs: 90 },
+    });
+    expect(await screen.findByLabelText("Sticky sessions")).not.toBeChecked();
+    expect(screen.getByLabelText("Affinity headers")).toHaveValue(
+      "x-session\nx-user",
+    );
+    expect(screen.getByLabelText("Retries")).toHaveValue("2");
+    expect(screen.getByLabelText("Request timeout (seconds)")).toHaveValue(
+      "90",
+    );
+  });
+
+  it("saves affinity and router through PUT /admin/settings", async () => {
+    const { user, bodies } = setup();
+    await user.click(await screen.findByLabelText("Sticky sessions"));
+    await user.type(screen.getByLabelText("Affinity headers"), "x-session");
+    await user.type(screen.getByLabelText("Retries"), "{Backspace}3");
+    await user.type(screen.getByLabelText("Request timeout (seconds)"), "60");
+    await user.click(save());
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toEqual({
+      port: 8787,
+      proxy_db: "/data/proxy.db",
+      affinity: { enabled: false, headers: ["x-session"] },
+      router: { num_retries: 3, request_timeout_secs: 60 },
+    });
+    expect(await screen.findByText("Settings saved")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Retries", "6", "Retries must be a whole number from 0 to 5"],
+    ["Request timeout (seconds)", "0", "Timeout must be 1 to 3600 seconds"],
+  ])("rejects %s = %s", async (label, value, message) => {
+    const { user, bodies } = setup();
+    const input = await screen.findByLabelText(label);
+    await user.clear(input);
+    await user.type(input, value);
+    await user.click(save());
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(bodies).toHaveLength(0);
+  });
+
   it("shows a restart notice after saving a changed port", async () => {
     const { user, bodies } = setup();
     const port = await screen.findByLabelText("Port");
@@ -113,7 +175,12 @@ describe("Settings screen", () => {
     await user.click(save());
 
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toEqual({ port: 9000, proxy_db: "/data/proxy.db" });
+    expect(bodies[0]).toEqual({
+      port: 9000,
+      proxy_db: "/data/proxy.db",
+      affinity: { enabled: true, headers: [] },
+      router: { num_retries: 0, request_timeout_secs: null },
+    });
     expect(await screen.findByText(/Restart required/)).toBeVisible();
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
@@ -187,7 +254,7 @@ describe("Settings screen", () => {
     const { user, router } = setup();
     const port = await screen.findByLabelText("Port");
     await user.type(port, "1");
-    await user.click(screen.getByRole("link", { name: "Routing" }));
+    await user.click(screen.getByRole("link", { name: "Models" }));
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/settings");
   });
@@ -199,7 +266,7 @@ describe("Settings screen", () => {
       "GET /admin/config": () => json<ConfigPayload>(stored),
       "PUT /admin/settings": async (req) => {
         const body = (await req.json()) as Settings;
-        stored = { ...stored, ...body };
+        stored = applied(stored, body);
         return json<ConfigPayload>(stored);
       },
       "GET /admin/status": () => json({}),
@@ -230,7 +297,7 @@ describe("Settings screen", () => {
       "PUT /admin/settings": async (req) => {
         const body = (await req.json()) as Settings;
         await gate;
-        stored = { ...stored, ...body };
+        stored = applied(stored, body);
         return json<ConfigPayload>(stored);
       },
     });

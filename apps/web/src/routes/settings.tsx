@@ -10,22 +10,70 @@ import { SectionCard } from "@/components/SectionCard";
 import { UnsavedGuard } from "@/components/UnsavedGuard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useSectionDraft } from "@/components/useSectionDraft";
-import { Field } from "./providers/fields";
+import { Field, SwitchField } from "./accounts/fields";
 
-type Draft = { port: string; proxyDb: string; pricingDb: string };
+type Draft = {
+  port: string;
+  proxyDb: string;
+  pricingDb: string;
+  affinityEnabled: boolean;
+  /** One header per line. */
+  affinityHeaders: string;
+  retries: string;
+  /** Seconds; empty means no limit. */
+  timeout: string;
+};
 
 const toDraft = (c: components["schemas"]["ConfigPayload"]): Draft => ({
   port: String(c.port),
   proxyDb: c.proxy_db ?? "",
   pricingDb: c.pricing_db ?? "",
+  affinityEnabled: c.affinity?.enabled ?? false,
+  affinityHeaders: (c.affinity?.headers ?? []).join("\n"),
+  retries: String(c.router?.num_retries ?? 0),
+  timeout:
+    c.router?.request_timeout_secs == null
+      ? ""
+      : String(c.router.request_timeout_secs),
 });
+
+export const MAX_RETRIES = 5;
+export const MAX_TIMEOUT_SECS = 3600;
+
+function retriesError(value: string) {
+  const v = value.trim();
+  return v === "" || (/^\d+$/.test(v) && Number(v) <= MAX_RETRIES)
+    ? undefined
+    : `Retries must be a whole number from 0 to ${MAX_RETRIES}`;
+}
+
+function timeoutError(value: string) {
+  const v = value.trim();
+  const n = Number(v);
+  return v === "" || (/^\d+$/.test(v) && n >= 1 && n <= MAX_TIMEOUT_SECS)
+    ? undefined
+    : `Timeout must be 1 to ${MAX_TIMEOUT_SECS} seconds`;
+}
 
 /** An empty path is left out, which tells the daemon to keep its current value. */
 const toPayload = (d: Draft): components["schemas"]["SettingsPayload"] => ({
   port: Number(d.port),
   proxy_db: d.proxyDb.trim() || undefined,
   pricing_db: d.pricingDb.trim() || undefined,
+  affinity: {
+    enabled: d.affinityEnabled,
+    headers: d.affinityHeaders
+      .split("\n")
+      .map((h) => h.trim())
+      .filter(Boolean),
+  },
+  router: {
+    num_retries: Number(d.retries.trim() || 0),
+    request_timeout_secs:
+      d.timeout.trim() === "" ? null : Number(d.timeout.trim()),
+  },
 });
 
 /** Settings the daemon reads only at startup, as changed by this save. */
@@ -70,7 +118,13 @@ export function SettingsScreen() {
     if (managed) return;
     if (!draft || !server) return;
     revealErrors();
-    if (portError(draft.port)) return;
+    if (
+      portError(draft.port) ||
+      retriesError(draft.retries) ||
+      timeoutError(draft.timeout)
+    ) {
+      return;
+    }
     const next = pendingRestart(server, draft);
     update.mutate(toPayload(draft), {
       onSuccess: () => {
@@ -83,13 +137,17 @@ export function SettingsScreen() {
   };
 
   const error = draft && showErrors ? portError(draft.port) : undefined;
+  const retriesMessage =
+    draft && showErrors ? retriesError(draft.retries) : undefined;
+  const timeoutMessage =
+    draft && showErrors ? timeoutError(draft.timeout) : undefined;
 
   return (
     <>
       <UnsavedGuard dirty={dirty} />
       <PageHeader
         title="Settings"
-        description="Where the proxy listens and which database files it uses. Changes here need a restart."
+        description="Where the proxy listens, which database files it uses, and how it retries upstream calls and keeps conversations on one credential. Port and database changes need a restart."
       />
 
       {config.error && (
@@ -165,6 +223,74 @@ export function SettingsScreen() {
                   value={draft.pricingDb}
                   disabled={managed}
                   onChange={(e) => change({ pricingDb: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+        </SectionCard>
+      )}
+
+      {draft && (
+        <SectionCard
+          title="Session affinity"
+          description="Keep a conversation on the same account when a model has several credentials."
+        >
+          <div className="grid max-w-xl gap-4">
+            <SwitchField
+              label="Sticky sessions"
+              hint="Requests with the same header values go to the same credential."
+              checked={draft.affinityEnabled}
+              onChange={(affinityEnabled) => change({ affinityEnabled })}
+            />
+            <Field label="Affinity headers" hint="One header name per line.">
+              {(id, describedBy) => (
+                <Textarea
+                  id={id}
+                  aria-describedby={describedBy}
+                  className="font-mono"
+                  rows={3}
+                  value={draft.affinityHeaders}
+                  onChange={(e) => change({ affinityHeaders: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+        </SectionCard>
+      )}
+
+      {draft && (
+        <SectionCard
+          title="Retries and timeout"
+          description="Apply to every model."
+        >
+          <div className="grid max-w-xl grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field
+              label="Retries"
+              error={retriesMessage}
+              hint="Extra attempts after a 429, 5xx, 529, network error or timeout."
+            >
+              {(id, describedBy) => (
+                <Input
+                  id={id}
+                  aria-describedby={describedBy}
+                  inputMode="numeric"
+                  value={draft.retries}
+                  onChange={(e) => change({ retries: e.target.value })}
+                />
+              )}
+            </Field>
+            <Field
+              label="Request timeout (seconds)"
+              error={timeoutMessage}
+              hint="Per attempt, until the upstream starts answering. Empty means no limit."
+            >
+              {(id, describedBy) => (
+                <Input
+                  id={id}
+                  aria-describedby={describedBy}
+                  inputMode="numeric"
+                  value={draft.timeout}
+                  onChange={(e) => change({ timeout: e.target.value })}
                 />
               )}
             </Field>

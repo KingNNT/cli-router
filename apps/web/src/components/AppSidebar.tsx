@@ -5,12 +5,11 @@ import {
   BarChart3,
   Boxes,
   Gauge,
+  KeyRound,
   type LucideIcon,
   Route,
-  Server,
   Settings,
   UserRound,
-  Waypoints,
 } from "lucide-react";
 import {
   Sidebar,
@@ -40,9 +39,8 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "Configure",
     items: [
-      { to: "/providers", label: "Providers", icon: Server },
+      { to: "/credentials", label: "Credentials", icon: KeyRound },
       { to: "/models", label: "Models", icon: Boxes },
-      { to: "/routing", label: "Routing", icon: Waypoints },
       { to: "/quota", label: "Quota", icon: Gauge },
       { to: "/settings", label: "Settings", icon: Settings },
     ],

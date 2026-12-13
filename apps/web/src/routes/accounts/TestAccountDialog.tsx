@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { useTestProvider } from "@/api/queries";
+import { useTestCredential } from "@/api/queries";
 import type { components } from "@/api/schema";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { Badge } from "@/components/ui/badge";
@@ -14,30 +14,29 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-export type TestProviderResponse =
-  components["schemas"]["TestProviderResponse"];
+export type TestAccountResponse = components["schemas"]["TestProviderResponse"];
 
-type TestProviderDialogProps = {
-  providerName: string;
+type TestAccountDialogProps = {
+  credentialName: string;
   suggestedModel: string | null | undefined;
   onOpenChange: (open: boolean) => void;
-  onResult: (result: TestProviderResponse) => void;
+  onResult: (result: TestAccountResponse) => void;
 };
 
-/** One-shot connectivity test against a provider. Mounted only while open. */
-export function TestProviderDialog({
-  providerName,
+/** One-shot connectivity test against a credential. Mounted only while open. */
+export function TestAccountDialog({
+  credentialName,
   suggestedModel,
   onOpenChange,
   onResult,
-}: TestProviderDialogProps) {
+}: TestAccountDialogProps) {
   const [model, setModel] = useState(suggestedModel ?? "");
-  const test = useTestProvider();
+  const test = useTestCredential();
 
   const run = (e: FormEvent) => {
     e.preventDefault();
     test.mutate(
-      { name: providerName, model: model.trim() },
+      { name: credentialName, model: model.trim() },
       { onSuccess: onResult },
     );
   };
@@ -46,9 +45,9 @@ export function TestProviderDialog({
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Test {providerName}</DialogTitle>
+          <DialogTitle>Test {credentialName}</DialogTitle>
           <DialogDescription>
-            Sends one small request through this provider.
+            Sends one small request through this credential.
           </DialogDescription>
         </DialogHeader>
         <form className="flex items-end gap-2" onSubmit={run}>
@@ -71,7 +70,7 @@ export function TestProviderDialog({
   );
 }
 
-function TestResult({ result }: { result: TestProviderResponse }) {
+function TestResult({ result }: { result: TestAccountResponse }) {
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -94,7 +93,7 @@ function TestResult({ result }: { result: TestProviderResponse }) {
   );
 }
 
-/** Short summary for the providers table, e.g. "OK · 120 ms". */
-export function testSummary(result: TestProviderResponse): string {
+/** Short summary for the credentials table, e.g. "OK · 120 ms". */
+export function testSummary(result: TestAccountResponse): string {
   return `${result.success ? "OK" : "Failed"} · ${result.latency_ms} ms`;
 }

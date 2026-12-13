@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { anthropicProvider, kinds } from "./fixtures";
 import {
+  type CredentialPayload,
   emptyFormValues,
-  formValuesFromProvider,
-  type ProviderPayload,
-  toProviderPayload,
-  validateProviderForm,
-} from "./providerModel";
+  formValuesFromCredential,
+  toCredentialPayload,
+  validateAccountForm,
+} from "./accountModel";
+import { anthropicCredential, kinds } from "./fixtures";
 
 const anthropic = kinds.kinds[0];
 const minimax = kinds.kinds[3];
@@ -15,9 +15,9 @@ function validNew() {
   return { ...emptyFormValues(anthropic), name: "new-one" };
 }
 
-describe("validateProviderForm", () => {
+describe("validateAccountForm", () => {
   it("requires a name", () => {
-    const errors = validateProviderForm(
+    const errors = validateAccountForm(
       { ...validNew(), name: "  " },
       { existingNames: [], storedAuthType: undefined },
     );
@@ -25,91 +25,68 @@ describe("validateProviderForm", () => {
   });
 
   it("rejects a duplicate name", () => {
-    const errors = validateProviderForm(
+    const errors = validateAccountForm(
       { ...validNew(), name: "main-anthropic" },
       { existingNames: ["main-anthropic"], storedAuthType: undefined },
     );
-    expect(errors.name).toBe("a provider with this name already exists");
+    expect(errors.name).toBe("a credential with this name already exists");
   });
 
   it("requires a secret for api_key unless the stored one is kept", () => {
     const values = { ...validNew(), authType: "api_key", secret: " " };
     expect(
-      validateProviderForm(values, {
+      validateAccountForm(values, {
         existingNames: [],
         storedAuthType: undefined,
       }).secret,
     ).toBe("auth value is required for api_key and bearer");
     expect(
-      validateProviderForm(
+      validateAccountForm(
         { ...values, secret: "" },
         { existingNames: [], storedAuthType: "api_key" },
       ).secret,
     ).toBeUndefined();
   });
-
-  it.each([
-    ["claude-*", "claude-*"],
-    ["*=xml", "*=xml"],
-    ["=openai", "=openai"],
-    ["a=openai, b", "b"],
-  ])("rejects model_formats %s", (modelFormats, segment) => {
-    const errors = validateProviderForm(
-      { ...validNew(), modelFormats },
-      { existingNames: [], storedAuthType: undefined },
-    );
-    expect(errors.modelFormats).toBe(
-      `invalid model_formats entry '${segment}': expected <glob>=anthropic|openai|responses`,
-    );
-  });
-
-  it("accepts valid model_formats, ignoring empty segments and case", () => {
-    const errors = validateProviderForm(
-      { ...validNew(), modelFormats: "a*=OpenAI,, b=responses ," },
-      { existingNames: [], storedAuthType: undefined },
-    );
-    expect(errors).toEqual({});
-  });
 });
 
-describe("toProviderPayload", () => {
+describe("toCredentialPayload", () => {
   it("keeps stored auth after switching auth type away and back with nothing typed", () => {
-    const initial = formValuesFromProvider(anthropicProvider, anthropic);
+    const initial = formValuesFromCredential(anthropicCredential, anthropic);
     const switched = { ...initial, authType: "bearer", secret: "" };
     const back = { ...switched, authType: "api_key", secret: "" };
-    const { provider, keepStoredAuth } = toProviderPayload(
+    const { credential, keepStoredAuth } = toCredentialPayload(
       back,
       anthropic,
-      anthropicProvider,
+      anthropicCredential,
     );
     expect(keepStoredAuth).toBe(true);
-    expect(provider.auth).toEqual({ type: "api_key", value: "" });
+    expect(credential.auth).toEqual({ type: "api_key", value: "" });
   });
 
   it("never keeps stored auth once the kind changed", () => {
     const zai = kinds.kinds[1];
     const values = {
-      ...formValuesFromProvider(anthropicProvider, anthropic),
+      ...formValuesFromCredential(anthropicCredential, anthropic),
       kind: "zai",
     };
-    const { provider, keepStoredAuth } = toProviderPayload(
+    const { credential, keepStoredAuth } = toCredentialPayload(
       values,
       zai,
-      anthropicProvider,
+      anthropicCredential,
     );
     expect(keepStoredAuth).toBe(false);
-    expect(provider.auth).toEqual({ type: "api_key", value: "" });
+    expect(credential.auth).toEqual({ type: "api_key", value: "" });
   });
 
   it("keeps stored auth and unshown fields when editing untouched", () => {
-    const values = formValuesFromProvider(anthropicProvider, anthropic);
-    const { provider, keepStoredAuth } = toProviderPayload(
+    const values = formValuesFromCredential(anthropicCredential, anthropic);
+    const { credential, keepStoredAuth } = toCredentialPayload(
       values,
       anthropic,
-      anthropicProvider,
+      anthropicCredential,
     );
     expect(keepStoredAuth).toBe(true);
-    expect(provider).toEqual({
+    expect(credential).toEqual({
       name: "main-anthropic",
       kind: "anthropic",
       mode: "enabled",
@@ -118,18 +95,15 @@ describe("toProviderPayload", () => {
       anthropic_base_url: null,
       openai_base_url: null,
       format_mode: null,
-      thinking_level: "high",
-      thinking_force: false,
       thinking_mode: null,
       sanitize_empty_tools: null,
-      model_formats: null,
       max_concurrent: 4,
     });
   });
 
   it("keeps stored oauth tokens without sending them back", () => {
-    const stored: ProviderPayload = {
-      ...anthropicProvider,
+    const stored: CredentialPayload = {
+      ...anthropicCredential,
       auth: {
         type: "anthropic_oauth",
         access_token: "stored-access",
@@ -137,14 +111,14 @@ describe("toProviderPayload", () => {
         expires_at_ms: 42,
       },
     };
-    const values = formValuesFromProvider(stored, anthropic);
-    const { provider, keepStoredAuth } = toProviderPayload(
+    const values = formValuesFromCredential(stored, anthropic);
+    const { credential, keepStoredAuth } = toCredentialPayload(
       values,
       anthropic,
       stored,
     );
     expect(keepStoredAuth).toBe(true);
-    expect(provider.auth).toEqual({
+    expect(credential.auth).toEqual({
       type: "anthropic_oauth",
       access_token: "",
       refresh_token: "",
@@ -158,18 +132,18 @@ describe("toProviderPayload", () => {
       name: "mm",
       thinkingMode: "strip_all",
     };
-    expect(toProviderPayload(values, minimax).provider.thinking_mode).toBe(
+    expect(toCredentialPayload(values, minimax).credential.thinking_mode).toBe(
       "strip_all",
     );
     expect(
-      toProviderPayload({ ...values, kind: "anthropic" }, anthropic).provider
-        .thinking_mode,
+      toCredentialPayload({ ...values, kind: "anthropic" }, anthropic)
+        .credential.thinking_mode,
     ).toBeNull();
   });
 
-  it("sends empty oauth tokens for a new oauth provider", () => {
+  it("sends empty oauth tokens for a new oauth credential", () => {
     const values = { ...validNew(), authType: "anthropic_oauth" };
-    expect(toProviderPayload(values, anthropic).provider.auth).toEqual({
+    expect(toCredentialPayload(values, anthropic).credential.auth).toEqual({
       type: "anthropic_oauth",
       access_token: "",
       refresh_token: "",

@@ -4,66 +4,65 @@ import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { AuthSection } from "./AuthSection";
+import {
+  type AccountFormErrors,
+  type AccountFormValues,
+  CREDENTIAL_MODES,
+  type CredentialKindInfo,
+  type CredentialMode,
+  type CredentialPayload,
+  emptyFormValues,
+  formValuesFromCredential,
+  keepableStoredAuth,
+  switchKind,
+  toCredentialPayload,
+  validateAccountForm,
+} from "./accountModel";
 import { EndpointSection } from "./EndpointSection";
 import { Field, SelectField } from "./fields";
-import {
-  emptyFormValues,
-  formValuesFromProvider,
-  keepableStoredAuth,
-  PROVIDER_MODES,
-  type ProviderFormErrors,
-  type ProviderFormValues,
-  type ProviderKindInfo,
-  type ProviderMode,
-  type ProviderPayload,
-  switchKind,
-  toProviderPayload,
-  validateProviderForm,
-} from "./providerModel";
-import { ThinkingSection } from "./ThinkingSection";
 
-export type ProviderFormResult = ReturnType<typeof toProviderPayload>;
+export type AccountFormResult = ReturnType<typeof toCredentialPayload>;
 
-type ProviderFormProps = {
-  /** Non-empty list from `GET /admin/provider-kinds`. */
-  kinds: ProviderKindInfo[];
-  /** Names of every configured provider. */
-  providerNames: string[];
-  /** The provider being edited; absent when adding. */
-  stored?: ProviderPayload;
+type AccountFormProps = {
+  /** Non-empty list from `GET /admin/credential-kinds`. */
+  kinds: CredentialKindInfo[];
+  /** Names of every configured credential. */
+  credentialNames: string[];
+  /** The credential being edited; absent when adding. */
+  stored?: CredentialPayload;
   pending: boolean;
   /** Error from the last save; the form keeps its values. */
   error: unknown;
-  onSubmit: (result: ProviderFormResult) => void;
+  onSubmit: (result: AccountFormResult) => void;
   onCancel: () => void;
 };
 
-const MODE_LABELS: Record<ProviderMode, string> = {
+const MODE_LABELS: Record<CredentialMode, string> = {
   enabled: "Enabled",
   monitor: "Monitor (usage only, never routed)",
   disabled: "Disabled",
 };
 
-export function ProviderForm({
+export function AccountForm({
   kinds,
-  providerNames,
+  credentialNames,
   stored,
   pending,
   error,
   onSubmit,
   onCancel,
-}: ProviderFormProps) {
+}: AccountFormProps) {
   const findKind = (k: string) => kinds.find((info) => info.kind === k);
-  const [values, setValues] = useState<ProviderFormValues>(() =>
+  const [values, setValues] = useState<AccountFormValues>(() =>
     stored
-      ? formValuesFromProvider(stored, findKind(stored.kind))
+      ? formValuesFromCredential(stored, findKind(stored.kind))
       : emptyFormValues(kinds[0]),
   );
-  const [errors, setErrors] = useState<ProviderFormErrors>({});
+  const [errors, setErrors] = useState<AccountFormErrors>({});
   const kind = findKind(values.kind);
   const storedAuth = keepableStoredAuth(values, stored);
 
-  const onChange = (patch: Partial<ProviderFormValues>) =>
+  const onChange = (patch: Partial<AccountFormValues>) =>
     setValues((v) => ({ ...v, ...patch }));
 
   const onKindChange = (next: string) => {
@@ -73,13 +72,13 @@ export function ProviderForm({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const found = validateProviderForm(values, {
-      existingNames: providerNames.filter((n) => n !== stored?.name),
+    const found = validateAccountForm(values, {
+      existingNames: credentialNames.filter((n) => n !== stored?.name),
       storedAuthType: storedAuth?.type,
     });
     setErrors(found);
     if (kind && Object.keys(found).length === 0) {
-      onSubmit(toProviderPayload(values, kind, stored));
+      onSubmit(toCredentialPayload(values, kind, stored));
     }
   };
 
@@ -120,11 +119,11 @@ export function ProviderForm({
           <SelectField
             label="Mode"
             value={values.mode}
-            options={PROVIDER_MODES.map((m) => ({
+            options={CREDENTIAL_MODES.map((m) => ({
               value: m,
               label: MODE_LABELS[m],
             }))}
-            onChange={(mode) => onChange({ mode: mode as ProviderMode })}
+            onChange={(mode) => onChange({ mode: mode as CredentialMode })}
           />
         </div>
       </fieldset>
@@ -143,17 +142,11 @@ export function ProviderForm({
             errors={errors}
             onChange={onChange}
           />
-          <ThinkingSection
-            values={values}
-            kind={kind}
-            errors={errors}
-            onChange={onChange}
-          />
         </>
       ) : (
         <ErrorBanner
           title="Unknown kind"
-          error={`Kind '${values.kind}' is unknown to this proxy. Pick a supported kind to edit this provider; saving is disabled until then.`}
+          error={`Kind '${values.kind}' is unknown to this proxy. Pick a supported kind to edit this credential; saving is disabled until then.`}
         />
       )}
       {error != null && <ErrorBanner error={error} title="Not saved" />}

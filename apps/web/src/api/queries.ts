@@ -13,7 +13,7 @@ type Schemas = components["schemas"];
 export const queryKeys = {
   status: ["status"],
   config: ["config"],
-  providerKinds: ["provider-kinds"],
+  credentialKinds: ["credential-kinds"],
   requests: (limit: number, offset: number) =>
     ["requests", limit, offset] as const,
   usage: (from: number, to: number) => ["usage", from, to] as const,
@@ -39,10 +39,10 @@ export function useConfig() {
   });
 }
 
-export function useProviderKinds() {
+export function useCredentialKinds() {
   return useQuery({
-    queryKey: queryKeys.providerKinds,
-    queryFn: async () => unwrap(await api.GET("/admin/provider-kinds")),
+    queryKey: queryKeys.credentialKinds,
+    queryFn: async () => unwrap(await api.GET("/admin/credential-kinds")),
     staleTime: Number.POSITIVE_INFINITY,
   });
 }
@@ -80,42 +80,42 @@ function useConfigPayloadMutation<TVariables>(
   });
 }
 
-export const useCreateProvider = () =>
-  useConfigPayloadMutation(async (body: Schemas["ProviderPayload"]) =>
-    unwrap(await api.POST("/admin/providers", { body })),
+export const useCreateCredential = () =>
+  useConfigPayloadMutation(async (body: Schemas["CredentialPayload"]) =>
+    unwrap(await api.POST("/admin/credentials", { body })),
   );
 
-export const useUpdateProvider = () =>
+export const useUpdateCredential = () =>
   useConfigPayloadMutation(
     async ({
       name,
       body,
     }: {
       name: string;
-      body: Schemas["ProviderUpdateRequest"];
+      body: Schemas["CredentialUpdateRequest"];
     }) =>
       unwrap(
-        await api.PUT("/admin/providers/{name}", {
+        await api.PUT("/admin/credentials/{name}", {
           params: { path: { name } },
           body,
         }),
       ),
   );
 
-export const useDeleteProvider = () =>
+export const useDeleteCredential = () =>
   useConfigPayloadMutation(async (name: string) =>
     unwrap(
-      await api.DELETE("/admin/providers/{name}", {
+      await api.DELETE("/admin/credentials/{name}", {
         params: { path: { name } },
       }),
     ),
   );
 
-export function useTestProvider() {
+export function useTestCredential() {
   return useMutation({
     mutationFn: async ({ name, model }: { name: string; model: string }) =>
       unwrap(
-        await api.POST("/admin/providers/{name}/test", {
+        await api.POST("/admin/credentials/{name}/test", {
           params: { path: { name } },
           body: { model },
         }),
@@ -126,8 +126,8 @@ export function useTestProvider() {
 /** Server login endpoints: `/admin/oauth/{flow}/{start,complete}`. */
 export type LoginFlow = "anthropic" | "openai" | "muse";
 
-async function startLogin(flow: LoginFlow, providerName: string) {
-  const body = { provider_name: providerName };
+async function startLogin(flow: LoginFlow, credentialName: string) {
+  const body = { credential_name: credentialName };
   switch (flow) {
     case "anthropic":
       return unwrap(await api.POST("/admin/oauth/anthropic/start", { body }));
@@ -156,7 +156,7 @@ async function completeLogin(
 
 export function useStartLogin(flow: LoginFlow) {
   return useMutation({
-    mutationFn: (providerName: string) => startLogin(flow, providerName),
+    mutationFn: (credentialName: string) => startLogin(flow, credentialName),
   });
 }
 
@@ -192,11 +192,6 @@ export function loginFailure(complete: {
   if (!result || result.success || result.pending) return null;
   return result.error || "Sign-in failed";
 }
-
-export const useUpdateRouting = () =>
-  useConfigPayloadMutation(async (body: Schemas["RoutingSectionPayload"]) =>
-    unwrap(await api.PUT("/admin/routing", { body })),
-  );
 
 export const useUpdateModels = () =>
   useConfigPayloadMutation(async (body: Schemas["ModelsSectionPayload"]) =>

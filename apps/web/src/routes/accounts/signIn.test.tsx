@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components } from "@/api/schema";
 import { type FakeRoutes, json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
-import { anthropicProvider, config, kinds } from "./fixtures";
+import { anthropicCredential, config, kinds } from "./fixtures";
 import { MUSE_POLL_MS } from "./MuseLoginDialog";
 
 type Schemas = components["schemas"];
@@ -13,7 +13,7 @@ type StartResponse = Schemas["StartOAuthResponse"];
 type CompleteRequest = Schemas["CompleteOAuthRequest"];
 type CompleteResponse = Schemas["CompleteOAuthResponse"];
 
-const museKind: Schemas["ProviderKindInfo"] = {
+const museKind: Schemas["CredentialKindInfo"] = {
   kind: "muse",
   label: "Meta Muse Code",
   default_anthropic_base_url: "https://api.meta.ai",
@@ -23,12 +23,12 @@ const museKind: Schemas["ProviderKindInfo"] = {
   supports_thinking_mode: false,
   supports_format_mode: true,
   supports_sanitize_empty_tools: false,
-  preset_model_formats: null,
+  suggested_models: [],
   suggested_test_model: null,
   login_flow: "muse_device",
 };
 
-const codexProvider: Schemas["ProviderPayload"] = {
+const codexCredential: Schemas["CredentialPayload"] = {
   name: "codex-main",
   kind: "codex",
   mode: "enabled",
@@ -41,7 +41,7 @@ const codexProvider: Schemas["ProviderPayload"] = {
   },
 };
 
-const museProvider: Schemas["ProviderPayload"] = {
+const museCredential: Schemas["CredentialPayload"] = {
   name: "muse-main",
   kind: "muse",
   mode: "enabled",
@@ -51,7 +51,7 @@ const museProvider: Schemas["ProviderPayload"] = {
 
 const signInConfig: ConfigPayload = {
   ...config,
-  providers: [...(config.providers ?? []), codexProvider, museProvider],
+  credentials: [...(config.credentials ?? []), codexCredential, museCredential],
 };
 
 const success: CompleteResponse = {
@@ -76,13 +76,13 @@ function renderSignIn(extra: FakeRoutes, opts: { fakeTimers?: boolean } = {}) {
     opts.fakeTimers ? { advanceTimers: vi.advanceTimersByTime } : {},
   );
   let configFetches = 0;
-  const view = renderApp("/ui/providers", {
+  const view = renderApp("/ui/credentials", {
     "GET /admin/config": () => {
       configFetches += 1;
       return json<ConfigPayload>(signInConfig);
     },
-    "GET /admin/provider-kinds": () =>
-      json<Schemas["ProviderKindsResponse"]>({
+    "GET /admin/credential-kinds": () =>
+      json<Schemas["CredentialKindsResponse"]>({
         kinds: [...kinds.kinds, museKind],
       }),
     ...extra,
@@ -119,7 +119,7 @@ describe("Sign in row action", () => {
 });
 
 describe("Sign in replacing other credentials", () => {
-  const replaces = /Signing in replaces this provider's current/;
+  const replaces = /Signing in replaces this credential's stored/;
 
   it("warns when the flow stores a different auth type", async () => {
     vi.stubGlobal(
@@ -133,7 +133,7 @@ describe("Sign in replacing other credentials", () => {
     const dialog = await clickSignIn(user, "main-anthropic");
     expect(
       within(dialog).getByText(
-        "Signing in replaces this provider's current API key credentials.",
+        "Signing in replaces this credential's stored API key auth.",
       ),
     ).toBeInTheDocument();
   });
@@ -148,7 +148,7 @@ describe("Sign in replacing other credentials", () => {
     expect(within(dialog).queryByText(replaces)).not.toBeInTheDocument();
   });
 
-  it("does not warn when the provider has no stored credentials", async () => {
+  it("does not warn when the credential holds no stored auth", async () => {
     const { user } = renderSignIn({
       "POST /admin/oauth/muse/start": () =>
         json<StartResponse>({
@@ -191,7 +191,7 @@ describe("Anthropic sign in", () => {
         "noopener",
       ),
     );
-    expect(startRoute.bodies).toEqual([{ provider_name: "main-anthropic" }]);
+    expect(startRoute.bodies).toEqual([{ credential_name: "main-anthropic" }]);
     expect(
       within(dialog).getByRole("link", { name: /sign-in page/i }),
     ).toHaveAttribute("href", "https://claude.ai/oauth/authorize?x=1");
@@ -210,7 +210,7 @@ describe("Anthropic sign in", () => {
       {
         state_id: "state-123",
         code: "the-code",
-        provider_name: anthropicProvider.name,
+        credential_name: anthropicCredential.name,
       },
     ]);
     await waitFor(() => expect(configFetches()).toBeGreaterThan(fetchesBefore));
@@ -298,7 +298,7 @@ describe("OpenAI (Codex) sign in", () => {
 
     const dialog = await clickSignIn(user, "codex-main");
     expect(await within(dialog).findByText(instruction)).toBeInTheDocument();
-    expect(startRoute.bodies).toEqual([{ provider_name: "codex-main" }]);
+    expect(startRoute.bodies).toEqual([{ credential_name: "codex-main" }]);
     expect(open).not.toHaveBeenCalled();
     expect(within(dialog).queryByRole("link")).not.toBeInTheDocument();
 
@@ -313,7 +313,7 @@ describe("OpenAI (Codex) sign in", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
     expect(complete.bodies).toEqual([
-      { state_id: "", code: "", provider_name: "codex-main" },
+      { state_id: "", code: "", credential_name: "codex-main" },
     ]);
     await waitFor(() => expect(configFetches()).toBeGreaterThan(fetchesBefore));
   });
@@ -447,7 +447,7 @@ describe("Muse device sign in", () => {
     expect(complete.bodies[0]).toEqual({
       state_id: "muse-state",
       code: "",
-      provider_name: "muse-main",
+      credential_name: "muse-main",
     });
     await waitFor(() => expect(configFetches()).toBeGreaterThan(fetchesBefore));
   });

@@ -26,21 +26,12 @@ const statusRoute = createRoute({
   component: StatusScreen,
 });
 
-const providersRoute = createRoute({
+const credentialsRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/providers",
+  path: "/credentials",
   component: lazyRouteComponent(
-    () => import("./routes/providers"),
-    "ProvidersScreen",
-  ),
-});
-
-const routingRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/routing",
-  component: lazyRouteComponent(
-    () => import("./routes/routing"),
-    "RoutingScreen",
+    () => import("./routes/accounts"),
+    "AccountsScreen",
   ),
 });
 
@@ -95,8 +86,7 @@ const accountRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   indexRoute,
   statusRoute,
-  providersRoute,
-  routingRoute,
+  credentialsRoute,
   modelsRoute,
   quotaRoute,
   requestsRoute,
