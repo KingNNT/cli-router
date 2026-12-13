@@ -59,7 +59,7 @@ describe("Routing screen", () => {
     expect(screen.getByLabelText("Priority, rule 2")).toHaveValue("2");
     expect(screen.getByLabelText("Affinity headers")).toHaveValue("x-session");
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
-    expect(save()).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
   it("offers only existing providers for provider and fallback", async () => {

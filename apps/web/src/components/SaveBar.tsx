@@ -1,4 +1,3 @@
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 type SaveBarProps = {
@@ -8,21 +7,33 @@ type SaveBarProps = {
   onDiscard: () => void;
 };
 
-/** "Unsaved changes" marker with the one Save button for a whole section. */
+/**
+ * Save / Discard for a whole section, pinned to the bottom of the viewport.
+ * Rendered only while there are unsaved changes (or a save is in flight).
+ */
 export function SaveBar({ dirty, pending, onSave, onDiscard }: SaveBarProps) {
+  if (!dirty && !pending) return null;
   return (
-    <div className="flex items-center gap-3">
-      {dirty && <Badge variant="secondary">Unsaved changes</Badge>}
-      <Button
-        variant="outline"
-        disabled={!dirty || pending}
-        onClick={onDiscard}
+    <>
+      {/* Keeps the last form field clear of the bar. */}
+      <div aria-hidden className="h-16" />
+      <section
+        aria-label="Unsaved changes"
+        className="fixed inset-x-0 bottom-4 z-20 mx-auto flex w-fit items-center gap-3 rounded-xl border bg-popover px-4 py-2 text-popover-foreground shadow-lg"
       >
-        Discard
-      </Button>
-      <Button disabled={!dirty || pending} onClick={onSave}>
-        {pending ? "Saving…" : "Save"}
-      </Button>
-    </div>
+        <span className="text-sm">Unsaved changes</span>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={pending}
+          onClick={onDiscard}
+        >
+          Discard
+        </Button>
+        <Button size="sm" disabled={pending} onClick={onSave}>
+          {pending ? "Saving…" : "Save"}
+        </Button>
+      </section>
+    </>
   );
 }

@@ -33,3 +33,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
   assertNoUnmatchedRequests();
 });
+
+// jsdom lacks matchMedia (the sidebar's mobile check) and the pointer-capture /
+// scrollIntoView APIs Radix Select calls.
+window.matchMedia ??= (query: string) =>
+  ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }) as MediaQueryList;
+Element.prototype.hasPointerCapture ??= () => false;
+Element.prototype.releasePointerCapture ??= () => {};
+Element.prototype.scrollIntoView ??= () => {};

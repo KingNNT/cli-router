@@ -57,7 +57,7 @@ describe("Models screen", () => {
     expect(
       screen.getByLabelText("Upstream model, model 1 target 2"),
     ).toHaveValue("glm-5");
-    expect(save()).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
   it("is reachable from the sidebar", async () => {

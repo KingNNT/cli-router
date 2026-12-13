@@ -57,7 +57,7 @@ describe("Settings screen", () => {
 
     // Nothing is editable, so Save is disabled and no request (no port
     // change) can be sent.
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(bodies).toHaveLength(0);
   });
 
