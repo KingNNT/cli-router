@@ -10,8 +10,8 @@ A Rust workspace named **`cli-router`** with **3 binary apps** and **2 library c
   `~/.local/share/opencode/opencode.db`, Claude Code's JSONL session files, and Codex CLI's
   rollout JSONL files at `~/.codex/sessions/`, then renders token/cost usage as a
   ccusage-style dashboard. Menu-driven, not argv-driven. Has both `lib` and `bin` targets.
-- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Multi-provider routing with glob-based model matching, `provider/model` namespace overrides, round-robin load balancing with 429 cooldown, model aliases (virtual model names → provider/model targets), retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI / web UI. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`); admin routes reject non-loopback `Host` headers with 403).
-- **`proxy-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config, manage providers, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
+- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI / web UI. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`); admin routes reject non-loopback `Host` headers with 403).
+- **`proxy-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config (Credentials tab; Models tab is read-only — edit models in the web UI), manage credentials, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
 - **`apps/web`** — Vite + React + TypeScript SPA (bun, TanStack Query/Router, shadcn/ui + Tailwind) for the proxy admin API. Not a Cargo crate: built to `apps/web/dist` and served by Caddy.
 
 Shared libraries:
@@ -146,7 +146,8 @@ crates/
 │       └── main.rs         composition root
 │
 ├── apps/web/            # Vite + React SPA served by Caddy at /ui
-│   ├── src/                routes, screens, shadcn/ui components
+│   ├── src/                routes (Credentials, Models, Quota, Settings, Status, Usage,
+│   │                       Requests, Account), shadcn/ui components
 │   ├── openapi.json        snapshot of the proxy OpenAPI spec (types are generated from it)
 │   └── dist/               build output served by Caddy (built by apps/web/Dockerfile)
 │
@@ -179,7 +180,7 @@ crates/
     │                   GetAccountUsage, GetQuotaStatus,
     │                   StartAnthropicOAuth, CompleteAnthropicOAuth,
     │                   StartOpenAiOAuth, CompleteOpenAiOAuth,
-    │                   provider CRUD, UpdateRouting/Quota/Settings, provider kinds)
+    │                   credential CRUD, UpdateModels/Quota/Settings, credential kinds)
     ├── adapters/
     │   ├── providers/  AnthropicProvider, ZaiProvider, DeepSeekProvider,
     │   │               OpenAiProvider (OpenAI-compatible with OAuth),
@@ -187,7 +188,8 @@ crates/
     │   │               MinimaxProvider (MiniMax with configurable thinking_mode,
     │   │               reasoning_split injection, thinking content stripping),
     │   │               minimax_stream (stream/buffer thinking content filters),
-    │   │               RoutingProvider (glob match + namespace + load balancing),
+    │   │               RoutingProvider (exact → namespace → wildcard model resolution,
+    │   │               per-target thinking/format, load balancing),
     │   │               LiveProvider (hot reload), builder, affinity (conversation
     │   │               hashing for session stickiness),
     │   │               messages_protocol (shared forward/forward_openai logic),
@@ -208,9 +210,11 @@ crates/
     │   └── quota/      quota enforcement
     ├── config.rs        config types (ProviderKind: anthropic, zai, deepseek,
     │                   openai, codex, minimax, kimi, opencode_go, muse; AuthConfig: Passthrough, ApiKey,
-    │                   Bearer, AnthropicOAuth, OpenAiOAuth, CodexAuto; routing rules;
-    │                   docs_port, docs_enabled; per-provider
-    │                   thinking_level/thinking_force and thinking_mode fields.
+    │                   Bearer, AnthropicOAuth, OpenAiOAuth, CodexAuto; CredentialConfig,
+    │                   ModelEntry, ModelTarget {credential, model, thinking_level,
+    │                   thinking_force, format}; docs_port, docs_enabled;
+    │                   per-credential thinking_mode / sanitize_empty_tools /
+    │                   format_mode / max_concurrent quirks.
     │                   Auth values are stored/sent verbatim — no ${ENV}
     │                   interpolation).
     │                   SQLite is the single source of truth; config is
@@ -222,10 +226,15 @@ crates/
         │                   Swagger UI, ReDoc), TeedStream, ProxyError IntoResponse,
         │                   host_guard (loopback Host check for /admin)
         │                   Config-editing admin routes (serialized under one write lock):
-        │                   `POST /admin/providers`, `PUT|DELETE /admin/providers/{name}`,
-        │                   `PUT /admin/routing` (rules, affinity, retries/timeout),
-        │                   `PUT /admin/models` (aliases), `PUT /admin/quota`, `PUT /admin/settings`,
-        │                   `GET /admin/provider-kinds`
+        │                   `POST /admin/credentials`, `PUT|DELETE /admin/credentials/{name}`
+        │                   (409 when a model target or quota rule still names it, or on
+        │                   duplicate/rename-onto-existing), `POST /admin/credentials/{name}/test`,
+        │                   `PUT /admin/models` (the whole model list), `PUT /admin/quota`,
+        │                   `PUT /admin/settings` (port, affinity, retries/timeout),
+        │                   `GET /admin/credential-kinds` (incl. `suggested_models`).
+        │                   OAuth start/complete bodies name the target with `credential_name`.
+        │                   A whole-config `PUT /admin/config` that omits `models`/`router`
+        │                   resets them — use the section endpoints.
         └── main.rs         composition root
 ```
 
@@ -255,8 +264,8 @@ frameworks/tui  →  adapters  →  application  →  domain
 Client → axum handler (`/v1/messages`, `/v1/messages/count_tokens`,
   or `/v1/chat/completions`)
   → HandleMessages use case (ApiFormat::Anthropic | ApiFormat::OpenAI)
-  → LiveProvider → RoutingProvider (namespace override → glob match
-    → priority + round-robin load balancing with 429 cooldown)
+  → LiveProvider → RoutingProvider (exact model name → credential/model namespace
+    → wildcard model; failover / round-robin over targets with 429 cooldown)
   → AnthropicProvider/ZaiProvider/DeepSeekProvider/OpenAiProvider/CodexProvider/MinimaxProvider
   → messages_protocol::forward / forward_openai (auth injection,
     streaming/buffered; cross-format translation if needed)
@@ -326,6 +335,7 @@ Detailed conventions live in `.claude/rules/`:
 - **Codex usage source** — spec `docs/superpowers/specs/2026-08-08-codex-usage-source-design.md`, plan `docs/superpowers/plans/2026-08-08-codex-usage-source.md`.
 - **OpenCode Go provider** — spec `docs/superpowers/specs/2026-08-14-opencode-go-provider-design.md`, plan `docs/superpowers/plans/2026-08-14-opencode-go-provider.md`.
 - **Muse Code provider (device login)** — spec `docs/superpowers/specs/2026-12-11-muse-provider-design.md`.
+- **Model-list split (credentials + models)** — spec `docs/superpowers/specs/2026-12-13-model-list-split-design.md`, plan `docs/superpowers/plans/2026-12-13-model-list-split.md`; config reference `docs/specs/provider-config.md`.
 - **Proxy web UI** — spec `docs/superpowers/specs/2026-12-12-proxy-web-ui-design.md`, plan `docs/superpowers/plans/2026-12-12-proxy-web-ui.md`.
 - **Proxy in Docker** — spec `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`, plan `docs/superpowers/plans/2026-12-12-proxy-docker.md`.
 - **LiteLLM-style gateway** (aliases, `/v1/models`, `/v1/responses`, retries/timeout, metrics) — spec `docs/superpowers/specs/2026-12-13-litellm-style-gateway-design.md`, plan `docs/superpowers/plans/2026-12-13-litellm-style-gateway.md`.

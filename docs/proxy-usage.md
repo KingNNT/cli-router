@@ -23,6 +23,12 @@ The proxy accepts both **Anthropic** (`/v1/messages`) and **OpenAI** (`/v1/chat/
 
 Config is stored in the SQLite database (`~/.local/share/cli-router/proxy.db`) — the **single source of truth**. The proxy reads config from DB at startup, and the admin API reads/writes DB directly. All config changes happen via the admin API or TUI and take effect immediately (hot reload).
 
+> **Config shape changed.** Config is now two lists, `credentials[]` and `models[]`
+> (see [`docs/specs/provider-config.md`](specs/provider-config.md)). The `[[providers]]` /
+> `[[routing]]` TOML examples below describe the legacy shape and are kept as a
+> reference for what to put in each credential's `auth` and options; to configure the
+> proxy today, create credentials and a model list through the web UI, TUI or admin API.
+
 ### Importing a legacy config.toml
 
 If you have an existing `config.toml`, import it into the DB once:
@@ -421,7 +427,11 @@ The proxy serves admin endpoints on the same port (`127.0.0.1:8787`):
 | `/admin/usage/summary` | GET | Aggregate usage (daily totals, per-model breakdowns) |
 | `/admin/account/usage` | GET | Provider account balances and quota status |
 | `/admin/quota/status` | GET | Per-provider quota health (remaining, reset time) |
-| `/admin/providers/:name/test` | POST | Ping a provider with a minimal request |
+| `/admin/credentials` | POST | Add a credential |
+| `/admin/credentials/:name` | PUT / DELETE | Update (or rename) / delete a credential; 409 while a model target or quota rule names it |
+| `/admin/credentials/:name/test` | POST | Ping a credential with a minimal request |
+| `/admin/models` | PUT | Replace the model list |
+| `/admin/settings` | PUT | Port, affinity, retries/timeout |
 | `/admin/oauth/anthropic/start` | POST | Start OAuth PKCE flow |
 | `/admin/oauth/anthropic/complete` | POST | Complete OAuth with pasted code |
 
@@ -431,8 +441,8 @@ The proxy serves admin endpoints on the same port (`127.0.0.1:8787`):
 # Status
 curl http://127.0.0.1:8787/admin/status | jq
 
-# Test a provider
-curl -X POST http://127.0.0.1:8787/admin/providers/anthropic/test \
+# Test a credential
+curl -X POST http://127.0.0.1:8787/admin/credentials/anthropic/test \
   -H "content-type: application/json" \
   -d '{"model":"claude-sonnet-4-20250514"}'
 ```
@@ -554,7 +564,7 @@ The proxy binds to `127.0.0.1:8787` by default. Configure the port via the admin
 # Via admin API
 curl -X PUT http://127.0.0.1:8787/admin/config \
   -H "content-type: application/json" \
-  -d '{"port": 9000, "providers": [], "routing": []}'
+  -d '{"port": 9000, "credentials": [], "models": []}'
 ```
 
 Or import via TOML with `--import-config`:
@@ -578,16 +588,16 @@ curl -s http://127.0.0.1:8787/admin/status | jq
 
 A `200` response with uptime and request counts means the proxy is running.
 
-### 2. Test a provider via admin API
+### 2. Test a credential via admin API
 
 ```bash
 # Sends a minimal request through to the upstream provider
-curl -s -X POST http://127.0.0.1:8787/admin/providers/zai/test \
+curl -s -X POST http://127.0.0.1:8787/admin/credentials/zai/test \
   -H "content-type: application/json" \
   -d '{"model":"glm-5"}' | jq
 ```
 
-Replace `zai` with your provider name. A successful response confirms the proxy can reach the upstream and authenticate.
+Replace `zai` with your credential name. A successful response confirms the proxy can reach the upstream and authenticate.
 
 ### 3. Send a real request through the proxy
 

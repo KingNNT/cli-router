@@ -26,7 +26,7 @@ Built with [axum](https://github.com/tokio-rs/axum) (proxy), [Ratatui](https://r
 - **Streaming support** — forwards SSE streaming and buffered JSON responses unchanged
 - **Token usage logging** — parses upstream events to extract input/output/cache token counts, looks up cost, writes to `~/.local/share/cli-router/proxy.db`
 - **SQLite-backed config** — config stored in the same SQLite database (single source of truth). Admin API reads/writes DB directly. TOML import via `--import-config` for migration only. Per-provider config includes `thinking_level`/`thinking_force` (upstream reasoning effort, per kind) and `thinking_mode` (MiniMax).
-- **Admin API** — `GET/PUT /admin/config`, `PUT /admin/{routing,models,quota,settings}`, `GET /admin/status`, `GET /admin/requests/recent`, `GET /admin/usage/summary`, `GET /admin/account/usage`, `GET /admin/quota/status`, `POST /admin/providers/:name/test`, `POST /admin/oauth/anthropic/{start,complete}`, `POST /admin/oauth/openai/{start,complete}`
+- **Admin API** — `GET/PUT /admin/config`, `PUT /admin/{models,quota,settings}`, `POST /admin/credentials`, `PUT|DELETE /admin/credentials/:name`, `GET /admin/credential-kinds`, `GET /admin/status`, `GET /admin/requests/recent`, `GET /admin/usage/summary`, `GET /admin/account/usage`, `GET /admin/quota/status`, `POST /admin/credentials/:name/test`, `POST /admin/oauth/anthropic/{start,complete}`, `POST /admin/oauth/openai/{start,complete}`
 - **OAuth** — PKCE-based browser flow for Anthropic, OAuth flow for OpenAI, both with automatic token refresh (background task refreshes tokens every 60s, persists to DB). Codex `CodexAuto` auth reads from `~/.codex/auth.json`.
 - **401 retry** — on auth failure, automatically refreshes OAuth token and retries once
 - **Hot reload** — config changes via admin API take effect immediately without daemon restart
@@ -35,7 +35,7 @@ Built with [axum](https://github.com/tokio-rs/axum) (proxy), [Ratatui](https://r
 ### `proxy-tui` — admin terminal client
 
 - **Status view** — uptime, request counts by provider and status
-- **Config editor** — organized tabs (Providers, Routing, Quotas, Settings) with keyboard and mouse navigation. Structured forms for all config fields.
+- **Config editor** — organized tabs (Credentials, Models (read-only; edit models in the web UI), Quotas, Settings) with keyboard and mouse navigation. Structured forms for all config fields.
 - **Account view** — provider balances, quota status, and per-model usage breakdown
 - **Usage view** — aggregate usage summaries (daily totals, per-model breakdowns) from the proxy request log
 - **OAuth flow** — start/complete Anthropic and OpenAI OAuth with browser-based flows
