@@ -128,7 +128,7 @@ pub struct ModelTarget {
 
 /// Whether a model name is a glob rather than an exact name.
 fn is_wildcard_model_name(name: &str) -> bool {
-    name.contains(['*', '?', '['])
+    name.contains(['*', '?', '[', '{'])
 }
 
 /// Check a credential list and a model list together: the rules in the
@@ -1035,6 +1035,14 @@ mod tests {
         assert!(msg.contains("no targets"), "{msg}");
         let msg = validation_message(&one_credential(), &[entry("smart", vec![target("a", " ")])]);
         assert!(msg.contains("no upstream model"), "{msg}");
+    }
+
+    #[test]
+    fn validate_model_list_treats_braces_as_a_glob() {
+        let models = [entry("claude-{opus", vec![target("a", "*")])];
+        assert!(validation_message(&one_credential(), &models).contains("invalid model glob"));
+        let ok = [entry("claude-{opus,sonnet}", vec![target("a", "*")])];
+        assert!(validate_model_list(&one_credential(), &ok).is_ok());
     }
 
     #[test]

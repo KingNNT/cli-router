@@ -227,3 +227,22 @@ fn a_fresh_database_migrates_to_empty_lists() {
     let (credentials, models) = load_model_list(&conn).unwrap();
     assert!(credentials.is_empty() && models.is_empty());
 }
+
+#[test]
+fn a_disabled_provider_with_model_formats_still_migrates_to_a_valid_list() {
+    let conn = prod_shaped_v16();
+    conn.execute(
+        "UPDATE providers SET mode = 'disabled', enabled = 0 WHERE name = 'opencode_go'",
+        [],
+    )
+    .unwrap();
+    ensure_current(&conn).unwrap();
+    let (credentials, models) = load_model_list(&conn).unwrap();
+    assert!(
+        models
+            .iter()
+            .all(|m| m.targets[0].credential != "opencode_go"),
+        "no model targets the disabled provider"
+    );
+    validate_model_list(&credentials, &models).expect("migrated lists pass validation");
+}

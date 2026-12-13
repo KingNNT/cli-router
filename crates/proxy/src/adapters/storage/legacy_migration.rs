@@ -235,10 +235,12 @@ fn legacy_format_for(formats: &[(String, WireFormat)], model: &str) -> Option<Wi
 /// Model order: aliases first (exact names, so position only matters between
 /// wildcards), then routing rules by `priority` then input position. A
 /// provider's `model_formats` globs become models placed immediately before the
-/// first rule that names the provider as primary, so they still win over it; a
-/// provider with formats but no rule gets them appended at the end. A later
-/// model whose name is already taken is dropped, matching the old
-/// first-match-wins behaviour.
+/// first rule that names the provider as primary, so they still win over it,
+/// but only when that rule's glob is `*`: ahead of a narrower rule they would
+/// capture models the old router sent elsewhere. Otherwise, and for a provider
+/// with formats but no rule, they are appended after all rules. Disabled
+/// providers get none. A later model whose name is already taken is dropped
+/// with a warning, matching the old first-match-wins behaviour.
 fn migrate_legacy(
     providers: &[LegacyProvider],
     rules: &[LegacyRule],
@@ -275,9 +277,21 @@ fn migrate_legacy(
     let mut models: Vec<ModelEntry> = Vec::new();
     let mut taken: HashSet<String> = HashSet::new();
     let mut push = |models: &mut Vec<ModelEntry>, entry: ModelEntry| {
-        if taken.insert(entry.name.clone()) {
-            models.push(entry);
+        if taken.contains(&entry.name) {
+            let providers: Vec<&str> = entry
+                .targets
+                .iter()
+                .map(|t| t.credential.as_str())
+                .collect();
+            tracing::warn!(
+                model = %entry.name,
+                providers = ?providers,
+                "legacy migration dropped a later entry whose model name is already taken"
+            );
+            return;
         }
+        taken.insert(entry.name.clone());
+        models.push(entry);
     };
 
     for alias in aliases {
@@ -302,6 +316,10 @@ fn migrate_legacy(
     }
 
     let format_models = |provider: &LegacyProvider| -> Vec<ModelEntry> {
+        // A disabled provider cannot be a model target (validation rejects it).
+        if provider.mode == ProviderMode::Disabled {
+            return Vec::new();
+        }
         let Some(formats) = provider.model_formats.as_deref() else {
             return Vec::new();
         };
@@ -318,8 +336,13 @@ fn migrate_legacy(
     let mut ordered_rules: Vec<&LegacyRule> = rules.iter().collect();
     ordered_rules.sort_by_key(|r| r.priority);
     let mut formats_emitted: HashSet<&str> = HashSet::new();
+    let mut seen_primary: HashSet<&str> = HashSet::new();
     for rule in ordered_rules {
+        // Only the catch-all can be preceded by format models without
+        // changing which model reaches which provider.
         if let Some(p) = provider(&rule.provider)
+            && seen_primary.insert(p.name.as_str())
+            && rule.glob == "*"
             && formats_emitted.insert(p.name.as_str())
         {
             for entry in format_models(p) {
@@ -353,6 +376,7 @@ fn migrate_legacy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::validate_model_list;
 
     fn provider(name: &str, kind: ProviderKind) -> LegacyProvider {
         LegacyProvider {
@@ -501,6 +525,56 @@ mod tests {
         assert_eq!(t(1), (&"*".to_string(), Some(WireFormat::Responses)));
         assert_eq!(t(2), (&"*".to_string(), None));
         assert_eq!(models[0].targets[0].credential, "opencode_go");
+    }
+
+    #[test]
+    fn model_formats_are_appended_when_the_providers_first_rule_is_not_the_catch_all() {
+        let mut og = provider("og", ProviderKind::OpencodeGo);
+        og.model_formats = Some("minimax-*=anthropic".into());
+        let (credentials, models) = migrate_legacy(
+            &[og, provider("anthropic", ProviderKind::Anthropic)],
+            &[rule(0, "glm-*", "og", &[]), rule(1, "*", "anthropic", &[])],
+            &[],
+        );
+        // minimax-m2 must still reach `anthropic` through `*`; so the og
+        // format model cannot sit in front of it.
+        assert_eq!(names(&models), vec!["glm-*", "*", "minimax-*"]);
+        validate_model_list(&credentials, &models).unwrap();
+    }
+
+    #[test]
+    fn disabled_providers_get_no_format_models() {
+        let mut og = provider("og", ProviderKind::OpencodeGo);
+        og.mode = ProviderMode::Disabled;
+        og.model_formats = Some("minimax-*=anthropic".into());
+        let mut parked = provider("parked", ProviderKind::OpencodeGo);
+        parked.mode = ProviderMode::Monitor;
+        parked.model_formats = Some("grok-*=responses".into());
+        let (credentials, models) = migrate_legacy(
+            &[og, parked, provider("p", ProviderKind::Zai)],
+            &[rule(0, "*", "p", &[])],
+            &[],
+        );
+        assert_eq!(
+            names(&models),
+            vec!["*", "grok-*"],
+            "monitor keeps its formats"
+        );
+        validate_model_list(&credentials, &models).unwrap();
+    }
+
+    #[test]
+    fn migrated_prod_shape_passes_validation() {
+        let mut og = provider("opencode_go", ProviderKind::OpencodeGo);
+        og.model_formats = Some("minimax-*=anthropic,grok-4.5=responses".into());
+        let mut parked = provider("anthropic-b", ProviderKind::Anthropic);
+        parked.mode = ProviderMode::Disabled;
+        let (credentials, models) = migrate_legacy(
+            &[provider("deepseek", ProviderKind::DeepSeek), parked, og],
+            &[rule(0, "deepseek", "deepseek", &[])],
+            &[],
+        );
+        validate_model_list(&credentials, &models).unwrap();
     }
 
     #[test]
