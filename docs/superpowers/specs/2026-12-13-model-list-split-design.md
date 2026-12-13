@@ -110,6 +110,15 @@ call — they were the borderline fields.)
 3. Wildcard `models[].name` (names containing `*`/`?`/`[`), first match in list
    order. A model named `*` is the catch-all.
 
+Namespace inheritance (amendment): a namespace target does not use bare
+defaults when the model list already says how that credential serves that
+upstream model. It inherits `thinking_level`, `thinking_force` and `format`
+from the first `models[]` entry (list order, exact or wildcard) whose name
+matches the upstream model and which has a target on the same credential. This
+keeps `opencode_go/minimax-m2` on the Anthropic wire after migration, where the
+old `model_formats` applied regardless of how the model was reached. With no
+such entry the defaults apply.
+
 An exact name containing `/` still wins over namespace resolution (as aliases
 do today). Wildcard names with `model: "*"` targets pass the client's model
 name through unchanged — this is how the old `minimax-*` → provider rule is
