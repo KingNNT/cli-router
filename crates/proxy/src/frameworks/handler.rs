@@ -4,10 +4,11 @@
 //! - `/v1/messages` → Anthropic Messages API
 //! - `/v1/messages/count_tokens` → Anthropic Token Count API
 //! - `/v1/chat/completions` → OpenAI Chat Completions API
+//! - `/v1/models` → model list (OpenAI or Anthropic shape)
 
 use crate::application::ports::ApiFormat;
 use crate::application::use_cases::{
-    CountTokensInput, HandleMessages, HandleMessagesInput, HandleMessagesOutput,
+    CountTokensInput, HandleMessages, HandleMessagesInput, HandleMessagesOutput, ListModels,
 };
 use crate::frameworks::error::ProxyError;
 use crate::frameworks::openapi::{AnthropicMessagesRequest, CountTokensRequest, OpenAIChatRequest};
@@ -168,6 +169,50 @@ pub async fn chat_completions(
             build_response(status, headers, Body::from_stream(teed))
         }
     })
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/models",
+    params(
+        ("anthropic-version" = Option<String>, Header,
+         description = "When present, the list uses the Anthropic Models API shape"),
+    ),
+    responses(
+        (status = 200, description = "Model aliases and literal routing models, OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent)"),
+    ),
+    tag = "Proxy"
+)]
+pub async fn list_models(
+    State(use_case): State<Arc<ListModels>>,
+    headers: axum::http::HeaderMap,
+) -> axum::Json<serde_json::Value> {
+    use serde_json::json;
+    let models = use_case.execute();
+    if headers.contains_key("anthropic-version") {
+        let data: Vec<_> = models
+            .iter()
+            .map(|m| {
+                json!({
+                    "type": "model",
+                    "id": m.id,
+                    "display_name": m.id,
+                    "created_at": "1970-01-01T00:00:00Z",
+                })
+            })
+            .collect();
+        return axum::Json(json!({
+            "data": data,
+            "has_more": false,
+            "first_id": models.first().map(|m| &m.id),
+            "last_id": models.last().map(|m| &m.id),
+        }));
+    }
+    let data: Vec<_> = models
+        .iter()
+        .map(|m| json!({"id": m.id, "object": "model", "created": 0, "owned_by": m.owned_by}))
+        .collect();
+    axum::Json(json!({"object": "list", "data": data}))
 }
 
 fn build_response(status: u16, upstream_headers: axum::http::HeaderMap, body: Body) -> Response {

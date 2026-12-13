@@ -5,17 +5,21 @@
 //! - `POST /v1/messages/count_tokens` — token counting (required by clients
 //!   like Claude Code)
 //! - `POST /v1/chat/completions` — OpenAI-compatible data path
+//! - `GET /v1/models` — model names clients can request
 //! - `/admin/*` — control plane (status, config CRUD, recent requests, ping)
 //! - `/swagger-ui`, `/redoc`, `/api-docs` — interactive API docs
 //!
 //! Each group has its own state — `Arc<HandleMessages>` for the data path,
 //! `AdminState` for admin — merged into one `Router<()>`.
 
-use crate::application::use_cases::HandleMessages;
+use crate::application::use_cases::{HandleMessages, ListModels};
 use crate::frameworks::admin::{AdminState, build_admin_router};
-use crate::frameworks::handler::{chat_completions, count_tokens, messages};
+use crate::frameworks::handler::{chat_completions, count_tokens, list_models, messages};
 use crate::frameworks::openapi::build_docs_app;
-use axum::{Router, routing::post};
+use axum::{
+    Router,
+    routing::{get, post},
+};
 use std::sync::Arc;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
@@ -30,7 +34,11 @@ pub fn build_router(use_case: Arc<HandleMessages>, admin: AdminState) -> Router 
         .route("/v1/messages/count_tokens", post(count_tokens))
         .route("/v1/chat/completions", post(chat_completions))
         .with_state(use_case);
-    data.merge(build_admin_router(admin))
+    let models = Router::new()
+        .route("/v1/models", get(list_models))
+        .with_state(Arc::new(ListModels::new(admin.get_config.config())));
+    data.merge(models)
+        .merge(build_admin_router(admin))
         .merge(build_docs_app())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(id_layer)

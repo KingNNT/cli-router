@@ -90,6 +90,11 @@ impl GetConfig {
         let cfg = self.config.read().expect("config rwlock poisoned");
         Ok(config_to_payload(&cfg))
     }
+
+    /// The live config handle, for read-only data-plane use cases.
+    pub fn config(&self) -> Arc<RwLock<Config>> {
+        self.config.clone()
+    }
 }
 
 // ---- GetRecentRequests ----

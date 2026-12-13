@@ -103,6 +103,7 @@ pub struct CountTokensRequest {
         crate::frameworks::handler::messages,
         crate::frameworks::handler::count_tokens,
         crate::frameworks::handler::chat_completions,
+        crate::frameworks::handler::list_models,
         crate::frameworks::admin::status_handler,
         crate::frameworks::admin::get_config_handler,
         crate::frameworks::admin::provider_kinds_handler,

@@ -855,6 +855,33 @@
           }
         }
       }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": [
+          "Proxy"
+        ],
+        "operationId": "list_models",
+        "parameters": [
+          {
+            "name": "anthropic-version",
+            "in": "header",
+            "description": "When present, the list uses the Anthropic Models API shape",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Model aliases and literal routing models, OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent)"
+          }
+        }
+      }
     }
   },
   "components": {
