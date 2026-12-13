@@ -116,6 +116,16 @@ impl Provider for LiveProvider {
         let cur = self.current();
         cur.forward_openai(path, headers, body, streaming).await
     }
+
+    async fn forward_responses(
+        &self,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        let cur = self.current();
+        cur.forward_responses(headers, body, streaming).await
+    }
 }
 
 #[cfg(test)]

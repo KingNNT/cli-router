@@ -647,3 +647,46 @@ async fn a_target_naming_an_unknown_credential_fails_the_build() {
     let err = result.err().expect("an unknown credential must not build");
     assert!(err.to_string().contains("typo"), "got: {err}");
 }
+
+// Codex only speaks the Responses API; a target forced to `responses` on a
+// codex-kind credential must still reach the upstream.
+#[tokio::test]
+async fn codex_credential_with_format_responses_reaches_the_upstream() {
+    let server = MockServer::start().await;
+    let sse_body = [
+        "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from Codex!\"}\n\n",
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.4\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
+    ]
+    .join("");
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse_body),
+        )
+        .mount(&server)
+        .await;
+    let codex = CredentialConfig {
+        kind: ProviderKind::Codex,
+        auth: AuthConfig::Bearer {
+            value: "token".into(),
+        },
+        anthropic_base_url: None,
+        openai_base_url: Some(server.uri()),
+        ..credential("cx", &server, ProviderMode::Enabled)
+    };
+    let mut responses = target("cx", "*");
+    responses.format = Some(WireFormat::Responses);
+    let router = router(&[codex], &[entry("gpt-*", vec![responses])]);
+
+    let resp = openai_request(router.as_ref(), "gpt-5.4").await.unwrap();
+
+    let UpstreamResponse::Buffered { status, body, .. } = resp else {
+        panic!("expected a buffered response");
+    };
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["choices"][0]["message"]["content"], "Hello from Codex!");
+    assert_eq!(paths(&server).await, vec!["/responses"]);
+}

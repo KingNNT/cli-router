@@ -486,6 +486,7 @@ impl Provider for UpstreamProvider {
         .await?;
         Ok(self.apply_anthropic_response_quirks(resp))
     }
+
     /// POST to `{base}/responses`, translating the Chat Completions body on the
     /// way out and the Responses payload on the way back. Streaming responses
     /// are wrapped in the SSE translator; buffered ones are converted whole.
@@ -578,6 +579,7 @@ impl Provider for UpstreamProvider {
             other => other,
         })
     }
+
     async fn forward_openai(
         &self,
         path: &str,
