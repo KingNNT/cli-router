@@ -86,6 +86,46 @@
         }
       }
     },
+    "/admin/models": {
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "update_models_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelsSectionPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Model aliases updated, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Rejected change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/oauth/anthropic/complete": {
       "post": {
         "tags": [
@@ -1153,6 +1193,13 @@
           "affinity": {
             "$ref": "#/components/schemas/AffinityPayload"
           },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelAliasPayload"
+            },
+            "description": "Model aliases, in lookup order."
+          },
           "port": {
             "type": "integer",
             "format": "int32",
@@ -1306,6 +1353,28 @@
           }
         }
       },
+      "ModelAliasPayload": {
+        "type": "object",
+        "description": "A model alias: clients request `name`, the router serves it from\n`targets` using `strategy` (failover in order, or round-robin).",
+        "required": [
+          "name",
+          "targets"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/RoutingStrategyPayload"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelTargetPayload"
+            }
+          }
+        }
+      },
       "ModelBreakdownItemDto": {
         "type": "object",
         "description": "Per-model usage breakdown item.",
@@ -1331,6 +1400,22 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ModelTargetPayload": {
+        "type": "object",
+        "description": "One target of a model alias: the provider and the model sent to it.",
+        "required": [
+          "provider",
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
           }
         }
       },
@@ -1417,6 +1502,21 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ModelsSectionPayload": {
+        "type": "object",
+        "description": "Model aliases section of the config (`PUT /admin/models`).",
+        "required": [
+          "models"
+        ],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelAliasPayload"
+            }
           }
         }
       },

@@ -539,6 +539,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
         };
         let leaves = build_leaves(&cfg.providers, reqwest::Client::new()).unwrap();
         assert!(leaves.contains_key("on"));
@@ -737,6 +738,7 @@ mod tests {
                 routing: vec![],
                 affinity: Default::default(),
                 quota: vec![],
+                models: vec![],
             }
         };
         let adapters = build_account_usage(Arc::new(std::sync::RwLock::new(config)));
@@ -791,6 +793,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
         }
     }
 

@@ -112,6 +112,9 @@ pub struct ConfigPayload {
     pub proxy_db: Option<String>,
     #[serde(default)]
     pub pricing_db: Option<String>,
+    /// Model aliases, in lookup order.
+    #[serde(default)]
+    pub models: Vec<ModelAliasPayload>,
 }
 
 /// Body of a single-provider update. With `keep_stored_auth`, the server keeps
@@ -257,7 +260,7 @@ pub enum AuthPayload {
     CodexAuto,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutingStrategyPayload {
     #[default]
@@ -281,6 +284,29 @@ pub struct RoutingRulePayload {
 pub struct MatchPayload {
     #[serde(default)]
     pub model: Option<String>,
+}
+
+/// A model alias: clients request `name`, the router serves it from
+/// `targets` using `strategy` (failover in order, or round-robin).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct ModelAliasPayload {
+    pub name: String,
+    #[serde(default)]
+    pub strategy: RoutingStrategyPayload,
+    pub targets: Vec<ModelTargetPayload>,
+}
+
+/// One target of a model alias: the provider and the model sent to it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct ModelTargetPayload {
+    pub provider: String,
+    pub model: String,
+}
+
+/// Model aliases section of the config (`PUT /admin/models`).
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ModelsSectionPayload {
+    pub models: Vec<ModelAliasPayload>,
 }
 
 /// `GET /admin/requests/recent?limit=N&offset=M`
@@ -735,6 +761,7 @@ mod config_payload_tests {
             },
             proxy_db: None,
             pricing_db: None,
+            models: vec![],
         };
         let json_str = serde_json::to_string(&payload).unwrap();
         let parsed: ConfigPayload = serde_json::from_str(&json_str).unwrap();

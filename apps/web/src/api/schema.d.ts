@@ -36,6 +36,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_models_handler"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/oauth/anthropic/complete": {
         parameters: {
             query?: never;
@@ -481,6 +497,8 @@ export interface components {
          */
         ConfigPayload: {
             affinity?: components["schemas"]["AffinityPayload"];
+            /** @description Model aliases, in lookup order. */
+            models?: components["schemas"]["ModelAliasPayload"][];
             /** Format: int32 */
             port: number;
             pricing_db?: string | null;
@@ -526,6 +544,15 @@ export interface components {
         MatchPayload: {
             model?: string | null;
         };
+        /**
+         * @description A model alias: clients request `name`, the router serves it from
+         *     `targets` using `strategy` (failover in order, or round-robin).
+         */
+        ModelAliasPayload: {
+            name: string;
+            strategy?: components["schemas"]["RoutingStrategyPayload"];
+            targets: components["schemas"]["ModelTargetPayload"][];
+        };
         /** @description Per-model usage breakdown item. */
         ModelBreakdownItemDto: {
             /** Format: int64 */
@@ -535,6 +562,11 @@ export interface components {
             model: string;
             /** Format: int64 */
             tokens: number;
+        };
+        /** @description One target of a model alias: the provider and the model sent to it. */
+        ModelTargetPayload: {
+            model: string;
+            provider: string;
         };
         ModelUsageDto: {
             model_breakdown?: components["schemas"]["ModelBreakdownItemDto"][];
@@ -566,6 +598,10 @@ export interface components {
             provider: string;
             /** Format: int64 */
             requests: number;
+        };
+        /** @description Model aliases section of the config (`PUT /admin/models`). */
+        ModelsSectionPayload: {
+            models: components["schemas"]["ModelAliasPayload"][];
         };
         /** @description A single message in an OpenAI chat conversation. */
         OpenAIChatMessage: {
@@ -1019,6 +1055,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    update_models_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelsSectionPayload"];
+            };
+        };
+        responses: {
+            /** @description Model aliases updated, returns new config */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigPayload"];
+                };
+            };
+            /** @description Rejected change */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
         };
     };

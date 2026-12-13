@@ -22,6 +22,27 @@ pub struct Config {
     pub affinity: AffinityConfig,
     #[serde(default)]
     pub quota: Vec<QuotaRule>,
+    /// Model aliases ("virtual models"): a name clients ask for, served by an
+    /// ordered list of `(provider, upstream model)` targets.
+    #[serde(default)]
+    pub models: Vec<ModelAlias>,
+}
+
+/// A model name clients can request, resolved by the router to one of its
+/// targets (LiteLLM's model group).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelAlias {
+    pub name: String,
+    #[serde(default)]
+    pub strategy: RoutingStrategy,
+    pub targets: Vec<ModelTarget>,
+}
+
+/// One deployment behind an alias: which provider, and which model to send it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelTarget {
+    pub provider: String,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -553,11 +574,12 @@ impl Config {
                 parse_model_formats(rules)?;
             }
         }
-        if self.routing.is_empty() {
+        if self.routing.is_empty() && self.models.is_empty() {
             return Err(ConfigError::Validation(
                 "no routing rules configured".into(),
             ));
         }
+        self.validate_models()?;
         for (i, r) in self.routing.iter().enumerate() {
             let primary = self
                 .providers
@@ -588,6 +610,57 @@ impl Config {
                 if fallback.mode == ProviderMode::Disabled {
                     return Err(ConfigError::Validation(format!(
                         "routing rule {i} fallback references disabled provider '{fb}'"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Config {
+    fn validate_models(&self) -> Result<(), ConfigError> {
+        let mut names = std::collections::HashSet::new();
+        for m in &self.models {
+            if m.name.is_empty() || m.name.chars().any(char::is_whitespace) {
+                return Err(ConfigError::Validation(format!(
+                    "invalid model name {:?}: must be non-empty with no whitespace",
+                    m.name
+                )));
+            }
+            if !names.insert(m.name.as_str()) {
+                return Err(ConfigError::Validation(format!(
+                    "duplicate model name: {}",
+                    m.name
+                )));
+            }
+            if m.targets.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "model '{}' has no targets",
+                    m.name
+                )));
+            }
+            for (i, t) in m.targets.iter().enumerate() {
+                if t.model.trim().is_empty() {
+                    return Err(ConfigError::Validation(format!(
+                        "model '{}' target {i} has no upstream model",
+                        m.name
+                    )));
+                }
+                let provider = self
+                    .providers
+                    .iter()
+                    .find(|p| p.name == t.provider)
+                    .ok_or_else(|| {
+                        ConfigError::Validation(format!(
+                            "model '{}' references unknown provider '{}'",
+                            m.name, t.provider
+                        ))
+                    })?;
+                if provider.mode == ProviderMode::Disabled {
+                    return Err(ConfigError::Validation(format!(
+                        "model '{}' references disabled provider '{}'",
+                        m.name, t.provider
                     )));
                 }
             }
@@ -868,6 +941,7 @@ mod tests {
             }],
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         assert!(
             cfg.validate().is_ok(),
@@ -907,6 +981,7 @@ mod tests {
             }],
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         let err = cfg.validate().unwrap_err();
         assert!(
@@ -963,6 +1038,7 @@ mod tests {
             }],
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         let err = cfg.validate().unwrap_err();
         assert!(
@@ -981,6 +1057,7 @@ mod tests {
             routing: vec![],
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         assert!(cfg.validate().is_err());
     }
@@ -1017,6 +1094,7 @@ mod tests {
             }],
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         let err = cfg.validate().unwrap_err();
         assert!(format!("{err}").contains("nonexistent"));
@@ -1071,6 +1149,7 @@ mod tests {
             }],
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         assert!(format!("{}", cfg.validate().unwrap_err()).contains("duplicate"));
     }
@@ -1107,6 +1186,7 @@ mod tests {
             }],
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         assert!(format!("{}", cfg.validate().unwrap_err()).contains("ghost"));
     }
@@ -1228,9 +1308,141 @@ mod tests {
             }],
             affinity: AffinityConfig::default(),
             quota: vec![],
+            models: vec![],
         };
         assert!(cfg.validate().is_ok());
         cfg.providers[0].model_formats = Some("glm-*=nope".into());
         assert!(cfg.validate().is_err());
+    }
+
+    fn alias_provider(name: &str, mode: ProviderMode) -> ProviderConfig {
+        ProviderConfig {
+            name: name.into(),
+            mode,
+            kind: ProviderKind::Zai,
+            auth: AuthConfig::default(),
+            anthropic_base_url: None,
+            openai_base_url: Some("https://example.test/v1".into()),
+            format_mode: FormatMode::Both,
+            thinking_level: ThinkingLevel::default(),
+            thinking_force: false,
+            thinking_mode: ThinkingMode::default(),
+            max_concurrent: None,
+            sanitize_empty_tools: false,
+            model_formats: None,
+        }
+    }
+
+    fn alias(name: &str, targets: &[(&str, &str)]) -> ModelAlias {
+        ModelAlias {
+            name: name.into(),
+            strategy: RoutingStrategy::Failover,
+            targets: targets
+                .iter()
+                .map(|(p, m)| ModelTarget {
+                    provider: (*p).into(),
+                    model: (*m).into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Providers `zai` (enabled), `off` (disabled), `parked` (monitor); no
+    /// routing rules, only the given aliases.
+    fn alias_cfg(models: Vec<ModelAlias>) -> Config {
+        Config {
+            port: 8787,
+            proxy_db: PathBuf::new(),
+            pricing_db: PathBuf::new(),
+            providers: vec![
+                alias_provider("zai", ProviderMode::Enabled),
+                alias_provider("off", ProviderMode::Disabled),
+                alias_provider("parked", ProviderMode::Monitor),
+            ],
+            routing: vec![],
+            affinity: AffinityConfig::default(),
+            quota: vec![],
+            models,
+        }
+    }
+
+    fn alias_err(models: Vec<ModelAlias>) -> String {
+        alias_cfg(models).validate().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn models_only_config_is_valid() {
+        assert!(
+            alias_cfg(vec![alias("smart", &[("zai", "glm-5")])])
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            alias_cfg(vec![alias("smart", &[("parked", "glm-5")])])
+                .validate()
+                .is_ok(),
+            "monitor targets are dropped at build time, like routing rules"
+        );
+    }
+
+    #[test]
+    fn config_without_rules_or_aliases_is_rejected() {
+        assert!(alias_err(vec![]).contains("no routing rules"));
+    }
+
+    #[test]
+    fn alias_with_unknown_provider_rejected() {
+        let err = alias_err(vec![alias("smart", &[("ghost", "glm-5")])]);
+        assert!(
+            err.contains("model 'smart' references unknown provider 'ghost'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn alias_with_disabled_provider_rejected() {
+        let err = alias_err(vec![alias("smart", &[("off", "glm-5")])]);
+        assert!(
+            err.contains("model 'smart' references disabled provider 'off'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn duplicate_alias_rejected() {
+        let err = alias_err(vec![
+            alias("smart", &[("zai", "glm-5")]),
+            alias("smart", &[("zai", "glm-4")]),
+        ]);
+        assert!(err.contains("duplicate model name: smart"), "{err}");
+    }
+
+    #[test]
+    fn alias_name_with_whitespace_rejected() {
+        for bad in ["", " ", "my model", "smart\t"] {
+            let err = alias_err(vec![alias(bad, &[("zai", "glm-5")])]);
+            assert!(err.contains("invalid model name"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn alias_without_targets_rejected() {
+        let err = alias_err(vec![alias("smart", &[])]);
+        assert!(err.contains("model 'smart' has no targets"), "{err}");
+    }
+
+    #[test]
+    fn alias_target_without_model_rejected() {
+        let err = alias_err(vec![alias("smart", &[("zai", " ")])]);
+        assert!(
+            err.contains("model 'smart' target 0 has no upstream model"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn models_default_to_empty_when_absent_from_json() {
+        let cfg: Config = serde_json::from_str(r#"{"providers":[]}"#).unwrap();
+        assert!(cfg.models.is_empty());
     }
 }

@@ -112,6 +112,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
         routing: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
+        models: vec![],
     }));
     let oauth_sessions = Arc::new(OAuthSessionStore::new());
     let http = reqwest::Client::new();
@@ -486,6 +487,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         }],
         affinity: Default::default(),
         quota: Vec::new(),
+        models: vec![],
     };
 
     let nanos = std::time::SystemTime::now()

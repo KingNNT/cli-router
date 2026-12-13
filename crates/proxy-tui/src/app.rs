@@ -997,7 +997,7 @@ impl RoutingFormModal {
             available_providers,
             fallback,
             fallback_cursor: 0,
-            strategy: rule.strategy.clone(),
+            strategy: rule.strategy,
             priority: rule.priority.map(|p| p.to_string()).unwrap_or_default(),
             error: None,
         }

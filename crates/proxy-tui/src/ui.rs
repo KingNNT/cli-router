@@ -1860,6 +1860,7 @@ mod tests {
             },
             proxy_db: None,
             pricing_db: None,
+            models: vec![],
         }
     }
 

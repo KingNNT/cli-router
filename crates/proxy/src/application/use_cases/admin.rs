@@ -15,8 +15,9 @@ use crate::domain::RequestRow;
 use axum::http::HeaderMap;
 use bytes::Bytes;
 use proxy_admin_api::{
-    AffinityPayload, AuthPayload, ConfigPayload, MatchPayload, ModelBreakdownItemDto,
-    ProviderPayload, ProviderUpdateRequest, QuotaPayload, QuotaSectionPayload, RecentRequestItem,
+    AffinityPayload, AuthPayload, ConfigPayload, MatchPayload, ModelAliasPayload,
+    ModelBreakdownItemDto, ModelTargetPayload, ModelsSectionPayload, ProviderPayload,
+    ProviderUpdateRequest, QuotaPayload, QuotaSectionPayload, RecentRequestItem,
     RecentRequestsResponse, RoutingRulePayload, RoutingSectionPayload, SettingsPayload,
     StatusResponse, TestProviderResponse,
 };
@@ -288,6 +289,7 @@ pub enum ConfigPatch {
     DeleteProvider(String),
     Routing(RoutingSectionPayload),
     Quota(QuotaSectionPayload),
+    Models(ModelsSectionPayload),
     Settings(SettingsPayload),
 }
 
@@ -386,6 +388,16 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
                     "provider '{name}' is referenced by quota rule {i}"
                 )));
             }
+            if let Some(m) = payload
+                .models
+                .iter()
+                .find(|m| m.targets.iter().any(|t| t.provider == name))
+            {
+                return Err(ProxyError::BadRequest(format!(
+                    "provider '{name}' is referenced by model '{}'",
+                    m.name
+                )));
+            }
             payload.providers.remove(idx);
         }
         ConfigPatch::Routing(section) => {
@@ -394,6 +406,9 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
         }
         ConfigPatch::Quota(section) => {
             payload.quota = section.quota;
+        }
+        ConfigPatch::Models(section) => {
+            payload.models = section.models;
         }
         ConfigPatch::Settings(settings) => {
             payload.port = settings.port;
@@ -1026,6 +1041,22 @@ fn config_to_payload(c: &Config) -> ConfigPayload {
         },
         proxy_db: c.proxy_db.to_str().map(|s| s.to_owned()),
         pricing_db: c.pricing_db.to_str().map(|s| s.to_owned()),
+        models: c
+            .models
+            .iter()
+            .map(|m| ModelAliasPayload {
+                name: m.name.clone(),
+                strategy: strategy_to_payload(m.strategy),
+                targets: m
+                    .targets
+                    .iter()
+                    .map(|t| ModelTargetPayload {
+                        provider: t.provider.clone(),
+                        model: t.model.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -1163,6 +1194,22 @@ fn payload_to_config(
             headers: p.affinity.headers,
         },
         quota,
+        models: p
+            .models
+            .into_iter()
+            .map(|m| crate::config::ModelAlias {
+                name: m.name.trim().to_string(),
+                strategy: payload_to_strategy(m.strategy),
+                targets: m
+                    .targets
+                    .into_iter()
+                    .map(|t| crate::config::ModelTarget {
+                        provider: t.provider,
+                        model: t.model.trim().to_string(),
+                    })
+                    .collect(),
+            })
+            .collect(),
     })
 }
 
@@ -1547,6 +1594,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
+            models: vec![],
         }));
         let uc = GetStatus::new(stub(), 1_000, cfg, false);
         let s = uc.execute().unwrap();
@@ -1567,6 +1615,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
+            models: vec![],
         }));
         let uc = GetStatus::new(stub(), 1_000, cfg, true);
         let s = uc.execute().unwrap();
@@ -1616,6 +1665,7 @@ mod tests {
             }],
             affinity: Default::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         let payload = config_to_payload(&cfg);
         assert_eq!(payload.port, 8787);
@@ -1654,6 +1704,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
         }
     }
 
@@ -1814,6 +1865,7 @@ mod tests {
             routing: vec![],
             affinity: AffinityConfig::default(),
             quota: vec![],
+            models: vec![],
         };
 
         let payload = config_to_payload(&cfg);
@@ -1859,6 +1911,7 @@ mod tests {
             routing: vec![],
             affinity: AffinityConfig::default(),
             quota: vec![],
+            models: vec![],
         };
 
         let payload = config_to_payload(&cfg);
@@ -1899,6 +1952,7 @@ mod tests {
             affinity: AffinityPayload::default(),
             proxy_db: None,
             pricing_db: None,
+            models: vec![],
         };
         let existing = Config {
             port: 8787,
@@ -1908,6 +1962,7 @@ mod tests {
             routing: vec![],
             affinity: AffinityConfig::default(),
             quota: Vec::new(),
+            models: vec![],
         };
 
         let err = payload_to_config(p, PathBuf::new(), PathBuf::new(), &existing).unwrap_err();
@@ -1961,6 +2016,7 @@ mod tests {
             },
             proxy_db: None,
             pricing_db: None,
+            models: vec![],
         };
         let existing = Config {
             port: 8787,
@@ -1970,6 +2026,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
+            models: vec![],
         };
         let err = payload_to_config(p, PathBuf::new(), PathBuf::new(), &existing).unwrap_err();
         assert!(format!("{err}").contains("bogus"));
@@ -1994,6 +2051,7 @@ mod tests {
                 max_output_tokens: None,
                 warn_pct: 80,
             }],
+            models: vec![],
         };
         let payload = config_to_payload(&original);
         let roundtripped = payload_to_config(
@@ -2035,6 +2093,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
         };
         let payload = config_to_payload(&original);
         // A disabled provider with no routing references is a valid config.
@@ -2075,6 +2134,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
         };
         let payload = config_to_payload(&cfg);
         assert!(!payload.providers[0].enabled);
@@ -2103,6 +2163,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
         }
     }
 
@@ -2274,6 +2335,8 @@ mod tests {
 
     mod patch_config {
         use super::*;
+        use crate::config::RoutingStrategy;
+        use proxy_admin_api::RoutingStrategyPayload;
 
         struct CountingRepo {
             saves: std::sync::Mutex<Vec<Config>>,
@@ -2347,6 +2410,7 @@ mod tests {
                 }],
                 affinity: Default::default(),
                 quota: vec![],
+                models: vec![],
             };
             let http = reqwest::Client::new();
             let quota: Arc<dyn QuotaPort> = Arc::new(crate::adapters::quota::NoopQuota);
@@ -2647,6 +2711,80 @@ mod tests {
             assert_eq!(after.routing[0].r#match.model.as_deref(), Some("claude-*"));
             assert_eq!(after.routing[0].fallback, vec!["b".to_string()]);
             assert!(!after.affinity.enabled);
+        }
+
+        fn smart_alias(provider: &str) -> ModelAliasPayload {
+            ModelAliasPayload {
+                name: "smart".into(),
+                strategy: RoutingStrategyPayload::RoundRobin,
+                targets: vec![ModelTargetPayload {
+                    provider: provider.into(),
+                    model: "claude-sonnet-4".into(),
+                }],
+            }
+        }
+
+        #[test]
+        fn models_patch_replaces_models() {
+            let (config, repo, uc) = patch_fixture();
+            let out = uc
+                .execute(ConfigPatch::Models(ModelsSectionPayload {
+                    models: vec![smart_alias("b")],
+                }))
+                .unwrap();
+            assert_eq!(out.models, vec![smart_alias("b")]);
+            let cfg = config.read().unwrap();
+            assert_eq!(cfg.models.len(), 1);
+            assert_eq!(cfg.models[0].strategy, RoutingStrategy::RoundRobin);
+            assert_eq!(cfg.models[0].targets[0].provider, "b");
+            assert_eq!(repo.save_count(), 1);
+        }
+
+        #[test]
+        fn models_patch_with_unknown_provider_is_rejected() {
+            let (config, repo, uc) = patch_fixture();
+            let err = uc
+                .execute(ConfigPatch::Models(ModelsSectionPayload {
+                    models: vec![smart_alias("ghost")],
+                }))
+                .unwrap_err();
+            assert!(bad_request(err).contains("unknown provider 'ghost'"));
+            assert!(config.read().unwrap().models.is_empty());
+            assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn delete_provider_referenced_by_alias_is_rejected() {
+            let (config, repo, uc) = patch_fixture();
+            uc.execute(ConfigPatch::Models(ModelsSectionPayload {
+                models: vec![smart_alias("b")],
+            }))
+            .unwrap();
+            let err = uc
+                .execute(ConfigPatch::DeleteProvider("b".into()))
+                .unwrap_err();
+            let msg = bad_request(err);
+            assert!(msg.contains("referenced by model 'smart'"), "{msg}");
+            assert_eq!(config.read().unwrap().providers.len(), 2);
+            assert_eq!(repo.save_count(), 1);
+        }
+
+        #[test]
+        fn config_put_round_trips_models() {
+            let (config, _repo, uc) = patch_fixture();
+            uc.execute(ConfigPatch::Models(ModelsSectionPayload {
+                models: vec![smart_alias("a")],
+            }))
+            .unwrap();
+            let payload = snapshot(&config);
+            let back = payload_to_config(
+                payload.clone(),
+                PathBuf::from("/tmp/p"),
+                PathBuf::from("/tmp/q"),
+                &config.read().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(back.models, config.read().unwrap().models);
         }
 
         #[test]

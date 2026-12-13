@@ -1679,7 +1679,7 @@ fn handle_routing_form_key(
                 },
                 provider: provider_name,
                 fallback: m.fallback.clone(),
-                strategy: m.strategy.clone(),
+                strategy: m.strategy,
                 priority: m.priority.trim().parse::<u32>().ok(),
             };
 
@@ -2062,6 +2062,7 @@ mod modal_key_tests {
             affinity: AffinityPayload::default(),
             proxy_db: None,
             pricing_db: None,
+            models: vec![],
         }));
         state
     }
@@ -2154,6 +2155,7 @@ mod modal_key_tests {
             affinity: AffinityPayload::default(),
             proxy_db: None,
             pricing_db: None,
+            models: vec![],
         }));
         state
     }
@@ -2805,6 +2807,7 @@ mod modal_key_tests {
             affinity: AffinityPayload::default(),
             proxy_db: None,
             pricing_db: None,
+            models: vec![],
         }));
         state.routing_selected = 0;
 

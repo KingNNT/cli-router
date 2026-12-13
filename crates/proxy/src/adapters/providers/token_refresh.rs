@@ -397,6 +397,7 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
         }
     }
 

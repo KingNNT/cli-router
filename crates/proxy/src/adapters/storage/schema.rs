@@ -18,6 +18,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (13, MIGRATION_V13),
     (14, MIGRATION_V14),
     (15, MIGRATION_V15),
+    (16, MIGRATION_V16),
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -251,6 +252,16 @@ UPDATE providers SET mode = 'disabled' WHERE enabled = 0;
 /// (aliases, `provider/model` namespaces).
 const MIGRATION_V15: &str = r#"
 ALTER TABLE requests ADD COLUMN upstream_model TEXT;
+"#;
+
+/// Model aliases: `targets` is a JSON array of `{provider, model}`.
+const MIGRATION_V16: &str = r#"
+CREATE TABLE IF NOT EXISTS model_aliases (
+    position INTEGER NOT NULL,
+    name     TEXT NOT NULL UNIQUE,
+    strategy TEXT NOT NULL DEFAULT 'failover',
+    targets  TEXT NOT NULL
+);
 "#;
 
 pub fn ensure_current(conn: &Connection) -> Result<(), Error> {
@@ -657,6 +668,22 @@ mod tests {
             force, 0,
             "force defaults off so existing behaviour is preserved"
         );
+    }
+
+    #[test]
+    fn v16_creates_model_aliases() {
+        let conn = open_in_memory();
+        ensure_current(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO model_aliases (position, name, strategy, targets) VALUES (0, 'smart', 'failover', '[]')",
+            [],
+        )
+        .unwrap();
+        let dup = conn.execute(
+            "INSERT INTO model_aliases (position, name, strategy, targets) VALUES (1, 'smart', 'failover', '[]')",
+            [],
+        );
+        assert!(dup.is_err(), "alias names are unique");
     }
 
     #[test]

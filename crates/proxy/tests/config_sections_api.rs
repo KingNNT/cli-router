@@ -31,6 +31,7 @@ async fn start() -> String {
         routing: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
+        models: vec![],
     }));
     let http = reqwest::Client::new();
     let stub: Arc<dyn Provider> = Arc::new(UpstreamProvider::new(
@@ -223,6 +224,40 @@ async fn update_provider_with_keep_stored_auth_preserves_secret() {
         AuthPayload::ApiKey { value } => assert_eq!(value, "sk-1"),
         other => panic!("unexpected auth: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn put_models_updates_config() {
+    let base = start().await;
+    let c = reqwest::Client::new();
+    let body = json!({"models": [{
+        "name": "smart",
+        "strategy": "round_robin",
+        "targets": [{"provider": "base", "model": "claude-sonnet-4"}]
+    }]});
+    let r = c
+        .put(format!("{base}/admin/models"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let text = r.text().await.unwrap();
+    assert_eq!(status, 200, "{text}");
+    let cfg = get_config(&base).await;
+    assert_eq!(cfg.models.len(), 1);
+    assert_eq!(cfg.models[0].name, "smart");
+    assert_eq!(cfg.models[0].targets[0].model, "claude-sonnet-4");
+
+    let bad = json!({"models": [{"name": "x", "targets": [{"provider": "ghost", "model": "m"}]}]});
+    let r = c
+        .put(format!("{base}/admin/models"))
+        .json(&bad)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+    assert!(r.text().await.unwrap().contains("unknown provider 'ghost'"));
 }
 
 #[tokio::test]

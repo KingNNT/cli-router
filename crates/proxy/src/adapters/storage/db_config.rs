@@ -6,9 +6,9 @@ use rusqlite::Connection;
 
 use crate::application::ports::ConfigRepository;
 use crate::config::{
-    AffinityConfig, AuthConfig, Config, ConfigError, FormatMode, MatchSpec, ProviderConfig,
-    ProviderKind, ProviderMode, QuotaRule, RoutingRule, RoutingStrategy, ThinkingLevel,
-    ThinkingMode,
+    AffinityConfig, AuthConfig, Config, ConfigError, FormatMode, MatchSpec, ModelAlias,
+    ProviderConfig, ProviderKind, ProviderMode, QuotaRule, RoutingRule, RoutingStrategy,
+    ThinkingLevel, ThinkingMode,
 };
 
 /// Convert rusqlite errors into ConfigError::Validation.
@@ -62,6 +62,7 @@ impl ConfigRepository for DbConfigRepository {
         let providers = load_providers(&conn)?;
         let routing = load_routing(&conn)?;
         let quota = load_quota(&conn)?;
+        let models = load_models(&conn)?;
 
         Ok(Config {
             port,
@@ -71,6 +72,7 @@ impl ConfigRepository for DbConfigRepository {
             routing,
             affinity,
             quota,
+            models,
         })
     }
 
@@ -193,6 +195,29 @@ impl ConfigRepository for DbConfigRepository {
             }
         }
 
+        // Save model aliases
+        {
+            tx.execute("DELETE FROM model_aliases", [])
+                .map_err(db_err)?;
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO model_aliases (position, name, strategy, targets)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(db_err)?;
+            for (i, m) in config.models.iter().enumerate() {
+                let targets = serde_json::to_string(&m.targets)
+                    .map_err(|e| ConfigError::Validation(e.to_string()))?;
+                stmt.execute(rusqlite::params![
+                    i as i64,
+                    m.name,
+                    strategy_to_str(m.strategy),
+                    targets,
+                ])
+                .map_err(db_err)?;
+            }
+        }
+
         tx.commit().map_err(db_err)?;
         Ok(())
     }
@@ -295,6 +320,33 @@ fn load_routing(conn: &Connection) -> Result<Vec<RoutingRule>, ConfigError> {
         })
         .map_err(db_err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+}
+
+fn load_models(conn: &Connection) -> Result<Vec<ModelAlias>, ConfigError> {
+    let mut stmt = conn
+        .prepare("SELECT name, strategy, targets FROM model_aliases ORDER BY position")
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(db_err)?;
+    rows.map(|r| {
+        let (name, strategy, targets) = r.map_err(db_err)?;
+        let targets = serde_json::from_str(&targets).map_err(|e| {
+            ConfigError::Validation(format!("model '{name}': invalid stored targets: {e}"))
+        })?;
+        Ok(ModelAlias {
+            name,
+            strategy: parse_strategy(&strategy),
+            targets,
+        })
+    })
+    .collect()
 }
 
 fn load_quota(conn: &Connection) -> Result<Vec<QuotaRule>, ConfigError> {
@@ -476,6 +528,7 @@ mod tests {
         assert!(cfg.providers.is_empty());
         assert!(cfg.routing.is_empty());
         assert!(cfg.quota.is_empty());
+        assert!(cfg.models.is_empty());
         assert!(cfg.affinity.enabled);
     }
 
@@ -540,6 +593,43 @@ mod tests {
         assert_eq!(loaded.routing[0].fallback, vec!["fallback"]);
         assert_eq!(loaded.quota.len(), 1);
         assert_eq!(loaded.quota[0].max_requests, Some(100));
+    }
+
+    #[test]
+    fn model_aliases_round_trip() {
+        use crate::config::{ModelAlias, ModelTarget};
+        let repo = test_repo();
+        let mut cfg = repo.load().unwrap();
+        cfg.models = vec![
+            ModelAlias {
+                name: "smart".into(),
+                strategy: RoutingStrategy::RoundRobin,
+                targets: vec![
+                    ModelTarget {
+                        provider: "zai".into(),
+                        model: "glm-5".into(),
+                    },
+                    ModelTarget {
+                        provider: "deepseek".into(),
+                        model: "deepseek-chat".into(),
+                    },
+                ],
+            },
+            ModelAlias {
+                name: "fast".into(),
+                strategy: RoutingStrategy::Failover,
+                targets: vec![ModelTarget {
+                    provider: "zai".into(),
+                    model: "glm-4.5-air".into(),
+                }],
+            },
+        ];
+        repo.save(&cfg).unwrap();
+        assert_eq!(repo.load().unwrap().models, cfg.models, "order preserved");
+
+        cfg.models.truncate(1);
+        repo.save(&cfg).unwrap();
+        assert_eq!(repo.load().unwrap().models, cfg.models, "save replaces");
     }
 
     #[test]
