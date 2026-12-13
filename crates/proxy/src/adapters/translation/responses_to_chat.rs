@@ -352,6 +352,311 @@ pub fn translate_response(chat: &[u8], requested_model: &str) -> Result<Vec<u8>,
     serde_json::to_vec(&body).map_err(|e| invalid("response", e.to_string()))
 }
 
+/// The output item currently being streamed.
+enum OpenItem {
+    Message {
+        id: String,
+        text: String,
+    },
+    Call {
+        /// Chat `tool_calls[].index` this item follows.
+        index: u64,
+        id: String,
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+}
+
+/// Turns chat completion chunks into Responses API stream events.
+///
+/// Items are emitted one at a time: text opens a message item, each new tool
+/// call index opens a `function_call` item, and opening an item closes the
+/// previous one.
+pub struct ResponsesStream {
+    response_id: String,
+    model: String,
+    created_at: u64,
+    seq: u64,
+    started: bool,
+    open: Option<OpenItem>,
+    /// Finished items, as they appear in the final response's `output`.
+    done: Vec<Value>,
+    finish_reason: Option<String>,
+    usage: Option<Value>,
+}
+
+impl ResponsesStream {
+    pub fn new(requested_model: &str) -> Self {
+        Self {
+            response_id: new_id("resp_"),
+            model: requested_model.to_string(),
+            created_at: 0,
+            seq: 0,
+            started: false,
+            open: None,
+            done: Vec::new(),
+            finish_reason: None,
+            usage: None,
+        }
+    }
+
+    fn frame(&mut self, kind: &str, mut data: Value) -> String {
+        data["type"] = json!(kind);
+        data["sequence_number"] = json!(self.seq);
+        self.seq += 1;
+        format!("event: {kind}\ndata: {data}\n\n")
+    }
+
+    fn snapshot(&self, status: &str, incomplete: Value, usage: Value) -> Value {
+        response_object(
+            &self.response_id,
+            self.created_at,
+            &self.model,
+            status,
+            incomplete,
+            self.done.clone(),
+            usage,
+        )
+    }
+
+    fn ensure_started(&mut self, out: &mut Vec<String>) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        let response = self.snapshot("in_progress", Value::Null, Value::Null);
+        out.push(self.frame("response.created", json!({"response": response})));
+        out.push(self.frame("response.in_progress", json!({"response": response})));
+    }
+
+    fn output_index(&self) -> usize {
+        self.done.len()
+    }
+
+    /// Close the open item (if any), emitting its `.done` events.
+    fn close_open(&mut self, out: &mut Vec<String>, status: &str) {
+        let Some(item) = self.open.take() else {
+            return;
+        };
+        let output_index = self.output_index();
+        let finished = match item {
+            OpenItem::Message { id, text } => {
+                let part = json!({"type": "output_text", "text": text, "annotations": []});
+                out.push(self.frame(
+                    "response.output_text.done",
+                    json!({"item_id": id, "output_index": output_index, "content_index": 0, "text": text}),
+                ));
+                out.push(self.frame(
+                    "response.content_part.done",
+                    json!({"item_id": id, "output_index": output_index, "content_index": 0, "part": part}),
+                ));
+                json!({"type": "message", "id": id, "role": "assistant", "status": status,
+                       "content": [part]})
+            }
+            OpenItem::Call {
+                id,
+                call_id,
+                name,
+                arguments,
+                ..
+            } => {
+                out.push(self.frame(
+                    "response.function_call_arguments.done",
+                    json!({"item_id": id, "output_index": output_index, "arguments": arguments}),
+                ));
+                json!({"type": "function_call", "id": id, "call_id": call_id, "name": name,
+                       "arguments": arguments, "status": "completed"})
+            }
+        };
+        out.push(self.frame(
+            "response.output_item.done",
+            json!({"output_index": output_index, "item": finished}),
+        ));
+        self.done.push(finished);
+    }
+
+    fn push_text(&mut self, text: &str, out: &mut Vec<String>) {
+        if !matches!(self.open, Some(OpenItem::Message { .. })) {
+            self.close_open(out, "completed");
+            let id = new_id("msg_");
+            let output_index = self.output_index();
+            out.push(self.frame(
+                "response.output_item.added",
+                json!({"output_index": output_index, "item": {"type": "message", "id": id,
+                       "role": "assistant", "status": "in_progress", "content": []}}),
+            ));
+            out.push(self.frame(
+                "response.content_part.added",
+                json!({"item_id": id, "output_index": output_index, "content_index": 0,
+                       "part": {"type": "output_text", "text": "", "annotations": []}}),
+            ));
+            self.open = Some(OpenItem::Message {
+                id,
+                text: String::new(),
+            });
+        }
+        let output_index = self.output_index();
+        let Some(OpenItem::Message { id, text: acc }) = &mut self.open else {
+            unreachable!("a message item was just opened");
+        };
+        acc.push_str(text);
+        let id = id.clone();
+        out.push(self.frame(
+            "response.output_text.delta",
+            json!({"item_id": id, "output_index": output_index, "content_index": 0, "delta": text}),
+        ));
+    }
+
+    fn push_tool_call(&mut self, call: &Value, out: &mut Vec<String>) {
+        let index = call["index"].as_u64().unwrap_or(0);
+        let same = matches!(&self.open, Some(OpenItem::Call { index: i, .. }) if *i == index);
+        if !same {
+            self.close_open(out, "completed");
+            let id = new_id("fc_");
+            let call_id = call["id"].as_str().unwrap_or_default().to_string();
+            let name = call["function"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let output_index = self.output_index();
+            out.push(self.frame(
+                "response.output_item.added",
+                json!({"output_index": output_index, "item": {"type": "function_call", "id": id,
+                       "call_id": call_id, "name": name, "arguments": "", "status": "in_progress"}}),
+            ));
+            self.open = Some(OpenItem::Call {
+                index,
+                id,
+                call_id,
+                name,
+                arguments: String::new(),
+            });
+        }
+        let delta = call["function"]["arguments"].as_str().unwrap_or_default();
+        if delta.is_empty() {
+            return;
+        }
+        let output_index = self.output_index();
+        let Some(OpenItem::Call { id, arguments, .. }) = &mut self.open else {
+            unreachable!("a call item is open");
+        };
+        arguments.push_str(delta);
+        let id = id.clone();
+        out.push(self.frame(
+            "response.function_call_arguments.delta",
+            json!({"item_id": id, "output_index": output_index, "delta": delta}),
+        ));
+    }
+
+    /// Feed one parsed chat chunk; returns SSE frames to emit.
+    pub fn feed_chunk(&mut self, chunk: &Value) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.started
+            && let Some(created) = chunk["created"].as_u64()
+        {
+            self.created_at = created;
+        }
+        self.ensure_started(&mut out);
+        if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
+            self.usage = Some(usage.clone());
+        }
+        let Some(choice) = chunk["choices"].get(0) else {
+            return out;
+        };
+        let delta = &choice["delta"];
+        if let Some(text) = delta["content"].as_str().filter(|t| !t.is_empty()) {
+            self.push_text(text, &mut out);
+        }
+        for call in delta["tool_calls"].as_array().into_iter().flatten() {
+            self.push_tool_call(call, &mut out);
+        }
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            self.finish_reason = Some(reason.to_string());
+        }
+        out
+    }
+
+    /// The upstream ended; returns the closing SSE frames.
+    pub fn finish(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.ensure_started(&mut out);
+        let (status, incomplete) = completion_status(self.finish_reason.as_deref());
+        self.close_open(&mut out, status);
+        let usage = translate_usage(self.usage.as_ref());
+        let response = self.snapshot(status, incomplete, usage);
+        let kind = if status == "completed" {
+            "response.completed"
+        } else {
+            "response.incomplete"
+        };
+        out.push(self.frame(kind, json!({"response": response})));
+        out
+    }
+}
+
+/// Wrap a chat completions SSE stream so the client receives Responses events.
+pub fn wrap_chat_stream_as_responses(
+    upstream: crate::application::ports::BoxedByteStream,
+    requested_model: String,
+) -> crate::application::ports::BoxedByteStream {
+    use crate::application::ports::BoxedError;
+    use bytes::Bytes;
+    use futures::StreamExt;
+
+    let mut fsm = ResponsesStream::new(&requested_model);
+    // Bytes, not String: a chunk boundary may split a UTF-8 character.
+    let mut buf: Vec<u8> = Vec::new();
+    let mut done = false;
+    let terminated = upstream
+        .map(Some)
+        .chain(futures::stream::once(async { None }));
+    let translated = terminated.flat_map(move |chunk| {
+        let mut emit: Vec<Result<Bytes, BoxedError>> = Vec::new();
+        if done {
+            return futures::stream::iter(emit);
+        }
+        let push = |frames: Vec<String>, emit: &mut Vec<Result<Bytes, BoxedError>>| {
+            emit.extend(frames.into_iter().map(|f| Ok(Bytes::from(f))));
+        };
+        match chunk {
+            None => {
+                push(fsm.finish(), &mut emit);
+                done = true;
+            }
+            Some(Err(e)) => emit.push(Err(e)),
+            Some(Ok(bytes)) => {
+                buf.extend_from_slice(&bytes);
+                while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
+                    let frame: Vec<u8> = buf.drain(..end + 2).collect();
+                    let frame = String::from_utf8_lossy(&frame[..end]);
+                    let Some(data) = frame
+                        .lines()
+                        .find_map(|l| l.strip_prefix("data:").map(str::trim))
+                    else {
+                        continue;
+                    };
+                    if data == "[DONE]" {
+                        push(fsm.finish(), &mut emit);
+                        done = true;
+                        break;
+                    }
+                    match serde_json::from_str::<Value>(data) {
+                        Ok(v) => push(fsm.feed_chunk(&v), &mut emit),
+                        Err(e) => tracing::warn!(
+                            target: "translation",
+                            error = %e,
+                            "dropping unparseable chat chunk"
+                        ),
+                    }
+                }
+            }
+        }
+        futures::stream::iter(emit)
+    });
+    Box::pin(translated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +905,213 @@ mod tests {
         );
         assert_eq!(out["output"][0]["status"], "incomplete");
         assert_eq!(out["usage"], Value::Null);
+    }
+
+    /// Parse emitted SSE frames into `(event, data)` pairs.
+    fn events(frames: &[String]) -> Vec<(String, Value)> {
+        frames
+            .iter()
+            .map(|f| {
+                let mut ev = String::new();
+                let mut data = Value::Null;
+                for line in f.lines() {
+                    if let Some(e) = line.strip_prefix("event: ") {
+                        ev = e.to_string();
+                    } else if let Some(d) = line.strip_prefix("data: ") {
+                        data = serde_json::from_str(d).unwrap();
+                    }
+                }
+                assert!(
+                    f.ends_with("\n\n"),
+                    "frame must end with a blank line: {f:?}"
+                );
+                assert_eq!(data["type"], ev.as_str(), "event line matches data.type");
+                (ev, data)
+            })
+            .collect()
+    }
+
+    fn run(chunks: &[Value]) -> Vec<(String, Value)> {
+        let mut fsm = ResponsesStream::new("smart");
+        let mut frames = Vec::new();
+        for c in chunks {
+            frames.extend(fsm.feed_chunk(c));
+        }
+        frames.extend(fsm.finish());
+        events(&frames)
+    }
+
+    fn names(evs: &[(String, Value)]) -> Vec<&str> {
+        evs.iter().map(|(e, _)| e.as_str()).collect()
+    }
+
+    fn text_chunk(text: &str) -> Value {
+        json!({"id": "c", "created": 5, "model": "glm-5",
+               "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": null}]})
+    }
+
+    #[test]
+    fn text_stream_emits_the_responses_event_sequence() {
+        let evs = run(&[
+            json!({"id": "c", "created": 5, "choices": [{"index": 0, "delta": {"role": "assistant"}}]}),
+            text_chunk("Hel"),
+            text_chunk("lo"),
+            json!({"id": "c", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+            json!({"id": "c", "choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}}),
+        ]);
+        assert_eq!(
+            names(&evs),
+            vec![
+                "response.created",
+                "response.in_progress",
+                "response.output_item.added",
+                "response.content_part.added",
+                "response.output_text.delta",
+                "response.output_text.delta",
+                "response.output_text.done",
+                "response.content_part.done",
+                "response.output_item.done",
+                "response.completed",
+            ]
+        );
+        let seq: Vec<u64> = evs
+            .iter()
+            .map(|(_, d)| d["sequence_number"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seq, (0..evs.len() as u64).collect::<Vec<_>>());
+        assert_eq!(evs[0].1["response"]["status"], "in_progress");
+        assert_eq!(evs[0].1["response"]["model"], "smart");
+        assert_eq!(evs[4].1["delta"], "Hel");
+        assert_eq!(evs[6].1["text"], "Hello");
+        let done = &evs[9].1["response"];
+        assert_eq!(done["status"], "completed");
+        assert_eq!(done["output"][0]["content"][0]["text"], "Hello");
+        assert_eq!(done["output_text"], "Hello");
+        assert_eq!(done["usage"]["input_tokens"], 7);
+        assert_eq!(done["usage"]["total_tokens"], 9);
+        let item_id = evs[2].1["item"]["id"].as_str().unwrap();
+        assert_eq!(evs[4].1["item_id"], item_id);
+        assert_eq!(evs[0].1["response"]["id"], done["id"]);
+    }
+
+    #[test]
+    fn tool_call_stream_emits_function_call_items() {
+        let evs = run(&[
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": 0, "id": "call_1", "type": "function",
+                 "function": {"name": "get", "arguments": ""}}]}}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": 0, "function": {"arguments": "{\"a\""}}]}}]}),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": 0, "function": {"arguments": ":1}"}}]}}]}),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        ]);
+        assert_eq!(
+            names(&evs),
+            vec![
+                "response.created",
+                "response.in_progress",
+                "response.output_item.added",
+                "response.function_call_arguments.delta",
+                "response.function_call_arguments.delta",
+                "response.function_call_arguments.done",
+                "response.output_item.done",
+                "response.completed",
+            ]
+        );
+        assert_eq!(evs[2].1["item"]["type"], "function_call");
+        assert_eq!(evs[2].1["item"]["call_id"], "call_1");
+        assert_eq!(evs[2].1["item"]["name"], "get");
+        assert_eq!(evs[5].1["arguments"], "{\"a\":1}");
+        let item = &evs[7].1["response"]["output"][0];
+        assert_eq!(item["type"], "function_call");
+        assert_eq!(item["arguments"], "{\"a\":1}");
+        assert_eq!(item["status"], "completed");
+    }
+
+    #[test]
+    fn text_then_tool_call_closes_the_message_first() {
+        let evs = run(&[
+            text_chunk("checking"),
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": 0, "id": "c1", "function": {"name": "get", "arguments": "{}"}}]}}]}),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        ]);
+        let n = names(&evs);
+        let msg_done = n
+            .iter()
+            .position(|e| *e == "response.output_item.done")
+            .unwrap();
+        let fc_added = n
+            .iter()
+            .rposition(|e| *e == "response.output_item.added")
+            .unwrap();
+        assert!(msg_done < fc_added, "{n:?}");
+        assert_eq!(evs[fc_added].1["output_index"], 1);
+        let out = &evs.last().unwrap().1["response"]["output"];
+        assert_eq!(out.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn length_finish_ends_with_response_incomplete() {
+        let evs = run(&[
+            text_chunk("trunc"),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}),
+        ]);
+        let (name, data) = evs.last().unwrap();
+        assert_eq!(name, "response.incomplete");
+        assert_eq!(data["response"]["status"], "incomplete");
+        assert_eq!(
+            data["response"]["incomplete_details"]["reason"],
+            "max_output_tokens"
+        );
+    }
+
+    #[test]
+    fn empty_stream_still_completes() {
+        let evs = run(&[]);
+        assert_eq!(
+            names(&evs),
+            vec![
+                "response.created",
+                "response.in_progress",
+                "response.completed"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn wrapper_reassembles_frames_split_across_chunks() {
+        use futures::StreamExt;
+        let sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            text_chunk("héllo"),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        );
+        let bytes = sse.into_bytes();
+        // Split inside the multi-byte 'é' and mid-frame.
+        let cut = bytes.iter().position(|b| *b == 0xC3).unwrap() + 1;
+        let chunks: Vec<Result<bytes::Bytes, crate::application::ports::BoxedError>> = vec![
+            Ok(bytes::Bytes::copy_from_slice(&bytes[..cut])),
+            Ok(bytes::Bytes::copy_from_slice(&bytes[cut..])),
+        ];
+        let upstream: crate::application::ports::BoxedByteStream =
+            Box::pin(futures::stream::iter(chunks));
+        let out: Vec<String> = wrap_chat_stream_as_responses(upstream, "smart".into())
+            .map(|c| String::from_utf8(c.unwrap().to_vec()).unwrap())
+            .collect()
+            .await;
+        let evs = events(
+            &out.concat()
+                .split_inclusive("\n\n")
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        );
+        let delta = evs
+            .iter()
+            .find(|(e, _)| e == "response.output_text.delta")
+            .unwrap();
+        assert_eq!(delta.1["delta"], "héllo");
+        assert_eq!(evs.last().unwrap().0, "response.completed");
     }
 }

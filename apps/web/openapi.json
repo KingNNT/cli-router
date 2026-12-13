@@ -882,6 +882,38 @@
           }
         }
       }
+    },
+    "/v1/responses": {
+      "post": {
+        "tags": [
+          "Proxy"
+        ],
+        "operationId": "responses",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResponsesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Response object, or Responses API SSE events when `stream` is true"
+          },
+          "400": {
+            "description": "Bad request — invalid body or unsupported feature (e.g. previous_response_id)"
+          },
+          "429": {
+            "description": "Rate limited"
+          },
+          "502": {
+            "description": "Upstream provider error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2128,6 +2160,54 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ResponsesRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/responses` (OpenAI Responses API). Served by\ntranslation to Chat Completions; stored responses\n(`previous_response_id`) and non-function tools are not supported.",
+        "required": [
+          "model",
+          "input"
+        ],
+        "properties": {
+          "input": {
+            "description": "A user message string, or an array of input items (`message`,\n`function_call`, `function_call_output`)."
+          },
+          "instructions": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "System instructions."
+          },
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Maximum output tokens.",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string",
+            "description": "Model identifier or alias."
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Stream Responses API events."
+          },
+          "tools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {},
+            "description": "Function tools."
           }
         }
       },

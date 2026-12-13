@@ -5,13 +5,16 @@
 //! - `/v1/messages/count_tokens` → Anthropic Token Count API
 //! - `/v1/chat/completions` → OpenAI Chat Completions API
 //! - `/v1/models` → model list (OpenAI or Anthropic shape)
+//! - `/v1/responses` → OpenAI Responses API, translated to Chat Completions
 
 use crate::application::ports::ApiFormat;
 use crate::application::use_cases::{
     CountTokensInput, HandleMessages, HandleMessagesInput, HandleMessagesOutput, ListModels,
 };
 use crate::frameworks::error::ProxyError;
-use crate::frameworks::openapi::{AnthropicMessagesRequest, CountTokensRequest, OpenAIChatRequest};
+use crate::frameworks::openapi::{
+    AnthropicMessagesRequest, CountTokensRequest, OpenAIChatRequest, ResponsesRequest,
+};
 use crate::frameworks::stream::TeedStream;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -167,6 +170,84 @@ pub async fn chat_completions(
         } => {
             let teed = TeedStream::new(body, usage_parser, on_finish);
             build_response(status, headers, Body::from_stream(teed))
+        }
+    })
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/responses",
+    request_body = ResponsesRequest,
+    responses(
+        (status = 200, description = "Response object, or Responses API SSE events when `stream` is true"),
+        (status = 400, description = "Bad request — invalid body or unsupported feature (e.g. previous_response_id)"),
+        (status = 429, description = "Rate limited"),
+        (status = 502, description = "Upstream provider error"),
+    ),
+    tag = "Proxy"
+)]
+pub async fn responses(
+    State(use_case): State<Arc<HandleMessages>>,
+    req: Request,
+) -> Result<Response, ProxyError> {
+    use crate::adapters::translation::responses_to_chat;
+    let (parts, body) = req.into_parts();
+    let body_bytes = axum::body::to_bytes(body, BODY_LIMIT)
+        .await
+        .map_err(|e| ProxyError::BadRequest(format!("body read: {e}")))?;
+    let chat = responses_to_chat::translate_request(&body_bytes)?;
+    let model = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+        .ok()
+        .and_then(|v| v["model"].as_str().map(str::to_string))
+        .unwrap_or_default();
+
+    let output = use_case
+        .execute(HandleMessagesInput {
+            headers: parts.headers,
+            body: chat.into(),
+            api_format: ApiFormat::OpenAI,
+        })
+        .await?;
+
+    Ok(match output {
+        HandleMessagesOutput::Buffered {
+            status,
+            mut headers,
+            body,
+        } => {
+            // Errors pass through as the upstream sent them.
+            let body = if (200..300).contains(&status) {
+                headers.remove(axum::http::header::CONTENT_TYPE);
+                headers.insert(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static("application/json"),
+                );
+                responses_to_chat::translate_response(&body, &model)?.into()
+            } else {
+                body
+            };
+            build_response(status, headers, Body::from(body))
+        }
+        HandleMessagesOutput::Streaming {
+            status,
+            mut headers,
+            body,
+            usage_parser,
+            on_finish,
+        } => {
+            // Usage is parsed from the chat stream, before translation.
+            let teed: crate::application::ports::BoxedByteStream =
+                Box::pin(TeedStream::new(body, usage_parser, on_finish));
+            let stream = if (200..300).contains(&status) {
+                headers.insert(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static("text/event-stream"),
+                );
+                responses_to_chat::wrap_chat_stream_as_responses(teed, model)
+            } else {
+                teed
+            };
+            build_response(status, headers, Body::from_stream(stream))
         }
     })
 }

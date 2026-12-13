@@ -393,6 +393,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/responses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["responses"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -829,6 +845,31 @@ export interface components {
             items: components["schemas"]["RecentRequestItem"][];
             /** Format: int64 */
             total_count: number;
+        };
+        /**
+         * @description Request body for `POST /v1/responses` (OpenAI Responses API). Served by
+         *     translation to Chat Completions; stored responses
+         *     (`previous_response_id`) and non-function tools are not supported.
+         */
+        ResponsesRequest: {
+            /**
+             * @description A user message string, or an array of input items (`message`,
+             *     `function_call`, `function_call_output`).
+             */
+            input: unknown;
+            /** @description System instructions. */
+            instructions?: string | null;
+            /**
+             * Format: int32
+             * @description Maximum output tokens.
+             */
+            max_output_tokens?: number | null;
+            /** @description Model identifier or alias. */
+            model: string;
+            /** @description Stream Responses API events. */
+            stream?: boolean | null;
+            /** @description Function tools. */
+            tools?: unknown[] | null;
         };
         RoutingRulePayload: {
             fallback?: string[];
@@ -1754,6 +1795,49 @@ export interface operations {
         responses: {
             /** @description Model aliases and literal routing models, OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent) */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    responses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResponsesRequest"];
+            };
+        };
+        responses: {
+            /** @description Response object, or Responses API SSE events when `stream` is true */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad request — invalid body or unsupported feature (e.g. previous_response_id) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Upstream provider error */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

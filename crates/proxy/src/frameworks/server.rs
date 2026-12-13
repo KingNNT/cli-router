@@ -6,6 +6,7 @@
 //!   like Claude Code)
 //! - `POST /v1/chat/completions` — OpenAI-compatible data path
 //! - `GET /v1/models` — model names clients can request
+//! - `POST /v1/responses` — OpenAI Responses API (via Chat Completions)
 //! - `/admin/*` — control plane (status, config CRUD, recent requests, ping)
 //! - `/swagger-ui`, `/redoc`, `/api-docs` — interactive API docs
 //!
@@ -14,7 +15,9 @@
 
 use crate::application::use_cases::{HandleMessages, ListModels};
 use crate::frameworks::admin::{AdminState, build_admin_router};
-use crate::frameworks::handler::{chat_completions, count_tokens, list_models, messages};
+use crate::frameworks::handler::{
+    chat_completions, count_tokens, list_models, messages, responses,
+};
 use crate::frameworks::openapi::build_docs_app;
 use axum::{
     Router,
@@ -33,6 +36,7 @@ pub fn build_router(use_case: Arc<HandleMessages>, admin: AdminState) -> Router 
         .route("/v1/messages", post(messages))
         .route("/v1/messages/count_tokens", post(count_tokens))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/responses", post(responses))
         .with_state(use_case);
     let models = Router::new()
         .route("/v1/models", get(list_models))

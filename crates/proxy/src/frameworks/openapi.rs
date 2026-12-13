@@ -70,6 +70,30 @@ pub struct OpenAIChatMessage {
     pub content: serde_json::Value,
 }
 
+/// Request body for `POST /v1/responses` (OpenAI Responses API). Served by
+/// translation to Chat Completions; stored responses
+/// (`previous_response_id`) and non-function tools are not supported.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+pub struct ResponsesRequest {
+    /// Model identifier or alias.
+    pub model: String,
+    /// A user message string, or an array of input items (`message`,
+    /// `function_call`, `function_call_output`).
+    pub input: serde_json::Value,
+    /// System instructions.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// Maximum output tokens.
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+    /// Stream Responses API events.
+    #[serde(default)]
+    pub stream: Option<bool>,
+    /// Function tools.
+    #[serde(default)]
+    pub tools: Option<Vec<serde_json::Value>>,
+}
+
 /// Request body for `POST /v1/messages/count_tokens`.
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct CountTokensRequest {
@@ -104,6 +128,7 @@ pub struct CountTokensRequest {
         crate::frameworks::handler::count_tokens,
         crate::frameworks::handler::chat_completions,
         crate::frameworks::handler::list_models,
+        crate::frameworks::handler::responses,
         crate::frameworks::admin::status_handler,
         crate::frameworks::admin::get_config_handler,
         crate::frameworks::admin::provider_kinds_handler,
@@ -135,6 +160,7 @@ pub struct CountTokensRequest {
             OpenAIChatRequest,
             OpenAIChatMessage,
             CountTokensRequest,
+            ResponsesRequest,
             // Admin API schemas — all from proxy-admin-api
             proxy_admin_api::StatusResponse,
             proxy_admin_api::ConfigPayload,
