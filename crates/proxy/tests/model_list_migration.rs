@@ -218,6 +218,26 @@ fn v18_recopies_legacy_edits_made_after_v17_then_drops_the_tables() {
 }
 
 #[test]
+fn v18_fails_closed_on_malformed_alias_targets() {
+    let conn = prod_shaped_v16();
+    ensure_version(&conn, 17).unwrap();
+    conn.execute_batch(
+        "INSERT INTO model_aliases (position, name, strategy, targets)
+         VALUES (0, 'smart', 'failover', 'not json');",
+    )
+    .unwrap();
+
+    assert!(ensure_current(&conn).is_err(), "V18 must refuse bad data");
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 17, "failed V18 leaves the version untouched");
+    assert!(table_exists(&conn, "providers"), "legacy tables kept");
+    assert_eq!(count(&conn, "providers"), 8);
+}
+
+#[test]
 fn v18_is_a_noop_once_the_legacy_tables_are_gone() {
     let conn = prod_shaped_v16();
     ensure_current(&conn).unwrap();

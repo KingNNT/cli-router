@@ -340,6 +340,36 @@ async fn renaming_an_unused_credential_succeeds() {
 }
 
 #[tokio::test]
+async fn renaming_a_credential_onto_an_existing_name_returns_409() {
+    let base = start().await;
+    let c = reqwest::Client::new();
+    c.post(format!("{base}/admin/credentials"))
+        .json(&credential("p1", "sk-1"))
+        .send()
+        .await
+        .unwrap();
+    let r = c
+        .put(format!("{base}/admin/credentials/p1"))
+        .json(&CredentialUpdateRequest {
+            credential: credential("base", "sk-1"),
+            keep_stored_auth: false,
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 409);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "conflict");
+    let names: Vec<String> = get_config(&base)
+        .await
+        .credentials
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(names, ["base", "p1"], "nothing was renamed");
+}
+
+#[tokio::test]
 async fn put_models_replaces_the_model_list() {
     let base = start().await;
     let c = reqwest::Client::new();
