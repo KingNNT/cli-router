@@ -3,6 +3,8 @@ import { Button } from "@/components/ui/button";
 type SaveBarProps = {
   dirty: boolean;
   pending: boolean;
+  /** Blocks Save without hiding the bar, e.g. while data it needs is loading. */
+  saveDisabled?: boolean;
   onSave: () => void;
   onDiscard: () => void;
 };
@@ -11,7 +13,13 @@ type SaveBarProps = {
  * Save / Discard for a whole section, pinned to the bottom of the viewport.
  * Rendered only while there are unsaved changes (or a save is in flight).
  */
-export function SaveBar({ dirty, pending, onSave, onDiscard }: SaveBarProps) {
+export function SaveBar({
+  dirty,
+  pending,
+  saveDisabled = false,
+  onSave,
+  onDiscard,
+}: SaveBarProps) {
   if (!dirty && !pending) return null;
   return (
     <>
@@ -30,7 +38,7 @@ export function SaveBar({ dirty, pending, onSave, onDiscard }: SaveBarProps) {
         >
           Discard
         </Button>
-        <Button size="sm" disabled={pending} onClick={onSave}>
+        <Button size="sm" disabled={pending || saveDisabled} onClick={onSave}>
           {pending ? "Saving…" : "Save"}
         </Button>
       </section>

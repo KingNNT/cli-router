@@ -294,7 +294,9 @@ describe("Credentials screen", () => {
     const confirm = within(await screen.findByRole("alertdialog"));
     await user.click(confirm.getByRole("button", { name: "Delete" }));
 
-    expect(await confirm.findByRole("alert")).toHaveTextContent(
+    const alert = await confirm.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't delete");
+    expect(alert).toHaveTextContent(
       "used by model 'claude-*' target #1, quota rule #1",
     );
   });

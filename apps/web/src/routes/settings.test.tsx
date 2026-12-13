@@ -70,8 +70,7 @@ describe("Settings screen", () => {
     expect(screen.getByLabelText("Proxy database path")).toBeDisabled();
     expect(screen.getByLabelText("Pricing database path")).toBeDisabled();
 
-    // Nothing is editable, so Save is disabled and no request (no port
-    // change) can be sent.
+    // Nothing was edited, so there is no Save bar and no request is sent.
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(bodies).toHaveLength(0);
   });
@@ -87,7 +86,7 @@ describe("Settings screen", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("does not save an edit made before the status resolved to container-managed", async () => {
+  it("sends the original port and paths when a port edit predates the container-managed status", async () => {
     let managed = false;
     const user = userEvent.setup();
     const bodies: Settings[] = [];
@@ -117,7 +116,38 @@ describe("Settings screen", () => {
 
     await user.click(save());
 
-    expect(bodies).toHaveLength(0);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toEqual({
+      port: 8787,
+      proxy_db: "/data/proxy.db",
+      affinity: { enabled: true, headers: [] },
+      router: { num_retries: 0, request_timeout_secs: null },
+    });
+    expect(screen.queryByText(/Restart required/)).not.toBeInTheDocument();
+  });
+
+  it("saves affinity and retries when container-managed, keeping port and paths", async () => {
+    const { user, bodies } = setup(undefined, true);
+    const retries = await screen.findByLabelText("Retries");
+    await screen.findByText(/managed by the Docker setup/);
+    expect(retries).toBeEnabled();
+    expect(screen.getByLabelText("Port")).toBeDisabled();
+
+    await user.clear(retries);
+    await user.type(retries, "2");
+    await user.type(screen.getByLabelText("Affinity headers"), "x-session");
+    await user.click(save());
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toEqual({
+      port: 8787,
+      proxy_db: "/data/proxy.db",
+      affinity: { enabled: true, headers: ["x-session"] },
+      router: { num_retries: 2, request_timeout_secs: null },
+    });
+    expect(await screen.findByText("Settings saved")).toBeInTheDocument();
+    expect(screen.queryByText(/Restart required/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
 
   it("shows affinity and retry settings from the config", async () => {

@@ -239,6 +239,7 @@ export function AccountsScreen() {
         destructive
         pending={remove.isPending}
         error={remove.error}
+        errorTitle="Couldn't delete"
         onConfirm={confirmDelete}
       />
     </div>

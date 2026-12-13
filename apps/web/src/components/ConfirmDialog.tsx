@@ -21,6 +21,8 @@ type ConfirmDialogProps = {
   pending?: boolean;
   /** Shown inside the dialog, which stays open so the user can retry or cancel. */
   error?: unknown;
+  /** Heading of the error banner. */
+  errorTitle?: string;
   onConfirm: () => void;
 };
 
@@ -34,6 +36,7 @@ export function ConfirmDialog({
   destructive = false,
   pending = false,
   error,
+  errorTitle = "Not saved",
   onConfirm,
 }: ConfirmDialogProps) {
   return (
@@ -45,7 +48,7 @@ export function ConfirmDialog({
             <AlertDialogDescription>{description}</AlertDialogDescription>
           )}
         </AlertDialogHeader>
-        {error != null && <ErrorBanner error={error} title="Not saved" />}
+        {error != null && <ErrorBanner error={error} title={errorTitle} />}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
           <Button

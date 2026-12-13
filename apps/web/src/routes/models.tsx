@@ -169,6 +169,8 @@ export function ModelsScreen() {
       <SaveBar
         dirty={dirty}
         pending={update.isPending}
+        // Thinking levels are checked against the kinds, which must have loaded.
+        saveDisabled={!kindsQuery.data}
         onSave={save}
         onDiscard={discard}
       />

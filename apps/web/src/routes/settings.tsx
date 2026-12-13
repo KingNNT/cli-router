@@ -115,20 +115,30 @@ export function SettingsScreen() {
     draft && edit({ ...draft, ...patch });
 
   const save = () => {
-    if (managed) return;
     if (!draft || !server) return;
+    // Port and database paths are fixed by the Docker setup: send the server's
+    // values and take only affinity and router from the draft.
+    const sent: Draft = managed
+      ? {
+          ...draft,
+          port: server.port,
+          proxyDb: server.proxyDb,
+          pricingDb: server.pricingDb,
+        }
+      : draft;
     revealErrors();
     if (
-      portError(draft.port) ||
-      retriesError(draft.retries) ||
-      timeoutError(draft.timeout)
+      portError(sent.port) ||
+      retriesError(sent.retries) ||
+      timeoutError(sent.timeout)
     ) {
       return;
     }
-    const next = pendingRestart(server, draft);
-    update.mutate(toPayload(draft), {
+    const next = managed ? null : pendingRestart(server, sent);
+    if (managed) edit(sent);
+    update.mutate(toPayload(sent), {
       onSuccess: () => {
-        saved(draft);
+        saved(sent);
         setRestart(next);
         notifySaved("Settings");
       },

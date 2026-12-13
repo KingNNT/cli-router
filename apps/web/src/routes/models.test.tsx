@@ -54,13 +54,14 @@ const withModel: ConfigPayload = {
 function setup(
   current: ConfigPayload,
   put: (req: Request) => Response | Promise<Response> = () => json(current),
+  kindsResponse: () => Response | Promise<Response> = () =>
+    json<Schemas["CredentialKindsResponse"]>(kinds),
 ) {
   const user = userEvent.setup();
   const bodies: Section[] = [];
   const view = renderApp("/ui/models", {
     "GET /admin/config": () => json<ConfigPayload>(current),
-    "GET /admin/credential-kinds": () =>
-      json<Schemas["CredentialKindsResponse"]>(kinds),
+    "GET /admin/credential-kinds": kindsResponse,
     "PUT /admin/models": async (req) => {
       bodies.push((await req.clone().json()) as Section);
       return put(req);
@@ -97,6 +98,58 @@ describe("Models screen", () => {
       "OpenAI chat",
     );
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("treats a stored thinking_level of 'unset' as unchanged and sends null for it", async () => {
+    const { user, bodies } = setup({
+      ...withModel,
+      models: [
+        {
+          name: "plain",
+          targets: [
+            {
+              credential: "zai-coder",
+              model: "glm-5",
+              thinking_level: "unset",
+              thinking_force: false,
+            },
+          ],
+        },
+      ],
+    });
+    const name = await screen.findByLabelText("Name, model 1");
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+    await user.type(name, "2");
+    await user.click(save());
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].models[0]).toMatchObject({
+      name: "plain2",
+      targets: [{ credential: "zai-coder", thinking_level: null }],
+    });
+  });
+
+  it("keeps Save disabled until the credential kinds have loaded", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { user, bodies } = setup(withModel, undefined, async () => {
+      await gate;
+      return json<Schemas["CredentialKindsResponse"]>(kinds);
+    });
+    await user.type(await screen.findByLabelText("Name, model 1"), "2");
+    expect(save()).toBeDisabled();
+    expect(bodies).toHaveLength(0);
+
+    release();
+    await waitFor(() => expect(save()).toBeEnabled());
+    await user.click(save());
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(
+      screen.queryByText(/thinking level .* is not offered/),
+    ).not.toBeInTheDocument();
   });
 
   it("is reachable from the sidebar", async () => {
