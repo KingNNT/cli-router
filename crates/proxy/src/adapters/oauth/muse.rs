@@ -19,6 +19,9 @@ use thiserror::Error;
 
 pub const CLIENT_ID: &str = "1031625952748946";
 const API_VERSION: &str = "1.0.0";
+/// `auth.meta.com` answers requests without a `User-Agent` (reqwest sends
+/// none) with its HTML login page instead of JSON.
+const USER_AGENT: &str = concat!("cli-router/", env!("CARGO_PKG_VERSION"));
 const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const VERIFICATION_FALLBACK_URL: &str = "https://auth.meta.com/oauth/device/";
 const DEFAULT_FLOW_TTL: Duration = Duration::from_secs(15 * 60);
@@ -128,6 +131,7 @@ pub async fn start_device(
     let resp = http
         .post(&endpoints.device_authorization)
         .header("accept", "application/json")
+        .header("user-agent", USER_AGENT)
         .header("x-api-version", API_VERSION)
         .form(&[("client_id", CLIENT_ID)])
         .send()
@@ -177,6 +181,7 @@ pub async fn poll_token(
     let resp = http
         .post(&endpoints.device_token)
         .header("accept", "application/json")
+        .header("user-agent", USER_AGENT)
         .header("x-api-version", API_VERSION)
         .form(&[
             ("client_id", CLIENT_ID),
@@ -221,6 +226,7 @@ pub async fn mint_key(
     let resp = http
         .post(&endpoints.key)
         .header("accept", "application/json")
+        .header("user-agent", USER_AGENT)
         .header("x-api-version", API_VERSION)
         .bearer_auth(account_token)
         .json(&serde_json::json!({ "onboard": true }))
@@ -327,7 +333,7 @@ impl MuseSessionStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{body_string_contains, header, method, path};
+    use wiremock::matchers::{body_string_contains, header, header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const KEY: &str = "LLM|123456|abcDEF_ghi-jkl";
@@ -354,6 +360,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/device/authorization/"))
+            .and(header_exists("user-agent"))
             .and(header("x-api-version", "1.0.0"))
             .and(body_string_contains(format!("client_id={CLIENT_ID}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -416,6 +423,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/device/token/"))
+            .and(header_exists("user-agent"))
             .and(body_string_contains("device_code=dev-1"))
             .and(body_string_contains(
                 "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code",
@@ -467,6 +475,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/muse-code/key"))
+            .and(header_exists("user-agent"))
             .and(header("authorization", "Bearer acct"))
             .and(body_string_contains("\"onboard\":true"))
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
