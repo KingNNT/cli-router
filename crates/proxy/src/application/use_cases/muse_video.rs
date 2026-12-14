@@ -292,7 +292,7 @@ impl MuseVideoJobs {
         let mut resp = self
             .http
             .get(url)
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(15))
             .send()
             .await
             .map_err(|e| bad(format!("could not download first_frame: {e}")))?;

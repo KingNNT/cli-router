@@ -67,6 +67,15 @@ async function connect() {
   sock.onopen = async () => {
     connecting = false;
     backoffMs = 1000;
+    // The proxy failed any job that was running when the old connection
+    // dropped; stop it in the page so it does not block the next one.
+    if (currentJob) {
+      const stale = currentJob;
+      currentJob = null;
+      const tab = await liveTab();
+      if (tab) chrome.tabs.sendMessage(tab.id, { kind: "cancel_job", job: stale }).catch(() => {});
+      await setState({ job: null });
+    }
     const page = await pageState();
     sock.send(JSON.stringify({ type: "hello", version: VERSION, tab: page.tab }));
     await setState({ connection: "connected", tab: page.tab, error: null });
@@ -126,8 +135,18 @@ const waitComplete = (tabId, timeoutMs = 60_000) =>
     );
   });
 
+let opening = null;
+
 /** The extension's own muse.ai tab, in an unfocused window of its own. */
-async function ensureTab() {
+function ensureTab() {
+  // One window even when a job and the popup ask at the same moment.
+  opening ??= openTab().finally(() => {
+    opening = null;
+  });
+  return opening;
+}
+
+async function openTab() {
   const tab = await liveTab();
   if (tab) return tab.id;
   const win = await chrome.windows.create({

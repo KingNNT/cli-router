@@ -133,7 +133,7 @@
   };
 
   /** Watch the reply until a video is ready; returns its source URL. */
-  const waitForVideo = (job, base) => {
+  const waitForVideo = (job, base, timeoutMs) => {
     const ctx = {
       baseCount: base.agentCount,
       baseAtts: base.attachments.length,
@@ -189,7 +189,7 @@
       const url = D.pickVideoUrl(D.lastBubbleLinks(document));
       if (url) return { src: url, replyText: st.lastText };
       throw new JobFailure("no_video", "muse.ai replied without a video", st.lastText);
-    });
+    }, { timeoutMs });
   };
 
   const noteFrom = (text) => {
@@ -212,7 +212,11 @@
       if (spec.first_frame) await attachFirstFrame(spec.first_frame);
       await send(D.videoPrompt(spec));
       toProxy({ type: "progress", job, note: "prompt sent" });
-      const found = await waitForVideo(job, base);
+      // The proxy owns the real timeout; this backstop only frees the tab if
+      // the proxy's cancel never arrives (e.g. the connection dropped).
+      const backstop = (spec.timeout_ms || 900_000) * 1.5 + 2 * GRACE_MS;
+      const found = await waitForVideo(job, base, backstop);
+      if (!found) throw new JobFailure("timeout", "muse.ai did not deliver a video in time");
       await download(job, found.src, found.replyText);
     } catch (e) {
       const failure =
@@ -240,6 +244,12 @@
       });
     } else if (msg.kind === "run_job") {
       if (current) {
+        // A job the proxy has given up on (lost connection, replaced session)
+        // must not block the new one: cancel it; the worker retries shortly.
+        if (current.job !== msg.spec.job && !current.cancelled) {
+          current.cancelled = true;
+          document.querySelector(D.SEL.stopButton)?.click();
+        }
         reply({ accepted: false });
         return;
       }

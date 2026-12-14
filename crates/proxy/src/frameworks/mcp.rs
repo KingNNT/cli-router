@@ -149,6 +149,9 @@ async fn call_tool(
     let out = match name {
         "muse_generate_video" => {
             let a: GenerateArgs = args(arguments)?;
+            // One budget for the whole call (first-frame download included),
+            // so it stays under the MCP client's request timeout.
+            let began = std::time::Instant::now();
             let started = s
                 .jobs
                 .start(StartVideo {
@@ -159,7 +162,10 @@ async fn call_tool(
                 })
                 .await;
             match started {
-                Ok(job) => job_result(s.jobs.wait(&job.job_id, s.generate_wait).await, host),
+                Ok(job) => {
+                    let wait = s.generate_wait.saturating_sub(began.elapsed());
+                    job_result(s.jobs.wait(&job.job_id, wait).await, host)
+                }
                 Err(e) => tool_error(&e),
             }
         }
