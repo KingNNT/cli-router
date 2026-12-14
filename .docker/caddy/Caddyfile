@@ -47,6 +47,11 @@
     handle {
         reverse_proxy proxy:8787 {
             flush_interval -1
+            # The proxy copies client headers to the LLM upstreams; don't
+            # leak Docker-internal addressing to them.
+            header_up -X-Forwarded-For
+            header_up -X-Forwarded-Host
+            header_up -X-Forwarded-Proto
         }
     }
 }
