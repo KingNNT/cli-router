@@ -247,6 +247,24 @@ async fn namespace_does_not_resolve_for_a_monitor_credential() {
     assert_eq!(received(&parked).await.len(), 0);
 }
 
+// A wildcard naming a prefix that is not a credential still serves it.
+#[tokio::test]
+async fn slash_wildcard_serves_a_prefix_that_is_not_a_credential() {
+    let live = upstream().await;
+    let router = router(
+        &[credential("live", &live, ProviderMode::Enabled)],
+        &[entry("openrouter/*", vec![target("live", "*")])],
+    );
+
+    anthropic_request(router.as_ref(), "openrouter/claude-3")
+        .await
+        .unwrap();
+
+    let got = received(&live).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].1["model"], "openrouter/claude-3");
+}
+
 // An exact model name containing `/` wins over namespace resolution.
 #[tokio::test]
 async fn exact_name_with_a_slash_beats_namespace_resolution() {
