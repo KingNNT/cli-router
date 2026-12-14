@@ -13,6 +13,7 @@ A Rust workspace named **`cli-router`** with **3 binary apps** and **2 library c
 - **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI / web UI. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`); admin routes reject non-loopback `Host` headers with 403).
 - **`proxy-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config (Credentials tab; Models tab is read-only — edit models in the web UI), manage credentials, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
 - **`apps/web`** — Vite + React + TypeScript SPA (bun, TanStack Query/Router, shadcn/ui + Tailwind) for the proxy admin API. Not a Cargo crate: built to `apps/web/dist` and served by Caddy.
+- **`apps/muse-bridge-extension`** — Chrome MV3 extension (plain JS, loaded unpacked, no build step) that lets the proxy make muse.ai videos in the user's signed-in Chrome. Its service worker keeps a WebSocket to `/bridge/muse-web/ws` and owns a dedicated muse.ai tab; `dom.js` holds all muse.ai page knowledge. Tests: `bun test` in that folder.
 
 Shared libraries:
 - **`shared`** — domain types, ports, and pricing adapters used by both apps.
@@ -202,12 +203,16 @@ crates/
     │   │               muse (Meta device-code login → minted bearer key)
     │   ├── storage/    SqliteRequestLogRepository, DbConfigRepository
     │   │               (SQLite-backed config, single source of truth),
-    │   │               schema migrations
+    │   │               schema migrations, SqliteMuseBridgeStore (muse_bridge
+    │   │               table: bridge/MCP tokens, job timeout), FsVideoFiles
+    │   │               (muse-videos/ + muse-inputs/ next to proxy.db)
     │   ├── usage/      AnthropicSseParser
     │   ├── translation/  anthropic_to_openai (request/response/stream),
     │   │                 openai_to_anthropic (request/response/stream),
     │   │                 stream_wrap
-    │   └── quota/      quota enforcement
+    │   ├── quota/      quota enforcement
+    │   └── bridge/     BridgeHub (one Chrome extension session, FIFO render
+    │                   queue, chunk reassembly, timeouts) + wire protocol
     ├── config.rs        config types (ProviderKind: anthropic, zai, deepseek,
     │                   openai, codex, minimax, kimi, opencode_go, muse; AuthConfig: Passthrough, ApiKey,
     │                   Bearer, AnthropicOAuth, OpenAiOAuth, CodexAuto; CredentialConfig,
@@ -225,6 +230,13 @@ crates/
         │                   `/v1/responses`, `/v1/models`, `/metrics`, `/admin/*`), admin handler glue, openapi (utoipa spec,
         │                   Swagger UI, ReDoc), TeedStream, ProxyError IntoResponse,
         │                   host_guard (loopback Host check for /admin)
+        │                   muse_bridge + mcp: muse.ai video tools for Claude Desktop —
+        │                   `POST /mcp` (JSON-RPC, Bearer MCP token; tools muse_generate_video,
+        │                   muse_get_video, muse_list_videos, muse_cancel_video,
+        │                   muse_bridge_status), `GET /bridge/muse-web/ws` (extension,
+        │                   token + chrome-extension Origin), `GET /muse-videos/{name}`,
+        │                   `GET /admin/bridge/muse-web`, `POST …/tokens/rotate`,
+        │                   `PUT …/settings`; all behind the loopback Host guard
         │                   Config-editing admin routes (serialized under one write lock):
         │                   `POST /admin/credentials`, `PUT|DELETE /admin/credentials/{name}`
         │                   (409 when a model target or quota rule still names it, or on
@@ -338,6 +350,7 @@ Detailed conventions live in `.claude/rules/`:
 - **Model-list split (credentials + models)** — spec `docs/superpowers/specs/2026-12-13-model-list-split-design.md`, plan `docs/superpowers/plans/2026-12-13-model-list-split.md`; config reference `docs/specs/provider-config.md`.
 - **Proxy web UI** — spec `docs/superpowers/specs/2026-12-12-proxy-web-ui-design.md`, plan `docs/superpowers/plans/2026-12-12-proxy-web-ui.md`.
 - **Proxy in Docker** — spec `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`, plan `docs/superpowers/plans/2026-12-12-proxy-docker.md`.
+- **muse.ai video bridge** (MCP tools + Chrome extension) — spec `docs/superpowers/specs/2026-12-14-muse-web-bridge-design.md`, plan `docs/superpowers/plans/2026-12-14-muse-video-bridge.md`.
 - **LiteLLM-style gateway** (aliases, `/v1/models`, `/v1/responses`, retries/timeout, metrics) — spec `docs/superpowers/specs/2026-12-13-litellm-style-gateway-design.md`, plan `docs/superpowers/plans/2026-12-13-litellm-style-gateway.md`.
 
 Consult these for motivation before changing data shapes, ring boundaries, or proxy contracts.
