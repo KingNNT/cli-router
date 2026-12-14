@@ -34,6 +34,29 @@ describe("App shell", () => {
     );
   });
 
+  it("collapses and expands the sidebar from the edge arrow", async () => {
+    const user = userEvent.setup();
+    renderApp("/ui/settings", {
+      "GET /admin/config": () => json<ConfigPayload>(config),
+      "GET /admin/status": () => json({}),
+    });
+    const collapse = await screen.findByRole("button", {
+      name: "Collapse sidebar",
+    });
+    expect(collapse).toHaveAttribute("aria-expanded", "true");
+    await user.click(collapse);
+    const expand = screen.getByRole("button", { name: "Expand sidebar" });
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    expect(document.querySelector('[data-slot="sidebar"]')).toHaveAttribute(
+      "data-collapsible",
+      "icon",
+    );
+    await user.click(expand);
+    expect(
+      screen.getByRole("button", { name: "Collapse sidebar" }),
+    ).toBeInTheDocument();
+  });
+
   it("has no Routing link", async () => {
     renderApp("/ui/settings", {
       "GET /admin/config": () => json<ConfigPayload>(config),

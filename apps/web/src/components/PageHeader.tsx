@@ -2,10 +2,10 @@ import type { ReactNode } from "react";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 
-/** Sidebar toggle shown above page content (also opens the sheet on mobile). */
+/** Mobile-only bar that opens the sidebar sheet; desktop uses the edge arrow. */
 export function MobileHeader() {
   return (
-    <header className="flex h-12 items-center gap-2 border-b px-4 md:px-8">
+    <header className="flex h-12 items-center gap-2 border-b px-4 md:hidden">
       <SidebarTrigger aria-label="Toggle sidebar" />
       <Separator orientation="vertical" className="h-4" />
       <span className="text-muted-foreground text-sm">cli-router proxy</span>
