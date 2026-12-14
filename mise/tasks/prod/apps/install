@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Install the TUI binaries and start the prod Docker stack"
+#MISE alias="iall"
+
+set -euo pipefail
+
+echo "==> installing TUI binaries (proxy-tui + analysis)"
+mise run prod:apps:install-proxy-tui
+mise run prod:apps:install-analysis
+
+echo "==> starting the prod Docker stack"
+mise run prod:docker:up
+
+echo "All cli-router apps installed and the prod stack is up."

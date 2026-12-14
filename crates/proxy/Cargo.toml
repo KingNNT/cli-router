@@ -41,7 +41,6 @@ utoipa-swagger-ui = { workspace = true }
 utoipa-redoc = { workspace = true }
 clap = { version = "4.6.1", features = ["derive"] }
 parking_lot = "0.12.5"
-rust-embed = { workspace = true }
 
 [dev-dependencies]
 wiremock = { workspace = true }

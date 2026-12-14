@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#MISE description="Start the dev Docker stack (proxy + Caddy + Vite) against the dev DB"
+#MISE alias="ldu"
+
+set -euo pipefail
+
+ROOT_TASKS="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+cd "$PROJECT_ROOT"
+
+export_docker_env
+
+if ! docker info >/dev/null 2>&1; then
+    echo "error: Docker daemon is not reachable — start Docker Desktop first." >&2
+    exit 1
+fi
+
+DEV_DB="$HOME/.local/share/cli-router/dev/proxy.db"
+if [ ! -f "$DEV_DB" ]; then
+    echo "error: no dev DB at $DEV_DB. Run 'mise run dev:init' first." >&2
+    exit 1
+fi
+
+COMPOSE_FILE="$(compose_files dev)"
+export COMPOSE_FILE
+
+if host_port_in_use "${HOST_MACHINE_CADDY_PORT:-}" && ! stack_running cli-router-dev; then
+    echo "error: host port ${HOST_MACHINE_CADDY_PORT:-} is already in use and not by the cli-router-dev stack." >&2
+    exit 1
+fi
+
+docker compose up --build --renew-anon-volumes --wait -d
+
+if [ -n "${HOST_MACHINE_CADDY_PORT:-}" ] && [ "${HOST_MACHINE_CADDY_PORT:-}" != "false" ]; then
+    echo "dev stack up: http://127.0.0.1:$HOST_MACHINE_CADDY_PORT/ui/"
+else
+    echo "warning: the caddy port is not published (HOST_MACHINE_CADDY_PORT unset or false) — the UI and API are unreachable from the host." >&2
+fi

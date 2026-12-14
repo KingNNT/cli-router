@@ -1844,6 +1844,7 @@ mod tests {
             translations_completed: 7,
             translations_failed: 0,
             translation_directions,
+            managed_by_container: false,
         }
     }
 

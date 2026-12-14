@@ -4,3 +4,10 @@
 
 [tools]
 bun = "1"
+
+[env]
+# Host ports for the Docker stacks. The container ports are fixed
+# (Caddy 80, proxy 8787, Vite 5173); only the host port varies.
+# Override these in mise.local.toml (see mise.local.toml.example).
+HOST_MACHINE_CADDY_PORT = "8788"
+HOST_MACHINE_PROD_CADDY_PORT = "8787"

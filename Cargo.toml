@@ -25,7 +25,6 @@ async-trait = "0.1"
 bytes = "1"
 futures = "0.3"
 wiremock = "0.6"
-rust-embed = { version = "8", features = ["mime-guess"] }
 globset = "0.4"
 sha2 = "0.10"
 base64 = "0.22"

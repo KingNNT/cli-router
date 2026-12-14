@@ -6,7 +6,6 @@
 //!   like Claude Code)
 //! - `POST /v1/chat/completions` — OpenAI-compatible data path
 //! - `/admin/*` — control plane (status, config CRUD, recent requests, ping)
-//! - `/ui` — embedded web UI (SPA)
 //! - `/swagger-ui`, `/redoc`, `/api-docs` — interactive API docs
 //!
 //! Each group has its own state — `Arc<HandleMessages>` for the data path,
@@ -16,7 +15,6 @@ use crate::application::use_cases::HandleMessages;
 use crate::frameworks::admin::{AdminState, build_admin_router};
 use crate::frameworks::handler::{chat_completions, count_tokens, messages};
 use crate::frameworks::openapi::build_docs_app;
-use crate::frameworks::web_ui::build_web_ui_router;
 use axum::{Router, routing::post};
 use std::sync::Arc;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
@@ -34,7 +32,6 @@ pub fn build_router(use_case: Arc<HandleMessages>, admin: AdminState) -> Router 
         .with_state(use_case);
     data.merge(build_admin_router(admin))
         .merge(build_docs_app())
-        .merge(build_web_ui_router())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(id_layer)
         .layer(TraceLayer::new_for_http())

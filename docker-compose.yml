@@ -1,0 +1,38 @@
+name: cli-router
+
+services:
+  proxy:
+    build:
+      context: .
+      dockerfile: crates/proxy/Dockerfile
+      target: runner
+    environment:
+      HOME: ${HOME}
+      CLI_ROUTER_BIND: 0.0.0.0
+      CLI_ROUTER_PORT: "8787"
+      CLI_ROUTER_CONTAINER: "1"
+      TZ: ${TZ}
+      RUST_LOG: ${RUST_LOG:-info,proxy=debug}
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    volumes:
+      - ${HOME}/.local/share/cli-router:${HOME}/.local/share/cli-router
+      - ${HOME}/.codex:${HOME}/.codex
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-H", "Host: localhost", "http://127.0.0.1:8787/admin/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  caddy:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: runner
+    environment:
+      UI_MODE: static
+    depends_on:
+      proxy:
+        condition: service_healthy
+    restart: unless-stopped

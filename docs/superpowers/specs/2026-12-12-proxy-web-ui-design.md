@@ -93,6 +93,8 @@ Add one when a second appears (e.g. the `analysis` web UI). *(my call)*
 
 ### Serving (Rust side)
 
+Superseded by 2026-12-12-proxy-docker-design.md (Caddy serves /ui).
+
 - New module `crates/proxy/src/frameworks/web_ui.rs`, merged in
   `build_router` next to `build_docs_app()`.
 - Routes: `GET /ui` and `GET /ui/*path`. Existing file → serve it with the
@@ -207,6 +209,8 @@ Applied to every parity screen:
 - Light/dark following the OS.
 
 ### Dev & build workflow
+
+> Superseded by 2026-12-12-proxy-docker-design.md: the mise tasks named here (`dev:web`, `web:build`, `dev:proxy`, `prod:service:*`, `prod:apps:install-proxy`) were replaced by the Docker tasks.
 
 - `mise run dev:web` — Vite dev server, proxies `/admin` and
   `/api-docs` to the dev proxy port from `dev:paths`.

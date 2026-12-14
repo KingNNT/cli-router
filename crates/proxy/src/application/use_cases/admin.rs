@@ -30,6 +30,7 @@ pub struct GetStatus {
     read: Arc<dyn RequestLogReadPort>,
     started_at_ms: i64,
     config: Arc<RwLock<Config>>,
+    managed_by_container: bool,
 }
 
 impl GetStatus {
@@ -37,11 +38,13 @@ impl GetStatus {
         read: Arc<dyn RequestLogReadPort>,
         started_at_ms: i64,
         config: Arc<RwLock<Config>>,
+        managed_by_container: bool,
     ) -> Self {
         Self {
             read,
             started_at_ms,
             config,
+            managed_by_container,
         }
     }
 
@@ -66,6 +69,7 @@ impl GetStatus {
             translations_completed: translations.completed,
             translations_failed: translations.failed,
             translation_directions: translations.by_direction,
+            managed_by_container: self.managed_by_container,
         })
     }
 }
@@ -1543,13 +1547,29 @@ mod tests {
             affinity: Default::default(),
             quota: Vec::new(),
         }));
-        let uc = GetStatus::new(stub(), 1_000, cfg);
+        let uc = GetStatus::new(stub(), 1_000, cfg, false);
         let s = uc.execute().unwrap();
         assert_eq!(s.total_requests, 7);
         assert_eq!(s.requests_by_provider.get("anthropic"), Some(&4));
         assert_eq!(s.requests_by_status.get("completed"), Some(&6));
         assert_eq!(s.started_at_ms, 1_000);
         assert!(s.affinity.enabled); // default is enabled
+    }
+
+    #[test]
+    fn status_reports_container_flag() {
+        let cfg = Arc::new(RwLock::new(Config {
+            port: 8787,
+            proxy_db: PathBuf::from("/tmp/proxy.db"),
+            pricing_db: PathBuf::from("/tmp/pricing.db"),
+            providers: vec![],
+            routing: vec![],
+            affinity: Default::default(),
+            quota: Vec::new(),
+        }));
+        let uc = GetStatus::new(stub(), 1_000, cfg, true);
+        let s = uc.execute().unwrap();
+        assert!(s.managed_by_container);
     }
 
     #[test]

@@ -74,18 +74,22 @@ Release binaries: `target/release/cli-router-proxy`, `target/release/cli-router-
 
 ## Task runner
 
-The project uses [mise](https://mise.jdx.dev/) for development, install, and service tasks:
+The project uses [mise](https://mise.jdx.dev/) for development, install, and Docker tasks:
 
 ```bash
-mise run dev:proxy          # Run proxy in foreground against dev DB
-mise run dev:proxy-tui      # Run proxy-tui against dev proxy
-mise run dev:init           # Clone prod DB into dev
-mise run dev:reset          # Delete dev DBs and re-clone from prod
-mise run prod:apps:install  # Install all binaries into ~/.cargo/bin
-mise run prod:deploy        # Install binaries and register service
-mise run prod:service:status     # Show service status (LaunchAgent on macOS, systemd --user on Linux)
-mise run prod:service:logs       # Tail service logs (log files on macOS, journalctl on Linux)
+mise run local:docker:up     # Dev stack in Docker (dev DB, hot reload) — http://127.0.0.1:8788/ui/
+mise run local:docker:down   # Stop the dev stack
+mise run dev:proxy-tui       # Run proxy-tui against the dev proxy
+mise run dev:init            # Clone the prod DB into dev
+mise run dev:reset           # Delete dev DBs and re-clone from prod
+mise run prod:docker:up      # Start the prod stack (Caddy + proxy) — http://127.0.0.1:8787/ui/
+mise run prod:docker:status  # Show prod stack status
+mise run prod:docker:logs    # Tail prod stack logs
+mise run prod:apps:install   # Install proxy-tui and analysis into ~/.cargo/bin
+mise run prod:deploy         # Install the TUIs, then start the prod stack
 ```
+
+Migrating from the old LaunchAgent/systemd service: run `mise run prod:service:uninstall`, then `mise run prod:docker:up`.
 
 Run `mise tasks` for the full list.
 

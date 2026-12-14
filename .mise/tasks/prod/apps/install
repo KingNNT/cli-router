@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Install all cli-router binaries globally"
-#MISE alias="iall"
-#MISE depends=["prod:apps:install-proxy", "prod:apps:install-proxy-tui", "prod:apps:install-analysis"]
-
-set -euo pipefail
-
-echo "All cli-router binaries installed."

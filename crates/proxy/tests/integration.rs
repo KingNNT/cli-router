@@ -135,7 +135,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
         Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
 
     proxy::frameworks::AdminState {
-        get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg.clone())),
+        get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg.clone(), false)),
         get_config: Arc::new(GetConfig::new(cfg.clone())),
         get_recent: Arc::new(GetRecentRequests::new(read.clone())),
         update_config: Arc::new(UpdateConfig::new(
@@ -525,7 +525,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
 
     let admin = proxy::frameworks::AdminState {
-        get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg_lock.clone())),
+        get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg_lock.clone(), false)),
         get_config: Arc::new(GetConfig::new(cfg_lock.clone())),
         get_recent: Arc::new(GetRecentRequests::new(read.clone())),
         update_config: Arc::new(UpdateConfig::new(

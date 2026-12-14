@@ -46,7 +46,6 @@ Cross-ring conversions use `#[from]`. Do not add `anyhow` — the typed error pe
 | `async-trait` | async methods on `Provider` trait.                |
 | `bytes`      | shared byte-buffer type used by reqwest/axum streams. |
 | `futures`    | stream combinators in proxy.                       |
-| `rust-embed` | embeds the built web UI (`apps/web/dist`) into the proxy binary. |
 | `wiremock` (dev) | upstream mock for proxy integration tests.     |
 
 Prefer adding logic over adding dependencies. Anything new needs a reason that can't be solved with a few lines of Rust.

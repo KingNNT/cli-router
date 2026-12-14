@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Ship to production: install TUI binaries and start the prod Docker stack"
+#MISE alias="prod"
+
+set -euo pipefail
+
+# The old LaunchAgent/systemd service is replaced by the prod Docker stack.
+# If the service unit is still loaded, prod:docker:up refuses and tells you
+# to run `mise run prod:service:uninstall` (the one-time migration). We do
+# not remove it here silently.
+
+echo "==> [1/2] installing proxy-tui + analysis"
+mise run prod:apps:install-proxy-tui
+mise run prod:apps:install-analysis
+
+echo "==> [2/2] starting the prod Docker stack"
+mise run prod:docker:up
+
+echo "Production deployment complete."
