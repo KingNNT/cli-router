@@ -330,6 +330,42 @@ describe("Credentials screen", () => {
     expect(JSON.stringify(put.bodies[0])).not.toContain(ANTHROPIC_STORED_VALUE);
   });
 
+  it("mode toggle keeps edits made since the page loaded", async () => {
+    let reads = 0;
+    const put = capture<Schemas["CredentialUpdateRequest"]>(() =>
+      json<ConfigPayload>(config),
+    );
+    const { user } = renderAccounts({
+      "GET /admin/config": () => {
+        reads += 1;
+        if (reads === 1) return json<ConfigPayload>(config);
+        // Another client changed the base URL after this page loaded.
+        return json<ConfigPayload>({
+          ...config,
+          credentials: (config.credentials ?? []).map((c) =>
+            c.name === "main-anthropic"
+              ? { ...c, anthropic_base_url: "https://edited.example" }
+              : c,
+          ),
+        });
+      },
+      "PUT /admin/credentials/main-anthropic": put.handler,
+    });
+    const row = await rowFor("main-anthropic");
+
+    await chooseOption(
+      user,
+      row.getByLabelText("Mode for main-anthropic"),
+      "Disabled",
+    );
+
+    await waitFor(() => expect(put.bodies).toHaveLength(1));
+    expect(put.bodies[0].credential).toMatchObject({
+      mode: "disabled",
+      anthropic_base_url: "https://edited.example",
+    });
+  });
+
   it("test dialog prefills the suggested model and shows the result", async () => {
     const post = capture<Schemas["TestProviderRequest"]>(() =>
       json<Schemas["TestProviderResponse"]>({

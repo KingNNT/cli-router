@@ -210,3 +210,19 @@ async fn unsupported_request_is_400() {
     assert!(r.text().await.unwrap().contains("previous_response_id"));
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn untranslatable_upstream_body_is_a_bad_gateway() {
+    let server = MockServer::start().await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+    let proxy = proxy_for(openai_only("oai", &server)).await;
+
+    let r = post(&proxy, json!({"model": "glm-5", "input": "hi"})).await;
+    assert_eq!(r.status(), 502);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "upstream_error");
+}

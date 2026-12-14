@@ -591,6 +591,18 @@ impl RoutingProvider {
         // Namespace routing: `provider/model` goes straight to the named provider.
         if let Some((namespace, _)) = split_namespace(&model) {
             let Some((namespace, provider, bare_model)) = self.resolve_provider(&model) else {
+                // Not a credential: a wildcard that itself names a prefix
+                // (e.g. `openrouter/*`) may still serve it. A bare `*` does
+                // not, so a mistyped credential stays an error.
+                if let Some(route) = self
+                    .wildcards
+                    .iter()
+                    .find(|r| r.matcher.glob().glob().contains('/') && r.matcher.is_match(&model))
+                {
+                    return self
+                        .dispatch(route, &model, path, headers, body, streaming, client_format)
+                        .await;
+                }
                 return Err(ProxyError::BadRequest(format!(
                     "unknown provider namespace '{namespace}'"
                 )));

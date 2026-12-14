@@ -216,17 +216,30 @@ pub async fn responses(
             body,
         } => {
             // Errors pass through as the upstream sent them.
-            let body = if (200..300).contains(&status) {
-                headers.remove(axum::http::header::CONTENT_TYPE);
-                headers.insert(
-                    axum::http::header::CONTENT_TYPE,
-                    axum::http::HeaderValue::from_static("application/json"),
-                );
-                responses_to_chat::translate_response(&body, &model)?.into()
-            } else {
-                body
-            };
-            build_response(status, headers, Body::from(body))
+            if !(200..300).contains(&status) {
+                return Ok(build_response(status, headers, Body::from(body)));
+            }
+            headers.remove(axum::http::header::CONTENT_TYPE);
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            );
+            match responses_to_chat::translate_response(&body, &model) {
+                Ok(translated) => build_response(status, headers, Body::from(translated)),
+                // The upstream answered (and was billed, so the request log
+                // keeps it as completed) but its body isn't a chat completion:
+                // that is the upstream's fault, not the client's.
+                Err(e) => {
+                    tracing::warn!(error = %e, "responses: upstream chat body not translatable");
+                    let body = serde_json::json!({
+                        "error": {
+                            "type": "upstream_error",
+                            "message": format!("upstream response could not be translated: {e}"),
+                        }
+                    });
+                    build_response(502, headers, Body::from(body.to_string()))
+                }
+            }
         }
         HandleMessagesOutput::Streaming {
             status,

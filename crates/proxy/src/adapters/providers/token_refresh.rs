@@ -62,6 +62,19 @@ fn apply_refreshed_auth(
     if !still_matches {
         return false;
     }
+    // CodexAuto keeps reading `~/.codex/auth.json`; the refreshed tokens go to
+    // a side cache the builder prefers, never into the (persisted) config.
+    if let OAuthKind::CodexAuto = kind {
+        super::codex_auto::store(
+            name,
+            super::codex_auto::CachedTokens {
+                access_token,
+                refresh_token: refresh_token.unwrap_or_default(),
+                expires_at_ms,
+            },
+        );
+        return true;
+    }
     prov.auth = match kind {
         OAuthKind::Anthropic => AuthConfig::AnthropicOAuth {
             access_token,
@@ -73,11 +86,7 @@ fn apply_refreshed_auth(
             refresh_token: refresh_token.unwrap_or_else(|| old_rt.to_string()),
             expires_at_ms,
         },
-        OAuthKind::CodexAuto => AuthConfig::OpenAiOAuth {
-            access_token,
-            refresh_token: refresh_token.unwrap_or_default(),
-            expires_at_ms,
-        },
+        OAuthKind::CodexAuto => unreachable!("handled above"),
     };
     true
 }
@@ -254,6 +263,14 @@ async fn refresh_expiring(
                 }
             }
             OAuthKind::CodexAuto => {
+                // Tokens this proxy already refreshed are still good.
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                if super::codex_auto::fresh(&name, now_ms).is_some() {
+                    continue;
+                }
                 // Re-read ~/.codex/auth.json first — Codex CLI may have refreshed it.
                 match crate::adapters::oauth::openai::read_auth_json() {
                     Ok(file_tokens) => {
@@ -471,21 +488,23 @@ mod tests {
     }
 
     #[test]
-    fn codex_auto_refresh_still_writes_openai_oauth_in_memory() {
+    fn codex_auto_refresh_keeps_codex_auto_and_caches_tokens() {
         let mut cfg = cfg_with_auth(AuthConfig::CodexAuto);
+        cfg.credentials[0].name = "codex-auto-refresh-test".into();
         assert!(apply_refreshed_auth(
             &mut cfg,
-            "p",
+            "codex-auto-refresh-test",
             &OAuthKind::CodexAuto,
             "new".into(),
-            None,
+            Some("rt-new".into()),
             "",
-            99,
+            u64::MAX / 2,
         ));
-        assert!(matches!(
-            &cfg.credentials[0].auth,
-            AuthConfig::OpenAiOAuth { access_token, .. } if access_token == "new"
-        ));
+        // A later config save must still persist CodexAuto.
+        assert!(matches!(cfg.credentials[0].auth, AuthConfig::CodexAuto));
+        let cached = super::super::codex_auto::fresh("codex-auto-refresh-test", 0).unwrap();
+        assert_eq!(cached.access_token, "new");
+        assert_eq!(cached.refresh_token, "rt-new");
     }
 
     #[test]

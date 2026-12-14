@@ -4,6 +4,7 @@ pub mod account_usage;
 pub mod affinity;
 pub mod builder;
 pub mod codex;
+mod codex_auto;
 pub mod live;
 mod messages_protocol;
 pub mod minimax_stream;
