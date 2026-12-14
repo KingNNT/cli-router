@@ -407,10 +407,12 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
             }
             let slot = &mut payload.credentials[idx];
             let mut credential = req.credential;
-            // Changing the auth *type* always replaces the auth block;
-            // `keep_stored_auth` only protects same-type secrets (e.g.
-            // refreshed OAuth tokens) from a stale client copy.
+            // Changing the kind or the auth *type* always replaces the auth
+            // block, so a secret never follows a credential to another
+            // upstream; `keep_stored_auth` only protects same-type secrets
+            // (e.g. refreshed OAuth tokens) from a stale client copy.
             if req.keep_stored_auth
+                && credential.kind == slot.kind
                 && std::mem::discriminant(&credential.auth) == std::mem::discriminant(&slot.auth)
             {
                 credential.auth = std::mem::take(&mut slot.auth);
@@ -2295,6 +2297,21 @@ mod tests {
             uc.execute(update("a", credential, true)).unwrap();
             match &config.read().unwrap().credentials[0].auth {
                 AuthConfig::ApiKey { value } => assert_eq!(value, "switched"),
+                other => panic!("unexpected auth {other:?}"),
+            }
+        }
+
+        #[test]
+        fn update_credential_with_new_kind_replaces_even_when_keeping() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut credential = snapshot(&config).credentials[1].clone();
+            credential.kind = "zai".into();
+            credential.auth = AuthPayload::ApiKey {
+                value: "zai-key".into(),
+            };
+            uc.execute(update("b", credential, true)).unwrap();
+            match &config.read().unwrap().credentials[1].auth {
+                AuthConfig::ApiKey { value } => assert_eq!(value, "zai-key"),
                 other => panic!("unexpected auth {other:?}"),
             }
         }
