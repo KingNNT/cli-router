@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import { type FakeRoutes, json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
+import { chooseOption, optionTexts } from "@/test/select";
 import {
   ANTHROPIC_STORED_VALUE,
   anthropicProvider,
@@ -50,12 +51,14 @@ describe("Providers screen", () => {
 
     const anthropic = await rowFor("main-anthropic");
     expect(anthropic.getByText("Anthropic")).toBeInTheDocument();
-    expect(anthropic.getByLabelText("Mode for main-anthropic")).toHaveValue(
-      "enabled",
-    );
+    expect(
+      anthropic.getByLabelText("Mode for main-anthropic"),
+    ).toHaveTextContent("Enabled");
     const zai = await rowFor("zai-coder");
     expect(zai.getByText("Z.ai")).toBeInTheDocument();
-    expect(zai.getByLabelText("Mode for zai-coder")).toHaveValue("monitor");
+    expect(zai.getByLabelText("Mode for zai-coder")).toHaveTextContent(
+      "Monitor",
+    );
 
     expect(document.body.innerHTML).not.toContain(ANTHROPIC_STORED_VALUE);
     expect(document.body.innerHTML).not.toContain(ZAI_STORED_VALUE);
@@ -91,7 +94,7 @@ describe("Providers screen", () => {
     await user.click(row.getByRole("button", { name: "Edit main-anthropic" }));
     const dialog = within(await screen.findByRole("dialog"));
 
-    await user.selectOptions(dialog.getByLabelText("Thinking level"), "max");
+    await chooseOption(user, dialog.getByLabelText("Thinking level"), "max");
     await user.click(dialog.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(put.bodies).toHaveLength(1));
@@ -136,12 +139,17 @@ describe("Providers screen", () => {
     );
     const dialog = within(await screen.findByRole("dialog"));
 
-    await user.selectOptions(dialog.getByLabelText("Kind"), "codex");
+    await chooseOption(user, dialog.getByLabelText("Kind"), "Codex");
 
-    const options = within(dialog.getByLabelText("Auth type"))
-      .getAllByRole("option")
-      .map((o) => (o as HTMLOptionElement).value);
-    expect(options).toEqual(kinds.kinds[2].auth_types);
+    expect(await optionTexts(user, dialog.getByLabelText("Auth type"))).toEqual(
+      [
+        "Passthrough (client's own credentials)",
+        "API key (x-api-key)",
+        "Bearer token",
+        "OpenAI OAuth",
+        "Codex CLI login (~/.codex/auth.json)",
+      ],
+    );
     expect(dialog.queryByLabelText("Format mode")).not.toBeInTheDocument();
     expect(dialog.getByLabelText("OpenAI base URL")).toHaveValue(
       "https://chatgpt.com/backend-api/codex",
@@ -155,15 +163,13 @@ describe("Providers screen", () => {
     );
     const dialog = within(await screen.findByRole("dialog"));
 
-    await user.selectOptions(dialog.getByLabelText("Kind"), "minimax");
+    await chooseOption(user, dialog.getByLabelText("Kind"), "MiniMax");
     expect(dialog.getByLabelText("Thinking mode")).toBeInTheDocument();
     expect(
-      within(dialog.getByLabelText("Thinking level"))
-        .getAllByRole("option")
-        .map((o) => (o as HTMLOptionElement).value),
+      await optionTexts(user, dialog.getByLabelText("Thinking level")),
     ).toEqual(["unset", "off", "adaptive"]);
 
-    await user.selectOptions(dialog.getByLabelText("Kind"), "opencode_go");
+    await chooseOption(user, dialog.getByLabelText("Kind"), "OpenCode Go");
     expect(dialog.queryByLabelText("Thinking mode")).not.toBeInTheDocument();
     expect(dialog.getByLabelText("Model formats")).toHaveValue(
       "minimax-*=anthropic,gpt-*=responses",
@@ -181,8 +187,12 @@ describe("Providers screen", () => {
     const dialog = within(await screen.findByRole("dialog"));
 
     await user.type(dialog.getByLabelText("Name"), "bad name");
-    await user.selectOptions(dialog.getByLabelText("Kind"), "zai");
-    await user.selectOptions(dialog.getByLabelText("Auth type"), "api_key");
+    await chooseOption(user, dialog.getByLabelText("Kind"), "Z.ai");
+    await chooseOption(
+      user,
+      dialog.getByLabelText("Auth type"),
+      "API key (x-api-key)",
+    );
     await user.click(dialog.getByRole("button", { name: "Save" }));
 
     expect(
@@ -289,9 +299,10 @@ describe("Providers screen", () => {
     });
     const row = await rowFor("main-anthropic");
 
-    await user.selectOptions(
+    await chooseOption(
+      user,
       row.getByLabelText("Mode for main-anthropic"),
-      "disabled",
+      "Disabled",
     );
 
     await waitFor(() => expect(put.bodies).toHaveLength(1));
@@ -347,8 +358,10 @@ describe("Providers screen", () => {
       dialog.getByText(/Leave blank to keep the stored value/),
     ).toBeInTheDocument();
 
-    await user.selectOptions(dialog.getByLabelText("Kind"), "minimax");
-    expect(dialog.getByLabelText("Auth type")).toHaveValue("bearer");
+    await chooseOption(user, dialog.getByLabelText("Kind"), "MiniMax");
+    expect(dialog.getByLabelText("Auth type")).toHaveTextContent(
+      "Bearer token",
+    );
     expect(
       dialog.queryByText(/Leave blank to keep the stored value/),
     ).not.toBeInTheDocument();

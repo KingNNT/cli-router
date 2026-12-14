@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
+import { chooseOption, optionTexts } from "@/test/select";
 import { config, kinds } from "./providers/fixtures";
 
 type Schemas = components["schemas"];
@@ -52,30 +53,28 @@ describe("Routing screen", () => {
       "claude-*",
     );
     expect(screen.getByLabelText("Match model, rule 2")).toHaveValue("glm-*");
-    expect(screen.getByLabelText("Provider, rule 2")).toHaveValue("zai-coder");
-    expect(screen.getByLabelText("Strategy, rule 2")).toHaveValue(
-      "round_robin",
+    expect(screen.getByLabelText("Provider, rule 2")).toHaveTextContent(
+      "zai-coder",
+    );
+    expect(screen.getByLabelText("Strategy, rule 2")).toHaveTextContent(
+      "Round robin",
     );
     expect(screen.getByLabelText("Priority, rule 2")).toHaveValue("2");
     expect(screen.getByLabelText("Affinity headers")).toHaveValue("x-session");
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
-    expect(save()).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
   it("offers only existing providers for provider and fallback", async () => {
-    setup(twoRules);
+    const { user } = setup(twoRules);
     const provider = await screen.findByLabelText("Provider, rule 1");
+    expect(await optionTexts(user, provider)).toEqual([
+      "main-anthropic",
+      "zai-coder",
+    ]);
     expect(
-      within(provider)
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["main-anthropic", "zai-coder"]);
-    const fallback = screen.getByLabelText("Add fallback, rule 1");
-    expect(
-      within(fallback)
-        .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["Add fallback…", "zai-coder"]);
+      await optionTexts(user, screen.getByLabelText("Add fallback, rule 1")),
+    ).toEqual(["zai-coder"]);
   });
 
   it("adds a rule and saves the whole section", async () => {
@@ -85,17 +84,20 @@ describe("Routing screen", () => {
     await user.click(screen.getByRole("button", { name: "Add rule" }));
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
     await user.type(screen.getByLabelText("Match model, rule 3"), "gpt-*");
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Provider, rule 3"),
       "zai-coder",
     );
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Add fallback, rule 3"),
       "main-anthropic",
     );
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Strategy, rule 3"),
-      "round_robin",
+      "Round robin",
     );
     await user.click(screen.getByLabelText("Sticky sessions"));
     await user.type(screen.getByLabelText("Affinity headers"), "\nx-other");
@@ -127,10 +129,48 @@ describe("Routing screen", () => {
         },
       ],
       affinity: { enabled: true, headers: ["x-session", "x-other"] },
+      router: { num_retries: 0, request_timeout_secs: null },
     });
     await waitFor(() =>
       expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument(),
     );
+    expect(await screen.findByText("Routing saved")).toBeInTheDocument();
+  });
+
+  it("edits retries and the request timeout", async () => {
+    const { user, bodies } = setup({
+      ...twoRules,
+      router: { num_retries: 1, request_timeout_secs: 60 },
+    });
+    const retries = await screen.findByLabelText("Retries");
+    expect(retries).toHaveValue("1");
+    expect(screen.getByLabelText("Request timeout (seconds)")).toHaveValue(
+      "60",
+    );
+
+    await user.clear(retries);
+    await user.type(retries, "3");
+    await user.clear(screen.getByLabelText("Request timeout (seconds)"));
+    await user.click(save());
+
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].router).toEqual({
+      num_retries: 3,
+      request_timeout_secs: null,
+    });
+  });
+
+  it.each([
+    ["Retries", "6", "Retries must be a whole number from 0 to 5"],
+    ["Request timeout (seconds)", "0", "Timeout must be 1 to 3600 seconds"],
+  ])("rejects %s = %s", async (label, value, message) => {
+    const { user, bodies } = setup(twoRules);
+    const input = await screen.findByLabelText(label);
+    await user.clear(input);
+    await user.type(input, value);
+    await user.click(save());
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(bodies).toHaveLength(0);
   });
 
   it("reorders and deletes rules", async () => {
@@ -180,6 +220,7 @@ describe("Routing screen", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "invalid glob: [",
     );
+    expect(await screen.findByText("Routing not saved")).toBeInTheDocument();
     expect(bodies).toHaveLength(1);
     expect(screen.getByLabelText("Match model, rule 1")).toHaveValue("[");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
@@ -234,7 +275,7 @@ describe("Routing screen", () => {
       "GET /admin/config": () => json<ConfigPayload>(stored),
       "PUT /admin/routing": async (req) => {
         const body = (await req.json()) as Section;
-        stored = { ...stored, ...body };
+        stored = { ...stored, ...body, router: body.router ?? stored.router };
         return json<ConfigPayload>(stored);
       },
       "GET /admin/status": () => json({}),
@@ -265,7 +306,7 @@ describe("Routing screen", () => {
       "PUT /admin/routing": async (req) => {
         const body = (await req.json()) as Section;
         await gate;
-        stored = { ...stored, ...body };
+        stored = { ...stored, ...body, router: body.router ?? stored.router };
         return json<ConfigPayload>(stored);
       },
     });

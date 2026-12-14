@@ -18,6 +18,12 @@ pub struct RequestUsage {
     pub cost_usd: Option<f64>,
     /// e.g. "anthropic→openai" or "openai→anthropic"; None when passthrough.
     pub translation_direction: Option<String>,
+    /// Config name of the provider that served the request. `None` keeps the
+    /// value recorded when the request started.
+    pub provider: Option<String>,
+    /// Model actually sent upstream (differs from the requested model for
+    /// aliases and `provider/model` namespaces).
+    pub upstream_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,4 +59,5 @@ pub struct RequestRow {
     pub cost_usd: Option<f64>,
     pub error_message: Option<String>,
     pub translation_direction: Option<String>,
+    pub upstream_model: Option<String>,
 }

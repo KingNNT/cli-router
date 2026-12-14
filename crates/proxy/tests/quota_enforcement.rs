@@ -164,6 +164,8 @@ fn hot_reload_preserves_quota_enforcement() {
         }],
         affinity: Default::default(),
         quota: Vec::new(),
+        models: vec![],
+        router: Default::default(),
     };
 
     let http = reqwest::Client::new();

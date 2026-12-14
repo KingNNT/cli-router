@@ -17,10 +17,10 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use proxy_admin_api::{
     AccountUsageResponse, ApiError, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload,
-    ErrorEnvelope, ProviderKindsResponse, ProviderPayload, ProviderUpdateRequest,
-    QuotaSectionPayload, QuotaStatusListDto, RecentRequestsResponse, RoutingSectionPayload,
-    SettingsPayload, StartOAuthRequest, StartOAuthResponse, StatusResponse, TestProviderRequest,
-    TestProviderResponse, UsageSummaryResponse,
+    ErrorEnvelope, ModelsSectionPayload, ProviderKindsResponse, ProviderPayload,
+    ProviderUpdateRequest, QuotaSectionPayload, QuotaStatusListDto, RecentRequestsResponse,
+    RoutingSectionPayload, SettingsPayload, StartOAuthRequest, StartOAuthResponse, StatusResponse,
+    TestProviderRequest, TestProviderResponse, UsageSummaryResponse,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -43,6 +43,8 @@ pub struct AdminState {
     pub usage_summary: Arc<GetUsageSummary>,
     pub quota_status: Arc<GetQuotaStatus>,
     pub account_usage: Arc<GetAccountUsage>,
+    /// Prometheus metrics served at `/metrics`.
+    pub metrics: Arc<crate::adapters::metrics::Metrics>,
 }
 
 impl FromRef<AdminState> for Arc<GetUsageSummary> {
@@ -60,6 +62,7 @@ impl FromRef<AdminState> for Arc<GetAccountUsage> {
 pub fn build_admin_router(state: AdminState) -> Router {
     Router::new()
         .route("/admin/status", get(status_handler))
+        .route("/metrics", get(metrics_handler))
         .route(
             "/admin/config",
             get(get_config_handler).put(update_config_handler),
@@ -72,6 +75,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
         )
         .route("/admin/routing", put(update_routing_handler))
         .route("/admin/quota", put(update_quota_handler))
+        .route("/admin/models", put(update_models_handler))
         .route("/admin/settings", put(update_settings_handler))
         .route("/admin/requests/recent", get(recent_handler))
         .route("/admin/usage/summary", get(usage_summary_handler))
@@ -253,6 +257,44 @@ async fn update_quota_handler(
     Json(req): Json<QuotaSectionPayload>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
     Ok(Json(s.patch_config.execute(ConfigPatch::Quota(req))?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/metrics",
+    responses(
+        (status = 200, description = "Prometheus text exposition (version 0.0.4)", content_type = "text/plain"),
+        (status = 403, description = "Non-loopback Host header"),
+    ),
+    tag = "Usage"
+)]
+async fn metrics_handler(State(s): State<AdminState>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        s.metrics.render(),
+    )
+        .into_response()
+}
+
+#[utoipa::path(
+    put,
+    path = "/admin/models",
+    request_body = ModelsSectionPayload,
+    responses(
+        (status = 200, description = "Model aliases updated, returns new config", body = ConfigPayload),
+        (status = 400, description = "Rejected change", body = ErrorEnvelope),
+    ),
+    tag = "Admin"
+)]
+async fn update_models_handler(
+    State(s): State<AdminState>,
+    Json(req): Json<ModelsSectionPayload>,
+) -> Result<Json<ConfigPayload>, ProxyError> {
+    Ok(Json(s.patch_config.execute(ConfigPatch::Models(req))?))
 }
 
 #[utoipa::path(

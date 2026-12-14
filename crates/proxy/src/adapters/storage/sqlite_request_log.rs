@@ -49,7 +49,9 @@ impl RequestLogPort for SqliteRequestLogRepository {
                 cache_read_tokens = ?5, \
                 cache_creation_tokens = ?6, \
                 cost_usd = ?7, \
-                translation_direction = ?8 \
+                translation_direction = ?8, \
+                provider = COALESCE(?9, provider), \
+                upstream_model = ?10 \
              WHERE id = ?1",
             params![
                 id,
@@ -60,6 +62,8 @@ impl RequestLogPort for SqliteRequestLogRepository {
                 usage.cache_creation_tokens.map(|v| v as i64),
                 usage.cost_usd,
                 usage.translation_direction.as_deref(),
+                usage.provider.as_deref(),
+                usage.upstream_model.as_deref(),
             ],
         )?;
         Ok(())
@@ -82,7 +86,9 @@ impl RequestLogPort for SqliteRequestLogRepository {
                 output_tokens = ?5, \
                 cache_read_tokens = ?6, \
                 cache_creation_tokens = ?7, \
-                cost_usd = ?8 \
+                cost_usd = ?8, \
+                provider = COALESCE(?9, provider), \
+                upstream_model = ?10 \
              WHERE id = ?1",
             params![
                 id,
@@ -93,6 +99,8 @@ impl RequestLogPort for SqliteRequestLogRepository {
                 usage.cache_read_tokens.map(|v| v as i64),
                 usage.cache_creation_tokens.map(|v| v as i64),
                 usage.cost_usd,
+                usage.provider.as_deref(),
+                usage.upstream_model.as_deref(),
             ],
         )?;
         Ok(())
@@ -142,7 +150,7 @@ impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepositor
             "SELECT id, started_at, finished_at, provider, model, status,
                     input_tokens, output_tokens, cache_read_tokens,
                     cache_creation_tokens, cost_usd, error_message,
-                    translation_direction
+                    translation_direction, upstream_model
              FROM requests
              ORDER BY started_at DESC
              LIMIT ?1 OFFSET ?2",
@@ -162,6 +170,7 @@ impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepositor
                 cost_usd: r.get(10)?,
                 error_message: r.get(11)?,
                 translation_direction: r.get(12)?,
+                upstream_model: r.get(13)?,
             })
         })?;
         let mut out = Vec::new();
@@ -528,6 +537,7 @@ mod tests {
                 cache_creation_tokens: Some(0),
                 cost_usd: Some(0.0123),
                 translation_direction: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -545,6 +555,57 @@ mod tests {
         assert_eq!(input, 10);
         assert_eq!(output, 20);
         assert!((cost - 0.0123).abs() < 1e-9);
+    }
+
+    #[test]
+    fn complete_writes_provider_and_upstream_model() {
+        let repo = fresh();
+        let user_id = local_user_id(&repo);
+        for id in ["attr-1", "attr-2"] {
+            repo.insert_started(&RequestStart {
+                id: id.into(),
+                user_id,
+                provider: "router".into(),
+                model: "smart".into(),
+                started_at: 1,
+            })
+            .unwrap();
+        }
+        repo.complete(
+            "attr-1",
+            2,
+            &RequestUsage {
+                provider: Some("zai".into()),
+                upstream_model: Some("glm-5".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        repo.fail("attr-2", 2, "boom", &RequestUsage::default())
+            .unwrap();
+
+        let conn = repo.conn.lock().unwrap();
+        let row = |id: &str| -> (String, String, Option<String>) {
+            conn.query_row(
+                "SELECT provider, model, upstream_model FROM requests WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            row("attr-1"),
+            ("zai".into(), "smart".into(), Some("glm-5".into()))
+        );
+        assert_eq!(
+            row("attr-2"),
+            ("router".into(), "smart".into(), None),
+            "an unknown provider keeps the started value"
+        );
+        drop(conn);
+        let recent = repo.recent(10, 0).unwrap();
+        let item = recent.iter().find(|r| r.id == "attr-1").unwrap();
+        assert_eq!(item.upstream_model.as_deref(), Some("glm-5"));
     }
 
     #[test]

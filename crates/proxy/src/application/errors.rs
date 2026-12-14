@@ -33,6 +33,8 @@ pub enum ProxyError {
     },
     #[error("translation: invalid request: {field}: {reason}")]
     TranslationInvalidRequest { field: &'static str, reason: String },
+    #[error("upstream {provider} timed out after {secs}s")]
+    UpstreamTimeout { provider: String, secs: u64 },
     #[error("upstream usage query failed for {provider}: {message}")]
     UpstreamUsage { provider: String, message: String },
 }

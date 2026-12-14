@@ -1,10 +1,8 @@
 import { type ReactNode, useId } from "react";
+import { OptionSelect } from "@/components/OptionSelect";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
+import { Switch } from "@/components/ui/switch";
 import type {
   ProviderFormErrors,
   ProviderFormValues,
@@ -67,19 +65,13 @@ export function SelectField({
   return (
     <Field label={label} hint={hint}>
       {(id, describedBy) => (
-        <NativeSelect
+        <OptionSelect
           id={id}
-          aria-describedby={describedBy}
-          className="w-full"
+          describedBy={describedBy}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
-        >
-          {options.map((o) => (
-            <NativeSelectOption key={o.value} value={o.value}>
-              {o.label}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          options={options}
+          onChange={onChange}
+        />
       )}
     </Field>
   );
@@ -103,6 +95,30 @@ export function CheckboxField({
         onCheckedChange={(c) => onChange(c === true)}
       />
       <Label htmlFor={id}>{label}</Label>
+    </div>
+  );
+}
+
+/** Label + Switch for an on/off setting, with an optional hint. */
+export function SwitchField({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: string;
+  hint?: ReactNode;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <div className="grid gap-1">
+        <Label htmlFor={id}>{label}</Label>
+        {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
+      </div>
+      <Switch id={id} checked={checked} onCheckedChange={onChange} />
     </div>
   );
 }

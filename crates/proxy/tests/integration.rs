@@ -112,6 +112,8 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
         routing: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
+        models: vec![],
+        router: Default::default(),
     }));
     let oauth_sessions = Arc::new(OAuthSessionStore::new());
     let http = reqwest::Client::new();
@@ -195,6 +197,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
             Arc::new(std::collections::HashMap::new()),
             read.clone(),
         )),
+        metrics: Arc::new(proxy::adapters::metrics::Metrics::new()),
     }
 }
 
@@ -486,6 +489,8 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         }],
         affinity: Default::default(),
         quota: Vec::new(),
+        models: vec![],
+        router: Default::default(),
     };
 
     let nanos = std::time::SystemTime::now()
@@ -585,6 +590,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
             Arc::new(std::collections::HashMap::new()),
             read.clone(),
         )),
+        metrics: Arc::new(proxy::adapters::metrics::Metrics::new()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

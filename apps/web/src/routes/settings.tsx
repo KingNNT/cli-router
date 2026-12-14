@@ -2,7 +2,11 @@ import { useMemo, useState } from "react";
 import { useConfig, useStatus, useUpdateSettings } from "@/api/queries";
 import type { components } from "@/api/schema";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { notifySaved, notifySaveFailed } from "@/components/notify";
+import { PageHeader } from "@/components/PageHeader";
+import { PageSkeleton } from "@/components/PageSkeleton";
 import { SaveBar } from "@/components/SaveBar";
+import { SectionCard } from "@/components/SectionCard";
 import { UnsavedGuard } from "@/components/UnsavedGuard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
@@ -72,24 +76,21 @@ export function SettingsScreen() {
       onSuccess: () => {
         saved(draft);
         setRestart(next);
+        notifySaved("Settings");
       },
+      onError: (e) => notifySaveFailed("Settings", e),
     });
   };
 
   const error = draft && showErrors ? portError(draft.port) : undefined;
 
   return (
-    <div className="space-y-6">
+    <>
       <UnsavedGuard dirty={dirty} />
-      <header className="flex items-center justify-between gap-4">
-        <h1 className="font-semibold text-2xl">Settings</h1>
-        <SaveBar
-          dirty={dirty}
-          pending={update.isPending}
-          onSave={save}
-          onDiscard={discard}
-        />
-      </header>
+      <PageHeader
+        title="Settings"
+        description="Where the proxy listens and which database files it uses. Changes here need a restart."
+      />
 
       {config.error && (
         <ErrorBanner error={config.error} onRetry={() => config.refetch()} />
@@ -115,60 +116,68 @@ export function SettingsScreen() {
           </AlertDescription>
         </Alert>
       )}
-      {config.isPending && !config.error && (
-        <p className="text-muted-foreground text-sm">Loading…</p>
-      )}
-
-      {managed && (
-        <p className="text-muted-foreground text-sm">
-          Port and database paths are managed by the Docker setup.
-        </p>
-      )}
+      {config.isPending && !config.error && <PageSkeleton rows={1} />}
 
       {draft && (
-        <div className="grid max-w-xl gap-4">
-          <Field label="Port" error={error}>
-            {(id, describedBy) => (
-              <Input
-                id={id}
-                aria-describedby={describedBy}
-                type="number"
-                value={draft.port}
-                disabled={managed}
-                onChange={(e) => change({ port: e.target.value })}
-              />
-            )}
-          </Field>
-          <Field
-            label="Proxy database path"
-            hint="Request log. Leave empty to keep the current path."
-          >
-            {(id, describedBy) => (
-              <Input
-                id={id}
-                aria-describedby={describedBy}
-                value={draft.proxyDb}
-                disabled={managed}
-                onChange={(e) => change({ proxyDb: e.target.value })}
-              />
-            )}
-          </Field>
-          <Field
-            label="Pricing database path"
-            hint="Leave empty to keep the current path."
-          >
-            {(id, describedBy) => (
-              <Input
-                id={id}
-                aria-describedby={describedBy}
-                value={draft.pricingDb}
-                disabled={managed}
-                onChange={(e) => change({ pricingDb: e.target.value })}
-              />
-            )}
-          </Field>
-        </div>
+        <SectionCard
+          title="Daemon"
+          description={
+            managed
+              ? "Port and database paths are managed by the Docker setup."
+              : undefined
+          }
+        >
+          <div className="grid max-w-xl gap-4">
+            <Field label="Port" error={error}>
+              {(id, describedBy) => (
+                <Input
+                  id={id}
+                  aria-describedby={describedBy}
+                  type="number"
+                  value={draft.port}
+                  disabled={managed}
+                  onChange={(e) => change({ port: e.target.value })}
+                />
+              )}
+            </Field>
+            <Field
+              label="Proxy database path"
+              hint="Request log. Leave empty to keep the current path."
+            >
+              {(id, describedBy) => (
+                <Input
+                  id={id}
+                  aria-describedby={describedBy}
+                  value={draft.proxyDb}
+                  disabled={managed}
+                  onChange={(e) => change({ proxyDb: e.target.value })}
+                />
+              )}
+            </Field>
+            <Field
+              label="Pricing database path"
+              hint="Leave empty to keep the current path."
+            >
+              {(id, describedBy) => (
+                <Input
+                  id={id}
+                  aria-describedby={describedBy}
+                  value={draft.pricingDb}
+                  disabled={managed}
+                  onChange={(e) => change({ pricingDb: e.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+        </SectionCard>
       )}
-    </div>
+
+      <SaveBar
+        dirty={dirty}
+        pending={update.isPending}
+        onSave={save}
+        onDiscard={discard}
+      />
+    </>
   );
 }

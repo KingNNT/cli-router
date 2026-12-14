@@ -36,6 +36,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_models_handler"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/oauth/anthropic/complete": {
         parameters: {
             query?: never;
@@ -308,6 +324,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["metrics_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chat/completions": {
         parameters: {
             query?: never;
@@ -355,6 +387,38 @@ export interface paths {
          *     without it, clients get a 404 "Not Found" error.
          */
         post: operations["count_tokens"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/responses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["responses"];
         delete?: never;
         options?: never;
         head?: never;
@@ -481,12 +545,18 @@ export interface components {
          */
         ConfigPayload: {
             affinity?: components["schemas"]["AffinityPayload"];
+            /**
+             * @description Model aliases, in lookup order. Absent (`null`) on a write keeps the
+             *     current aliases, so a client that predates the field cannot wipe them.
+             */
+            models?: components["schemas"]["ModelAliasPayload"][] | null;
             /** Format: int32 */
             port: number;
             pricing_db?: string | null;
             providers?: components["schemas"]["ProviderPayload"][];
             proxy_db?: string | null;
             quota?: components["schemas"]["QuotaPayload"][];
+            router?: null | components["schemas"]["RouterSettingsPayload"];
             routing?: components["schemas"]["RoutingRulePayload"][];
         };
         /** @description Request body for `POST /v1/messages/count_tokens`. */
@@ -526,6 +596,15 @@ export interface components {
         MatchPayload: {
             model?: string | null;
         };
+        /**
+         * @description A model alias: clients request `name`, the router serves it from
+         *     `targets` using `strategy` (failover in order, or round-robin).
+         */
+        ModelAliasPayload: {
+            name: string;
+            strategy?: components["schemas"]["RoutingStrategyPayload"];
+            targets: components["schemas"]["ModelTargetPayload"][];
+        };
         /** @description Per-model usage breakdown item. */
         ModelBreakdownItemDto: {
             /** Format: int64 */
@@ -535,6 +614,11 @@ export interface components {
             model: string;
             /** Format: int64 */
             tokens: number;
+        };
+        /** @description One target of a model alias: the provider and the model sent to it. */
+        ModelTargetPayload: {
+            model: string;
+            provider: string;
         };
         ModelUsageDto: {
             model_breakdown?: components["schemas"]["ModelBreakdownItemDto"][];
@@ -566,6 +650,10 @@ export interface components {
             provider: string;
             /** Format: int64 */
             requests: number;
+        };
+        /** @description Model aliases section of the config (`PUT /admin/models`). */
+        ModelsSectionPayload: {
+            models: components["schemas"]["ModelAliasPayload"][];
         };
         /** @description A single message in an OpenAI chat conversation. */
         OpenAIChatMessage: {
@@ -765,12 +853,57 @@ export interface components {
              *     `None` when the request was a passthrough (no translation).
              */
             translation_direction?: string | null;
+            /**
+             * @description Model actually sent upstream when it differs from `model` (aliases,
+             *     `provider/model` namespaces). `None` for rows recorded before it was
+             *     tracked.
+             */
+            upstream_model?: string | null;
         };
         /** @description `GET /admin/requests/recent?limit=N&offset=M` */
         RecentRequestsResponse: {
             items: components["schemas"]["RecentRequestItem"][];
             /** Format: int64 */
             total_count: number;
+        };
+        /**
+         * @description Request body for `POST /v1/responses` (OpenAI Responses API). Served by
+         *     translation to Chat Completions; stored responses
+         *     (`previous_response_id`) and non-function tools are not supported.
+         */
+        ResponsesRequest: {
+            /**
+             * @description A user message string, or an array of input items (`message`,
+             *     `function_call`, `function_call_output`).
+             */
+            input: unknown;
+            /** @description System instructions. */
+            instructions?: string | null;
+            /**
+             * Format: int32
+             * @description Maximum output tokens.
+             */
+            max_output_tokens?: number | null;
+            /** @description Model identifier or alias. */
+            model: string;
+            /** @description Stream Responses API events. */
+            stream?: boolean | null;
+            /** @description Function tools. */
+            tools?: unknown[] | null;
+        };
+        /** @description Retries for transient upstream failures and a per-attempt timeout. */
+        RouterSettingsPayload: {
+            /**
+             * Format: int32
+             * @description Extra attempts after a retryable failure (429, 5xx, 529, transport
+             *     error, timeout), 0–5.
+             */
+            num_retries?: number;
+            /**
+             * Format: int64
+             * @description Per-attempt upstream timeout in seconds (1–3600); `null` = no limit.
+             */
+            request_timeout_secs?: number | null;
         };
         RoutingRulePayload: {
             fallback?: string[];
@@ -780,9 +913,10 @@ export interface components {
             provider: string;
             strategy?: components["schemas"]["RoutingStrategyPayload"];
         };
-        /** @description Routing section of the config: rules plus affinity settings. */
+        /** @description Routing section of the config: rules, affinity and router settings. */
         RoutingSectionPayload: {
             affinity?: components["schemas"]["AffinityPayload"];
+            router?: null | components["schemas"]["RouterSettingsPayload"];
             routing: components["schemas"]["RoutingRulePayload"][];
         };
         /** @enum {string} */
@@ -1013,6 +1147,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    update_models_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelsSectionPayload"];
+            };
+        };
+        responses: {
+            /** @description Model aliases updated, returns new config */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigPayload"];
+                };
+            };
+            /** @description Rejected change */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
         };
     };
@@ -1527,6 +1694,33 @@ export interface operations {
             };
         };
     };
+    metrics_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Prometheus text exposition (version 0.0.4) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": unknown;
+                };
+            };
+            /** @description Non-loopback Host header */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     chat_completions: {
         parameters: {
             query?: never;
@@ -1635,6 +1829,70 @@ export interface operations {
             };
             /** @description Bad request */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Upstream provider error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_models: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description When present, the list uses the Anthropic Models API shape */
+                "anthropic-version"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Model aliases and literal routing models, OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    responses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResponsesRequest"];
+            };
+        };
+        responses: {
+            /** @description Response object, or Responses API SSE events when `stream` is true */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad request — invalid body or unsupported feature (e.g. previous_response_id) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limited */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -97,6 +97,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request_log_sync: Arc<dyn RequestLogPort> = request_repo.clone();
     let request_log: Arc<dyn RequestLogPort> =
         Arc::new(AsyncRequestLog::spawn(request_log_sync, 16_384));
+    // Metrics see every request on its way into the log queue.
+    let metrics = Arc::new(proxy::adapters::metrics::Metrics::new());
+    let request_log: Arc<dyn RequestLogPort> = Arc::new(
+        proxy::adapters::metrics::MetricsRequestLog::new(request_log, metrics.clone()),
+    );
     let request_read: Arc<dyn RequestLogReadPort> = request_repo;
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -303,6 +308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         usage_summary,
         quota_status,
         account_usage,
+        metrics,
     };
 
     let addr = resolve_listen_addr(cli_router_bind.as_deref(), cli_router_port.as_deref(), port)?;

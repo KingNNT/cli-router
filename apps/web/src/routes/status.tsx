@@ -1,5 +1,7 @@
 import { STATUS_REFRESH_MS, useStatus } from "@/api/queries";
 import { ErrorBanner } from "@/components/ErrorBanner";
+import { PageHeader } from "@/components/PageHeader";
+import { PageSkeleton } from "@/components/PageSkeleton";
 import {
   Card,
   CardContent,
@@ -65,18 +67,19 @@ export function StatusScreen() {
 
   return (
     <div className="space-y-6">
-      <header className="flex items-baseline justify-between gap-4">
-        <h1 className="font-semibold text-2xl">Status</h1>
-        <p className="text-muted-foreground text-sm">
-          Auto-refreshes every {STATUS_REFRESH_MS / 1000} s
-        </p>
-      </header>
+      <PageHeader
+        title="Status"
+        description="Health of the proxy since it started."
+        actions={
+          <p className="text-muted-foreground text-sm">
+            Auto-refreshes every {STATUS_REFRESH_MS / 1000} s
+          </p>
+        }
+      />
 
       {error && <ErrorBanner error={error} onRetry={() => void refetch()} />}
 
-      {isPending && !error && (
-        <p className="text-muted-foreground text-sm">Loading…</p>
-      )}
+      {isPending && !error && <PageSkeleton rows={2} />}
 
       {data && (
         <>

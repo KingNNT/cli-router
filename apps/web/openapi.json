@@ -86,6 +86,46 @@
         }
       }
     },
+    "/admin/models": {
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "update_models_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelsSectionPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Model aliases updated, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Rejected change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/oauth/anthropic/complete": {
       "post": {
         "tags": [
@@ -722,6 +762,25 @@
         }
       }
     },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "Usage"
+        ],
+        "operationId": "metrics_handler",
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition (version 0.0.4)",
+            "content": {
+              "text/plain": {}
+            }
+          },
+          "403": {
+            "description": "Non-loopback Host header"
+          }
+        }
+      }
+    },
     "/v1/chat/completions": {
       "post": {
         "tags": [
@@ -809,6 +868,65 @@
           },
           "400": {
             "description": "Bad request"
+          },
+          "502": {
+            "description": "Upstream provider error"
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": [
+          "Proxy"
+        ],
+        "operationId": "list_models",
+        "parameters": [
+          {
+            "name": "anthropic-version",
+            "in": "header",
+            "description": "When present, the list uses the Anthropic Models API shape",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Model aliases and literal routing models, OpenAI `list` shape (Anthropic shape when `anthropic-version` is sent)"
+          }
+        }
+      }
+    },
+    "/v1/responses": {
+      "post": {
+        "tags": [
+          "Proxy"
+        ],
+        "operationId": "responses",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResponsesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Response object, or Responses API SSE events when `stream` is true"
+          },
+          "400": {
+            "description": "Bad request — invalid body or unsupported feature (e.g. previous_response_id)"
+          },
+          "429": {
+            "description": "Rate limited"
           },
           "502": {
             "description": "Upstream provider error"
@@ -1153,6 +1271,16 @@
           "affinity": {
             "$ref": "#/components/schemas/AffinityPayload"
           },
+          "models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ModelAliasPayload"
+            },
+            "description": "Model aliases, in lookup order. Absent (`null`) on a write keeps the\ncurrent aliases, so a client that predates the field cannot wipe them."
+          },
           "port": {
             "type": "integer",
             "format": "int32",
@@ -1181,6 +1309,17 @@
             "items": {
               "$ref": "#/components/schemas/QuotaPayload"
             }
+          },
+          "router": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RouterSettingsPayload",
+                "description": "Retry/timeout settings. Absent on a write keeps the current ones."
+              }
+            ]
           },
           "routing": {
             "type": "array",
@@ -1306,6 +1445,28 @@
           }
         }
       },
+      "ModelAliasPayload": {
+        "type": "object",
+        "description": "A model alias: clients request `name`, the router serves it from\n`targets` using `strategy` (failover in order, or round-robin).",
+        "required": [
+          "name",
+          "targets"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/RoutingStrategyPayload"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelTargetPayload"
+            }
+          }
+        }
+      },
       "ModelBreakdownItemDto": {
         "type": "object",
         "description": "Per-model usage breakdown item.",
@@ -1331,6 +1492,22 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ModelTargetPayload": {
+        "type": "object",
+        "description": "One target of a model alias: the provider and the model sent to it.",
+        "required": [
+          "provider",
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
           }
         }
       },
@@ -1417,6 +1594,21 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ModelsSectionPayload": {
+        "type": "object",
+        "description": "Model aliases section of the config (`PUT /admin/models`).",
+        "required": [
+          "models"
+        ],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelAliasPayload"
+            }
           }
         }
       },
@@ -1973,6 +2165,13 @@
               "null"
             ],
             "description": "Cross-format translation direction, e.g. `\"anthropic→openai\"`.\n`None` when the request was a passthrough (no translation)."
+          },
+          "upstream_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Model actually sent upstream when it differs from `model` (aliases,\n`provider/model` namespaces). `None` for rows recorded before it was\ntracked."
           }
         }
       },
@@ -1993,6 +2192,75 @@
           "total_count": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ResponsesRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/responses` (OpenAI Responses API). Served by\ntranslation to Chat Completions; stored responses\n(`previous_response_id`) and non-function tools are not supported.",
+        "required": [
+          "model",
+          "input"
+        ],
+        "properties": {
+          "input": {
+            "description": "A user message string, or an array of input items (`message`,\n`function_call`, `function_call_output`)."
+          },
+          "instructions": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "System instructions."
+          },
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Maximum output tokens.",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string",
+            "description": "Model identifier or alias."
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Stream Responses API events."
+          },
+          "tools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {},
+            "description": "Function tools."
+          }
+        }
+      },
+      "RouterSettingsPayload": {
+        "type": "object",
+        "description": "Retries for transient upstream failures and a per-attempt timeout.",
+        "properties": {
+          "num_retries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Extra attempts after a retryable failure (429, 5xx, 529, transport\nerror, timeout), 0–5.",
+            "minimum": 0
+          },
+          "request_timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Per-attempt upstream timeout in seconds (1–3600); `null` = no limit.",
             "minimum": 0
           }
         }
@@ -2031,13 +2299,24 @@
       },
       "RoutingSectionPayload": {
         "type": "object",
-        "description": "Routing section of the config: rules plus affinity settings.",
+        "description": "Routing section of the config: rules, affinity and router settings.",
         "required": [
           "routing"
         ],
         "properties": {
           "affinity": {
             "$ref": "#/components/schemas/AffinityPayload"
+          },
+          "router": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RouterSettingsPayload",
+                "description": "Retry/timeout settings; absent keeps the current ones."
+              }
+            ]
           },
           "routing": {
             "type": "array",

@@ -663,6 +663,8 @@ mod tests {
             routing: vec![],
             affinity: AffinityConfig::default(),
             quota: vec![],
+            models: vec![],
+            router: Default::default(),
         };
         let adapter = AnthropicAccountUsage::new("anthropic".into(), Arc::new(RwLock::new(cfg)));
         assert!(adapter.current_token().is_none());
@@ -699,6 +701,8 @@ mod tests {
             routing: vec![],
             affinity: AffinityConfig::default(),
             quota: vec![],
+            models: vec![],
+            router: Default::default(),
         };
         let adapter = AnthropicAccountUsage::new("Anthropic".into(), Arc::new(RwLock::new(cfg)));
         assert_eq!(
@@ -736,6 +740,8 @@ mod tests {
             routing: vec![],
             affinity: AffinityConfig::default(),
             quota: vec![],
+            models: vec![],
+            router: Default::default(),
         };
         let adapter = AnthropicAccountUsage::new("anthropic".into(), Arc::new(RwLock::new(cfg)));
         assert!(adapter.fetch_usage().is_none());

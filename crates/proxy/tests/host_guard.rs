@@ -67,6 +67,8 @@ async fn start() -> std::net::SocketAddr {
         routing: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
+        models: vec![],
+        router: Default::default(),
     }));
     let http = reqwest::Client::new();
     let stub: Arc<dyn Provider> = Arc::new(UpstreamProvider::new(
@@ -143,6 +145,7 @@ async fn start() -> std::net::SocketAddr {
             Arc::new(std::collections::HashMap::new()),
             read,
         )),
+        metrics: Arc::new(proxy::adapters::metrics::Metrics::new()),
     };
     let request_log: Arc<dyn RequestLogPort> = repo;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);

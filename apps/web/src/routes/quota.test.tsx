@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
+import { chooseOption } from "@/test/select";
 import { config } from "./providers/fixtures";
 
 type Schemas = components["schemas"];
@@ -43,11 +44,15 @@ describe("Quota screen", () => {
         },
       ],
     });
-    expect(await screen.findByLabelText("Provider, rule 1")).toHaveValue(
+    expect(await screen.findByLabelText("Provider, rule 1")).toHaveTextContent(
       "zai-coder",
     );
-    expect(screen.getByLabelText("Window, rule 1")).toHaveValue("calendar");
-    expect(screen.getByLabelText("Calendar unit, rule 1")).toHaveValue("day");
+    expect(screen.getByLabelText("Window, rule 1")).toHaveTextContent(
+      "Calendar",
+    );
+    expect(screen.getByLabelText("Calendar unit, rule 1")).toHaveTextContent(
+      "day",
+    );
     expect(screen.getByLabelText("Max requests, rule 1")).toHaveValue("100");
     expect(screen.getByLabelText("Warn %, rule 1")).toHaveValue("70");
   });
@@ -86,7 +91,8 @@ describe("Quota screen", () => {
 
     await user.click(screen.getByRole("button", { name: "Add quota rule" }));
     expect(screen.getByLabelText("Warn %, rule 1")).toHaveValue("80");
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Provider, rule 1"),
       "zai-coder",
     );
@@ -122,11 +128,13 @@ describe("Quota screen", () => {
       ],
     });
     await screen.findByLabelText("Window, rule 1");
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Window, rule 1"),
-      "calendar",
+      "Calendar",
     );
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Calendar unit, rule 1"),
       "hour",
     );
@@ -150,7 +158,8 @@ describe("Quota screen", () => {
     const { user, bodies } = setup(config);
     await screen.findByRole("button", { name: "Add quota rule" });
     await user.click(screen.getByRole("button", { name: "Add quota rule" }));
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Provider, rule 1"),
       "zai-coder",
     );
@@ -166,7 +175,8 @@ describe("Quota screen", () => {
     const { user } = setup(config, 400, "invalid quota: nope");
     await screen.findByRole("button", { name: "Add quota rule" });
     await user.click(screen.getByRole("button", { name: "Add quota rule" }));
-    await user.selectOptions(
+    await chooseOption(
+      user,
       screen.getByLabelText("Provider, rule 1"),
       "zai-coder",
     );
@@ -247,10 +257,7 @@ describe("Quota screen", () => {
       ],
     });
     const window = await screen.findByLabelText("Window, rule 1");
-    expect(window).toHaveValue("custom");
-    expect(
-      screen.getByRole("option", { name: "custom: rolling:90m-ish" }),
-    ).toBeInTheDocument();
+    expect(window).toHaveTextContent("custom: rolling:90m-ish");
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
 
     await user.type(screen.getByLabelText("Max requests, rule 1"), "5");

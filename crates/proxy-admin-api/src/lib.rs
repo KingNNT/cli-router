@@ -112,6 +112,13 @@ pub struct ConfigPayload {
     pub proxy_db: Option<String>,
     #[serde(default)]
     pub pricing_db: Option<String>,
+    /// Model aliases, in lookup order. Absent (`null`) on a write keeps the
+    /// current aliases, so a client that predates the field cannot wipe them.
+    #[serde(default)]
+    pub models: Option<Vec<ModelAliasPayload>>,
+    /// Retry/timeout settings. Absent on a write keeps the current ones.
+    #[serde(default)]
+    pub router: Option<RouterSettingsPayload>,
 }
 
 /// Body of a single-provider update. With `keep_stored_auth`, the server keeps
@@ -124,12 +131,27 @@ pub struct ProviderUpdateRequest {
     pub keep_stored_auth: bool,
 }
 
-/// Routing section of the config: rules plus affinity settings.
+/// Routing section of the config: rules, affinity and router settings.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct RoutingSectionPayload {
     pub routing: Vec<RoutingRulePayload>,
     #[serde(default)]
     pub affinity: AffinityPayload,
+    /// Retry/timeout settings; absent keeps the current ones.
+    #[serde(default)]
+    pub router: Option<RouterSettingsPayload>,
+}
+
+/// Retries for transient upstream failures and a per-attempt timeout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RouterSettingsPayload {
+    /// Extra attempts after a retryable failure (429, 5xx, 529, transport
+    /// error, timeout), 0–5.
+    #[serde(default)]
+    pub num_retries: u32,
+    /// Per-attempt upstream timeout in seconds (1–3600); `null` = no limit.
+    #[serde(default)]
+    pub request_timeout_secs: Option<u64>,
 }
 
 /// Quota section of the config.
@@ -257,7 +279,7 @@ pub enum AuthPayload {
     CodexAuto,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutingStrategyPayload {
     #[default]
@@ -281,6 +303,29 @@ pub struct RoutingRulePayload {
 pub struct MatchPayload {
     #[serde(default)]
     pub model: Option<String>,
+}
+
+/// A model alias: clients request `name`, the router serves it from
+/// `targets` using `strategy` (failover in order, or round-robin).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct ModelAliasPayload {
+    pub name: String,
+    #[serde(default)]
+    pub strategy: RoutingStrategyPayload,
+    pub targets: Vec<ModelTargetPayload>,
+}
+
+/// One target of a model alias: the provider and the model sent to it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct ModelTargetPayload {
+    pub provider: String,
+    pub model: String,
+}
+
+/// Model aliases section of the config (`PUT /admin/models`).
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ModelsSectionPayload {
+    pub models: Vec<ModelAliasPayload>,
 }
 
 /// `GET /admin/requests/recent?limit=N&offset=M`
@@ -308,6 +353,11 @@ pub struct RecentRequestItem {
     /// `None` when the request was a passthrough (no translation).
     #[serde(default)]
     pub translation_direction: Option<String>,
+    /// Model actually sent upstream when it differs from `model` (aliases,
+    /// `provider/model` namespaces). `None` for rows recorded before it was
+    /// tracked.
+    #[serde(default)]
+    pub upstream_model: Option<String>,
 }
 
 /// `POST /admin/providers/:name/test` request body.
@@ -730,6 +780,8 @@ mod config_payload_tests {
             },
             proxy_db: None,
             pricing_db: None,
+            models: None,
+            router: None,
         };
         let json_str = serde_json::to_string(&payload).unwrap();
         let parsed: ConfigPayload = serde_json::from_str(&json_str).unwrap();

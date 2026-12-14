@@ -44,6 +44,15 @@ const routingRoute = createRoute({
   ),
 });
 
+const modelsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/models",
+  component: lazyRouteComponent(
+    () => import("./routes/models"),
+    "ModelsScreen",
+  ),
+});
+
 const quotaRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/quota",
@@ -88,6 +97,7 @@ const routeTree = rootRoute.addChildren([
   statusRoute,
   providersRoute,
   routingRoute,
+  modelsRoute,
   quotaRoute,
   requestsRoute,
   usageRoute,

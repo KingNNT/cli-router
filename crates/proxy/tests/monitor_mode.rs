@@ -68,6 +68,8 @@ fn config(providers: Vec<ProviderConfig>, routing: Vec<RoutingRule>) -> Config {
         routing,
         affinity: Default::default(),
         quota: Vec::new(),
+        models: vec![],
+        router: Default::default(),
     }
 }
 

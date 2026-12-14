@@ -207,27 +207,48 @@ pub fn build_routing_provider(
                 "routing rule primary is in monitor mode; using its fallback"
             );
         }
-        let primary = leaves
-            .get(primary_name)
-            .ok_or_else(|| BuildError::UnknownProvider(primary_name.clone()))?
-            .clone();
-        let fallback: Vec<Arc<dyn Provider>> = chain
+        let named: Vec<(String, Arc<dyn Provider>)> = std::iter::once(primary_name)
+            .chain(chain)
             .map(|n| {
                 leaves
                     .get(n)
                     .cloned()
+                    .map(|p| (n.clone(), p))
                     .ok_or_else(|| BuildError::UnknownProvider(n.clone()))
             })
             .collect::<Result<_, _>>()?;
         builder = builder
-            .rule(pattern, rule.strategy, primary, fallback)
+            .rule_named(pattern, rule.strategy, named)
             .map_err(|e| BuildError::BadPattern(pattern.into(), e.to_string()))?;
+    }
+    for alias in &cfg.models {
+        let mut targets = Vec::with_capacity(alias.targets.len());
+        for t in &alias.targets {
+            if parked.contains(t.provider.as_str()) {
+                continue;
+            }
+            let leaf = leaves
+                .get(&t.provider)
+                .cloned()
+                .ok_or_else(|| BuildError::UnknownProvider(t.provider.clone()))?;
+            targets.push((t.provider.clone(), leaf, t.model.clone()));
+        }
+        if targets.is_empty() {
+            // Requests for the alias fall through to namespaces and rules.
+            tracing::warn!(
+                model = %alias.name,
+                "model alias skipped: every target is in monitor mode"
+            );
+            continue;
+        }
+        builder = builder.alias(&alias.name, alias.strategy, targets);
     }
     Ok(Arc::new(
         builder
             .leaves(leaves.clone())
             .affinity(cfg.affinity.clone())
             .quota(quota)
+            .router(cfg.router)
             .build(),
     ))
 }
@@ -541,6 +562,8 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
+            router: Default::default(),
         };
         let leaves = build_leaves(&cfg.providers, reqwest::Client::new()).unwrap();
         assert!(leaves.contains_key("on"));
@@ -739,6 +762,8 @@ mod tests {
                 routing: vec![],
                 affinity: Default::default(),
                 quota: vec![],
+                models: vec![],
+                router: Default::default(),
             }
         };
         let adapters = build_account_usage(Arc::new(std::sync::RwLock::new(config)));
@@ -793,6 +818,8 @@ mod tests {
             routing: vec![],
             affinity: Default::default(),
             quota: vec![],
+            models: vec![],
+            router: Default::default(),
         }
     }
 

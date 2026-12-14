@@ -1,0 +1,52 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { components } from "@/api/schema";
+import { config } from "@/routes/providers/fixtures";
+import { json } from "@/test/fakeFetch";
+import { renderApp } from "@/test/renderApp";
+
+type ConfigPayload = components["schemas"]["ConfigPayload"];
+
+describe("App shell", () => {
+  it("groups navigation into Overview and Configure", async () => {
+    renderApp("/ui/settings", {
+      "GET /admin/config": () => json<ConfigPayload>(config),
+      "GET /admin/status": () => json({}),
+    });
+    const nav = await screen.findByRole("navigation", { name: "Main" });
+    const overview = within(nav).getByRole("group", { name: "Overview" });
+    const configure = within(nav).getByRole("group", { name: "Configure" });
+    const links = (el: HTMLElement) =>
+      within(el)
+        .getAllByRole("link")
+        .map((a) => a.textContent);
+    expect(links(overview)).toEqual(["Status", "Usage", "Requests", "Account"]);
+    expect(links(configure)).toEqual([
+      "Providers",
+      "Models",
+      "Routing",
+      "Quota",
+      "Settings",
+    ]);
+    expect(within(nav).getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
+  it("shows the save bar only when a section has unsaved changes", async () => {
+    const user = userEvent.setup();
+    renderApp("/ui/settings", {
+      "GET /admin/config": () => json<ConfigPayload>(config),
+      "GET /admin/status": () => json({}),
+    });
+    const port = await screen.findByLabelText("Port");
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    await user.type(port, "1");
+    expect(
+      screen.getByRole("region", { name: "Unsaved changes" }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+});
