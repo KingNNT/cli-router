@@ -278,6 +278,80 @@ async fn timeout_on_last_target_is_an_upstream_timeout() {
 }
 
 #[tokio::test]
+async fn count_tokens_is_not_retried() {
+    let server = server_with(FlakyThen {
+        failures: 1,
+        fail: ResponseTemplate::new(503),
+        seen: Default::default(),
+    })
+    .await;
+    let cfg = config(
+        vec![credential("p", &server)],
+        RoutingStrategy::Failover,
+        retries(3),
+    );
+    let quota: Arc<dyn QuotaPort> = Arc::new(InMemoryQuota::new(vec![]));
+    let router = build_from_config(&cfg, reqwest::Client::new(), quota).unwrap();
+    let body = Bytes::from_static(br#"{"model":"m","messages":[]}"#);
+    let resp = router
+        .forward("/v1/messages/count_tokens", &HeaderMap::new(), body, false)
+        .await
+        .unwrap();
+    assert_eq!(status(&resp), 503);
+    assert_eq!(hits(&server).await, 1);
+}
+
+/// Upstream that sends response headers at once and the body `delay` later.
+async fn slow_body_server(delay: Duration) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = hits.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let body = serde_json::to_vec(&json!({
+                    "id": "msg", "type": "message", "role": "assistant", "content": [],
+                    "model": "m", "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 1}
+                }))
+                .unwrap();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(delay).await;
+                let _ = sock.write_all(&body).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), hits)
+}
+
+#[tokio::test]
+async fn timeout_does_not_cut_a_buffered_body_after_headers() {
+    let (uri, hits) = slow_body_server(Duration::from_secs(2)).await;
+    let mut cred = credential("slow", &MockServer::start().await);
+    cred.anthropic_base_url = Some(uri);
+    let cfg = config(
+        vec![cred],
+        RoutingStrategy::Failover,
+        RouterSettings {
+            num_retries: 2,
+            request_timeout_secs: Some(1),
+        },
+    );
+    assert_eq!(status(&send(&cfg).await.unwrap()), 200);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn round_robin_last_5xx_is_returned_and_retried() {
     let server = server_with(FlakyThen {
         failures: 1,

@@ -547,7 +547,9 @@ impl RoutingProvider {
             let result = self
                 .route_once(client_format, path, headers, body.clone(), streaming)
                 .await;
-            if attempt >= self.settings.num_retries {
+            // `count_tokens` has a local-estimate fallback; backing off there
+            // only delays the client's pre-flight.
+            if attempt >= self.settings.num_retries || path.ends_with("/count_tokens") {
                 return result;
             }
             let Some(delay) = retry_delay(&result, attempt) else {
@@ -715,8 +717,9 @@ impl RoutingProvider {
     }
 
     /// Call the leaf through the method matching its native `format`,
-    /// bounded by `settings.request_timeout_secs` (until response headers; a
-    /// stream that has started is governed by the stream idle timeout).
+    /// bounded by `settings.request_timeout_secs` until response headers
+    /// arrive (see `messages_protocol::send_bounded`); reading a buffered body
+    /// and a started stream are not bounded by it.
     async fn send(
         &self,
         name: &str,
@@ -748,14 +751,9 @@ impl RoutingProvider {
         let Some(secs) = self.settings.request_timeout_secs else {
             return call.await;
         };
-        tokio::time::timeout(std::time::Duration::from_secs(secs), call)
+        super::messages_protocol::HEADERS_TIMEOUT
+            .scope((name.to_string(), secs), call)
             .await
-            .unwrap_or_else(|_| {
-                Err(ProxyError::UpstreamTimeout {
-                    provider: name.to_string(),
-                    secs,
-                })
-            })
     }
 
     /// Translate a request body from `client_format` to the provider's native format.

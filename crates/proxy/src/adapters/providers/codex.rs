@@ -199,7 +199,7 @@ impl Provider for CodexProvider {
         }
         req = req.header("content-type", "application/json");
 
-        let resp = req.send().await?;
+        let resp = messages_protocol::send_bounded(req).await?;
         let status = resp.status().as_u16();
         let mut headers_out = HeaderMap::new();
         for (k, v) in resp.headers() {

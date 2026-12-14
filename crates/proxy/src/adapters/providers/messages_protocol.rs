@@ -13,6 +13,27 @@ use axum::http::HeaderMap;
 use bytes::Bytes;
 use futures::StreamExt;
 
+tokio::task_local! {
+    /// Set by the router around one attempt: the target name and the
+    /// `request_timeout_secs` bounding the wait for response headers. The body
+    /// of a buffered (non-streaming) response is read outside that bound, so a
+    /// long generation is not cut off and billed again by a retry.
+    pub(super) static HEADERS_TIMEOUT: (String, u64);
+}
+
+/// Send `req`, bounded by [`HEADERS_TIMEOUT`] when the router set one.
+pub(super) async fn send_bounded(
+    req: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, ProxyError> {
+    let Ok((provider, secs)) = HEADERS_TIMEOUT.try_with(Clone::clone) else {
+        return Ok(req.send().await?);
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(secs), req.send()).await {
+        Ok(resp) => Ok(resp?),
+        Err(_) => Err(ProxyError::UpstreamTimeout { provider, secs }),
+    }
+}
+
 pub(super) const HOP_BY_HOP: &[&str] = &[
     "connection",
     "keep-alive",
@@ -292,7 +313,7 @@ async fn send_request(
             req = req.header("anthropic-beta", "oauth-2025-04-20");
         }
     }
-    let resp = req.send().await?;
+    let resp = send_bounded(req).await?;
     let status = resp.status().as_u16();
     if status >= 400 {
         tracing::warn!(
