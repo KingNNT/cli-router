@@ -6,6 +6,7 @@ import {
   Boxes,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   Gauge,
   KeyRound,
   type LucideIcon,
@@ -45,6 +46,7 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
       { to: "/models", label: "Models", icon: Boxes },
       { to: "/quota", label: "Quota", icon: Gauge },
       { to: "/settings", label: "Settings", icon: Settings },
+      { to: "/muse", label: "Muse video", icon: Clapperboard },
     ],
   },
 ];
