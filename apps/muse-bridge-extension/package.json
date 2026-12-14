@@ -1,0 +1,11 @@
+{
+  "name": "muse-bridge-extension",
+  "private": true,
+  "description": "cli-router Muse bridge Chrome extension (load unpacked; no build step)",
+  "scripts": {
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.0.0"
+  }
+}
