@@ -10,8 +10,9 @@ A Rust workspace named **`cli-router`** with **3 binary apps** and **2 library c
   `~/.local/share/opencode/opencode.db`, Claude Code's JSONL session files, and Codex CLI's
   rollout JSONL files at `~/.codex/sessions/`, then renders token/cost usage as a
   ccusage-style dashboard. Menu-driven, not argv-driven. Has both `lib` and `bin` targets.
-- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Multi-provider routing with glob-based model matching, `provider/model` namespace overrides, round-robin load balancing with 429 cooldown, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts both Anthropic (`POST /v1/messages`) and OpenAI (`POST /v1/chat/completions`) formats, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI.
+- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Multi-provider routing with glob-based model matching, `provider/model` namespace overrides, round-robin load balancing with 429 cooldown, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts both Anthropic (`POST /v1/messages`) and OpenAI (`POST /v1/chat/completions`) formats, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI / web UI. Serves an embedded React web UI at `/ui` (same admin API; admin + `/ui` routes reject non-loopback `Host` headers with 403).
 - **`proxy-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config, manage providers, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
+- **`apps/web`** — Vite + React + TypeScript SPA (bun, TanStack Query/Router, shadcn/ui + Tailwind) for the proxy admin API. Not a Cargo crate: built to `apps/web/dist` and embedded into the proxy binary via `rust-embed`.
 
 Shared libraries:
 - **`shared`** — domain types, ports, and pricing adapters used by both apps.
@@ -19,7 +20,7 @@ Shared libraries:
 
 ## Commands
 
-The workspace has 5 crates. Crate directory names match package names one-for-one.
+The workspace has 5 crates. Crate directory names match package names one-for-one. `apps/web` is a separate bun project (not a workspace member); use `bun` there (`bun run typecheck | lint | test | build | check:api`).
 
 ```bash
 # Run a binary
@@ -53,6 +54,8 @@ mise run dev:proxy-tui     # run proxy-tui pointed at dev proxy
 mise run dev:reset         # delete dev DBs and re-clone from prod
 mise run dev:paths         # print resolved dev paths and ports
 mise run dev:seed-requests # insert mock requests into dev DB
+mise run dev:web           # web UI dev server (Vite) proxied to the dev proxy
+mise run web:build         # build apps/web/dist (embedded by the proxy; run before installing it)
 
 # Apps (production install into ~/.cargo/bin)
 mise run prod:apps:install         # install proxy, proxy-tui, and analysis
@@ -102,6 +105,11 @@ crates/
 │       ├── lib.rs          library root (shared types for tests)
 │       └── main.rs         composition root
 │
+├── apps/web/            # Vite + React SPA served by the proxy at /ui
+│   ├── src/                routes, screens, shadcn/ui components
+│   ├── openapi.json        snapshot of the proxy OpenAPI spec (types are generated from it)
+│   └── dist/               build output embedded by the proxy (placeholder page when unbuilt)
+│
 ├── proxy-admin-api/     # library — shared DTOs for admin API
 │   └── src/lib.rs          AuthPayload, ConfigPayload, StatusResponse, etc.
 │
@@ -130,7 +138,8 @@ crates/
     │                   TestProvider, GetRecentRequests, GetUsageSummary,
     │                   GetAccountUsage, GetQuotaStatus,
     │                   StartAnthropicOAuth, CompleteAnthropicOAuth,
-    │                   StartOpenAiOAuth, CompleteOpenAiOAuth)
+    │                   StartOpenAiOAuth, CompleteOpenAiOAuth,
+    │                   provider CRUD, UpdateRouting/Quota/Settings, provider kinds)
     ├── adapters/
     │   ├── providers/  AnthropicProvider, ZaiProvider, DeepSeekProvider,
     │   │               OpenAiProvider (OpenAI-compatible with OAuth),
@@ -170,7 +179,12 @@ crates/
         ├── frameworks/     framework ring — axum router (`/v1/messages`,
         │                   `/v1/messages/count_tokens`, `/v1/chat/completions`,
         │                   `/admin/*`), admin handler glue, openapi (utoipa spec,
-        │                   Swagger UI, ReDoc), TeedStream, ProxyError IntoResponse
+        │                   Swagger UI, ReDoc), TeedStream, ProxyError IntoResponse,
+        │                   web_ui (embedded SPA at `/ui`), host_guard (loopback Host check)
+        │                   Config-editing admin routes (serialized under one write lock):
+        │                   `POST /admin/providers`, `PUT|DELETE /admin/providers/{name}`,
+        │                   `PUT /admin/routing`, `PUT /admin/quota`, `PUT /admin/settings`,
+        │                   `GET /admin/provider-kinds`
         └── main.rs         composition root
 ```
 
@@ -271,5 +285,6 @@ Detailed conventions live in `.claude/rules/`:
 - **Codex usage source** — spec `docs/superpowers/specs/2026-08-08-codex-usage-source-design.md`, plan `docs/superpowers/plans/2026-08-08-codex-usage-source.md`.
 - **OpenCode Go provider** — spec `docs/superpowers/specs/2026-08-14-opencode-go-provider-design.md`, plan `docs/superpowers/plans/2026-08-14-opencode-go-provider.md`.
 - **Muse Code provider (device login)** — spec `docs/superpowers/specs/2026-12-11-muse-provider-design.md`.
+- **Proxy web UI** — spec `docs/superpowers/specs/2026-12-12-proxy-web-ui-design.md`, plan `docs/superpowers/plans/2026-12-12-proxy-web-ui.md`.
 
 Consult these for motivation before changing data shapes, ring boundaries, or proxy contracts.

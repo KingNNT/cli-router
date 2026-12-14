@@ -1,0 +1,2376 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "CLI Router Proxy API",
+    "description": "HTTP proxy for LLM providers with usage capture, routing, and admin dashboard.",
+    "license": {
+      "name": ""
+    },
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/admin/account/usage": {
+      "get": {
+        "tags": [
+          "Usage"
+        ],
+        "operationId": "account_usage_handler",
+        "responses": {
+          "200": {
+            "description": "Provider account balances and quota",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountUsageResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/config": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "get_config_handler",
+        "responses": {
+          "200": {
+            "description": "Current proxy configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "update_config_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Config updated, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid config payload"
+          },
+          "500": {
+            "description": "Internal error"
+          }
+        }
+      }
+    },
+    "/admin/oauth/anthropic/complete": {
+      "post": {
+        "tags": [
+          "OAuth"
+        ],
+        "operationId": "oauth_complete_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OAuth completion result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompleteOAuthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/oauth/anthropic/start": {
+      "post": {
+        "tags": [
+          "OAuth"
+        ],
+        "operationId": "oauth_start_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OAuth authorization URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartOAuthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/oauth/muse/complete": {
+      "post": {
+        "tags": [
+          "OAuth"
+        ],
+        "operationId": "muse_login_complete_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Device login result; `pending` means not approved yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompleteOAuthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/oauth/muse/start": {
+      "post": {
+        "tags": [
+          "OAuth"
+        ],
+        "operationId": "muse_login_start_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Device login started: open `authorization_url` and enter `user_code`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartOAuthResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Meta refused or was unreachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/oauth/openai/complete": {
+      "post": {
+        "tags": [
+          "OAuth"
+        ],
+        "operationId": "openai_oauth_complete_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OAuth completion result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompleteOAuthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/oauth/openai/start": {
+      "post": {
+        "tags": [
+          "OAuth"
+        ],
+        "operationId": "openai_oauth_start_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OAuth authorization URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartOAuthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/provider-kinds": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "provider_kinds_handler",
+        "responses": {
+          "200": {
+            "description": "Per-kind metadata for building provider forms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderKindsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/providers": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "create_provider_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Provider created, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Rejected change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/providers/{name}": {
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "update_provider_handler",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Provider name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Provider updated, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Rejected change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "delete_provider_handler",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Provider name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider deleted, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Rejected change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/providers/{name}/test": {
+      "post": {
+        "tags": [
+          "Providers"
+        ],
+        "operationId": "test_provider_handler",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Provider name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Provider test result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestProviderResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/quota": {
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "update_quota_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotaSectionPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Quota updated, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Rejected change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/quota/status": {
+      "get": {
+        "tags": [
+          "Usage"
+        ],
+        "operationId": "quota_status_handler",
+        "responses": {
+          "200": {
+            "description": "Per-provider quota health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaStatusListDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/requests/recent": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "recent_handler",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Max rows to return",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Row offset for pagination",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recent request log entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecentRequestsResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          }
+        }
+      }
+    },
+    "/admin/routing": {
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "update_routing_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutingSectionPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Routing updated, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Rejected change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/settings": {
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "update_settings_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Settings updated, returns new config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigPayload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Rejected change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/status": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "status_handler",
+        "responses": {
+          "200": {
+            "description": "Proxy uptime and request counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          }
+        }
+      }
+    },
+    "/admin/usage/summary": {
+      "get": {
+        "tags": [
+          "Usage"
+        ],
+        "operationId": "usage_summary_handler",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start timestamp (epoch ms)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End timestamp (epoch ms)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregate usage summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSummaryResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error"
+          }
+        }
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "tags": [
+          "Proxy"
+        ],
+        "operationId": "chat_completions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenAIChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Chat completion response (streaming or buffered)"
+          },
+          "400": {
+            "description": "Bad request — invalid body or missing fields"
+          },
+          "429": {
+            "description": "Rate limited"
+          },
+          "502": {
+            "description": "Upstream provider error"
+          }
+        }
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "tags": [
+          "Proxy"
+        ],
+        "operationId": "messages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnthropicMessagesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Message response (streaming or buffered JSON)"
+          },
+          "400": {
+            "description": "Bad request — invalid body or missing fields"
+          },
+          "429": {
+            "description": "Rate limited — all providers in pool are throttled"
+          },
+          "502": {
+            "description": "Upstream provider error"
+          }
+        }
+      }
+    },
+    "/v1/messages/count_tokens": {
+      "post": {
+        "tags": [
+          "Proxy"
+        ],
+        "summary": "Handles `POST /v1/messages/count_tokens` — forwards the token counting\nrequest to the upstream provider. Claude Code requires this endpoint;\nwithout it, clients get a 404 \"Not Found\" error.",
+        "operationId": "count_tokens",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CountTokensRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Token count estimate"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "502": {
+            "description": "Upstream provider error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccountUsageResponse": {
+        "type": "object",
+        "description": "`GET /admin/account/usage`\n\nMerged account-level usage from all configured providers.",
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderAccountUsageDto"
+            }
+          }
+        }
+      },
+      "AffinityPayload": {
+        "type": "object",
+        "description": "Affinity config for conversation-affinity hashing (editable via `ConfigPayload`).",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AffinityStatus": {
+        "type": "object",
+        "description": "Affinity (sticky-auth) status reported by `GET /admin/status`.",
+        "required": [
+          "enabled",
+          "headers"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AnthropicMessage": {
+        "type": "object",
+        "description": "A single message in an Anthropic conversation.",
+        "required": [
+          "role",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "description": "Message content (string or array of content blocks)."
+          },
+          "role": {
+            "type": "string",
+            "description": "Role: \"user\" or \"assistant\"."
+          }
+        }
+      },
+      "AnthropicMessagesRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/messages` (Anthropic Messages API).",
+        "required": [
+          "model",
+          "messages",
+          "max_tokens"
+        ],
+        "properties": {
+          "max_tokens": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Maximum tokens to generate.",
+            "minimum": 0
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicMessage"
+            },
+            "description": "Conversation messages."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model identifier (e.g. \"claude-sonnet-4-20250514\", \"glm-5\")."
+          },
+          "stop_sequences": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Stop sequences."
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Enable server-sent events streaming."
+          },
+          "system": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "System prompt."
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Sampling temperature (0.0–1.0)."
+          },
+          "top_p": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Top-p nucleus sampling."
+          }
+        }
+      },
+      "ApiError": {
+        "type": "object",
+        "description": "Minimal error envelope returned on failure.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "AuthPayload": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "passthrough"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "value",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "api_key"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "value",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "bearer"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "access_token",
+              "refresh_token",
+              "expires_at_ms",
+              "type"
+            ],
+            "properties": {
+              "access_token": {
+                "type": "string"
+              },
+              "expires_at_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "refresh_token": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "anthropic_oauth"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "access_token",
+              "refresh_token",
+              "expires_at_ms",
+              "type"
+            ],
+            "properties": {
+              "access_token": {
+                "type": "string"
+              },
+              "expires_at_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "refresh_token": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "openai_oauth"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "codex_auto"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "CompleteOAuthRequest": {
+        "type": "object",
+        "description": "`POST /admin/oauth/anthropic/complete` request body.",
+        "required": [
+          "state_id",
+          "code",
+          "provider_name"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The `code` value from the redirect URL (everything before `#`)."
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "state_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CompleteOAuthResponse": {
+        "type": "object",
+        "description": "`POST /admin/oauth/anthropic/complete` response.",
+        "required": [
+          "success"
+        ],
+        "properties": {
+          "config": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConfigPayload",
+                "description": "Updated config snapshot if `success` — the named provider now has\n`auth = bearer` with the access token from Anthropic."
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "Device-code flow only: the user has not approved yet. The login is\nstill open — call `complete` again after approving."
+          },
+          "success": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ConfigPayload": {
+        "type": "object",
+        "description": "`GET /admin/config` and `PUT /admin/config` body.\n\nMirrors `proxy::config::Config` but lives outside the proxy crate so the\nTUI can deserialise it without depending on the daemon.\n\nAuth secrets are NOT redacted — the admin API is bound to `127.0.0.1` and\npresumed trusted. If you expose it beyond loopback, add a bearer token in\nfront (Phase 2 does not).",
+        "required": [
+          "port"
+        ],
+        "properties": {
+          "affinity": {
+            "$ref": "#/components/schemas/AffinityPayload"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pricing_db": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderPayload"
+            }
+          },
+          "proxy_db": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quota": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaPayload"
+            }
+          },
+          "routing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingRulePayload"
+            }
+          }
+        }
+      },
+      "CountTokensRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/messages/count_tokens`.",
+        "required": [
+          "model",
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicMessage"
+            },
+            "description": "Messages to count tokens for."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model identifier."
+          },
+          "system": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "System prompt (included in count)."
+          }
+        }
+      },
+      "DailyUsageRow": {
+        "type": "object",
+        "required": [
+          "date",
+          "requests",
+          "input_tokens",
+          "output_tokens",
+          "cache_read_tokens",
+          "cache_creation_tokens",
+          "cost_usd"
+        ],
+        "properties": {
+          "cache_creation_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cost_usd": {
+            "type": "number",
+            "format": "double"
+          },
+          "date": {
+            "type": "string",
+            "description": "Local-tz date as `YYYY-MM-DD`."
+          },
+          "input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent for opaque failures (`internal`, `upstream_unavailable`)."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "description": "Wire body of every `ProxyError` response: `{\"error\":{\"type\":...,\"message\":...}}`.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        }
+      },
+      "MatchPayload": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ModelBreakdownItemDto": {
+        "type": "object",
+        "description": "Per-model usage breakdown item.",
+        "required": [
+          "model",
+          "tokens",
+          "calls"
+        ],
+        "properties": {
+          "calls": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cost_usd": {
+            "type": "number",
+            "format": "double"
+          },
+          "model": {
+            "type": "string"
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ModelUsageDto": {
+        "type": "object",
+        "required": [
+          "total_tokens",
+          "total_calls",
+          "period_start_ms",
+          "period_end_ms"
+        ],
+        "properties": {
+          "model_breakdown": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelBreakdownItemDto"
+            }
+          },
+          "period_end_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "period_start_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_calls": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ModelUsageRow": {
+        "type": "object",
+        "required": [
+          "model",
+          "provider",
+          "requests",
+          "input_tokens",
+          "output_tokens",
+          "cache_read_tokens",
+          "cache_creation_tokens",
+          "cost_usd"
+        ],
+        "properties": {
+          "cache_creation_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cost_usd": {
+            "type": "number",
+            "format": "double"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "provider": {
+            "type": "string",
+            "description": "Value from `requests.provider` as logged — may be `\"anthropic\"`,\n`\"zai\"`, or `\"router\"` per the existing `StatusResponse` note."
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "OpenAIChatMessage": {
+        "type": "object",
+        "description": "A single message in an OpenAI chat conversation.",
+        "required": [
+          "role",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "description": "Message content."
+          },
+          "role": {
+            "type": "string",
+            "description": "Role: \"system\", \"user\", \"assistant\", or \"tool\"."
+          }
+        }
+      },
+      "OpenAIChatRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/chat/completions` (OpenAI Chat API).",
+        "required": [
+          "model",
+          "messages"
+        ],
+        "properties": {
+          "max_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Maximum tokens to generate.",
+            "minimum": 0
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenAIChatMessage"
+            },
+            "description": "Conversation messages."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model identifier. Use `provider/model` namespace syntax to override routing."
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Enable server-sent events streaming."
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Sampling temperature (0.0–2.0)."
+          },
+          "top_p": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Top-p nucleus sampling."
+          }
+        }
+      },
+      "ProviderAccountUsageDto": {
+        "type": "object",
+        "required": [
+          "provider",
+          "status",
+          "windows"
+        ],
+        "properties": {
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_usage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelUsageDto"
+              }
+            ]
+          },
+          "monthly_cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProviderUsageStatus"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageWindowDto"
+            }
+          }
+        }
+      },
+      "ProviderKindInfo": {
+        "type": "object",
+        "required": [
+          "kind",
+          "label",
+          "auth_types",
+          "thinking_levels",
+          "supports_thinking_mode",
+          "supports_format_mode",
+          "supports_sanitize_empty_tools"
+        ],
+        "properties": {
+          "auth_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`AuthPayload` `type` tags this kind accepts."
+          },
+          "default_anthropic_base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default_openai_base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "description": "Wire value for `ProviderPayload.kind`."
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable name."
+          },
+          "login_flow": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Interactive sign-in flow the admin API offers for this kind:\n`anthropic_oauth` (`/admin/oauth/anthropic/*`), `openai_oauth`\n(`/admin/oauth/openai/*`) or `muse_device` (`/admin/oauth/muse/*`)."
+          },
+          "preset_model_formats": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Prefill for `ProviderPayload.model_formats` on a new provider."
+          },
+          "suggested_test_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Default model for the provider connectivity test."
+          },
+          "supports_format_mode": {
+            "type": "boolean"
+          },
+          "supports_sanitize_empty_tools": {
+            "type": "boolean"
+          },
+          "supports_thinking_mode": {
+            "type": "boolean"
+          },
+          "thinking_levels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`ProviderPayload.thinking_level` values this kind offers, besides\n`unset` (always valid)."
+          }
+        }
+      },
+      "ProviderKindsResponse": {
+        "type": "object",
+        "description": "`GET /admin/provider-kinds` — one entry per provider kind, in the proxy's\ndeclaration order. Clients render the provider form from this instead of\nkeeping their own per-kind rules.",
+        "required": [
+          "kinds"
+        ],
+        "properties": {
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderKindInfo"
+            }
+          }
+        }
+      },
+      "ProviderPayload": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "anthropic_base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auth": {
+            "$ref": "#/components/schemas/AuthPayload"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Legacy two-state flag, kept for clients that predate `mode`. The daemon\nwrites it as `mode != disabled` and only reads it when `mode` is absent."
+          },
+          "format_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Which configured endpoint(s) the proxy may use: `both` (default),\n`anthropic`, or `openai`. Pinning one format makes the proxy translate\nclients that speak the other."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_concurrent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How far this provider participates: `enabled` | `monitor` | `disabled`.\n`monitor` keeps reporting account usage while never being routed to.\nAbsent means the daemon falls back to `enabled` below, so a client that\npredates this field still turns providers off the way it always did."
+          },
+          "model_formats": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Per-model wire-format overrides, `glob=format` pairs joined by commas\n(`format` is `anthropic`, `openai` or `responses`). First match wins."
+          },
+          "name": {
+            "type": "string"
+          },
+          "openai_base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sanitize_empty_tools": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "thinking_force": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "When true the level overrides a value the client sent; when false it\nonly fills in what the client omitted."
+          },
+          "thinking_level": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Thinking level for this provider, from the kind's offered list:\n`unset` | `off` | `minimal` | `low` | `medium` | `high` | `xhigh` |\n`max` | `adaptive`. Absent or empty means `unset`."
+          },
+          "thinking_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ProviderUpdateRequest": {
+        "type": "object",
+        "description": "Body of a single-provider update. With `keep_stored_auth`, the server keeps\nthe auth it currently holds and ignores `provider.auth`, so a stale client\ncopy can't overwrite tokens refreshed in the background.",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "keep_stored_auth": {
+            "type": "boolean"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderPayload"
+          }
+        }
+      },
+      "ProviderUsageStatus": {
+        "type": "string",
+        "enum": [
+          "available",
+          "not_supported",
+          "error"
+        ]
+      },
+      "QuotaMetricDto": {
+        "type": "object",
+        "required": [
+          "used",
+          "pct",
+          "state"
+        ],
+        "properties": {
+          "max": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "pct": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/QuotaMetricState"
+          },
+          "used": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "QuotaMetricState": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "warn",
+          "rejecting",
+          "unconfigured"
+        ]
+      },
+      "QuotaPayload": {
+        "type": "object",
+        "description": "A single quota rule (editable via `ConfigPayload`).",
+        "required": [
+          "provider",
+          "window"
+        ],
+        "properties": {
+          "max_input_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_requests": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "provider": {
+            "type": "string"
+          },
+          "warn_pct": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "window": {
+            "type": "string"
+          }
+        }
+      },
+      "QuotaSectionPayload": {
+        "type": "object",
+        "description": "Quota section of the config.",
+        "required": [
+          "quota"
+        ],
+        "properties": {
+          "quota": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaPayload"
+            }
+          }
+        }
+      },
+      "QuotaStatusDto": {
+        "type": "object",
+        "required": [
+          "provider",
+          "window",
+          "window_resets_in_ms",
+          "requests",
+          "input_tokens",
+          "output_tokens"
+        ],
+        "properties": {
+          "input_tokens": {
+            "$ref": "#/components/schemas/QuotaMetricDto"
+          },
+          "output_tokens": {
+            "$ref": "#/components/schemas/QuotaMetricDto"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "requests": {
+            "$ref": "#/components/schemas/QuotaMetricDto"
+          },
+          "window": {
+            "type": "string"
+          },
+          "window_resets_in_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "QuotaStatusListDto": {
+        "type": "object",
+        "description": "`GET /admin/quota/status`",
+        "required": [
+          "quotas"
+        ],
+        "properties": {
+          "quotas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaStatusDto"
+            }
+          }
+        }
+      },
+      "RecentRequestItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "started_at_ms",
+          "provider",
+          "model",
+          "status"
+        ],
+        "properties": {
+          "cache_creation_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "cache_read_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "model": {
+            "type": "string"
+          },
+          "output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "started_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          },
+          "translation_direction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cross-format translation direction, e.g. `\"anthropic→openai\"`.\n`None` when the request was a passthrough (no translation)."
+          }
+        }
+      },
+      "RecentRequestsResponse": {
+        "type": "object",
+        "description": "`GET /admin/requests/recent?limit=N&offset=M`",
+        "required": [
+          "items",
+          "total_count"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentRequestItem"
+            }
+          },
+          "total_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "RoutingRulePayload": {
+        "type": "object",
+        "required": [
+          "match",
+          "provider"
+        ],
+        "properties": {
+          "fallback": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "match": {
+            "$ref": "#/components/schemas/MatchPayload"
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "provider": {
+            "type": "string"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/RoutingStrategyPayload"
+          }
+        }
+      },
+      "RoutingSectionPayload": {
+        "type": "object",
+        "description": "Routing section of the config: rules plus affinity settings.",
+        "required": [
+          "routing"
+        ],
+        "properties": {
+          "affinity": {
+            "$ref": "#/components/schemas/AffinityPayload"
+          },
+          "routing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutingRulePayload"
+            }
+          }
+        }
+      },
+      "RoutingStrategyPayload": {
+        "type": "string",
+        "enum": [
+          "failover",
+          "round_robin"
+        ]
+      },
+      "SettingsPayload": {
+        "type": "object",
+        "description": "Daemon-level settings. A `None` path keeps the current value.",
+        "required": [
+          "port"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pricing_db": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "proxy_db": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StartOAuthRequest": {
+        "type": "object",
+        "description": "`POST /admin/oauth/anthropic/start` request body — names the provider\nwhose auth will be replaced once the flow completes.",
+        "required": [
+          "provider_name"
+        ],
+        "properties": {
+          "provider_name": {
+            "type": "string"
+          }
+        }
+      },
+      "StartOAuthResponse": {
+        "type": "object",
+        "description": "`POST /admin/oauth/anthropic/start` response.",
+        "required": [
+          "authorization_url",
+          "state_id"
+        ],
+        "properties": {
+          "authorization_url": {
+            "type": "string",
+            "description": "Open this in a browser. Anthropic redirects to a manual-callback\npage that displays `code#state` for the user to copy."
+          },
+          "state_id": {
+            "type": "string",
+            "description": "Echoed in `CompleteOAuthRequest` so the daemon can match the\npasted code back to the right PKCE verifier."
+          },
+          "user_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Code the user types on the verification page. Set only by the\ndevice-code flow (Muse); paste flows leave it out."
+          }
+        }
+      },
+      "StatusResponse": {
+        "type": "object",
+        "description": "`GET /admin/status`",
+        "required": [
+          "started_at_ms",
+          "uptime_seconds",
+          "total_requests",
+          "requests_by_provider",
+          "requests_by_status",
+          "affinity",
+          "translations_completed",
+          "translations_failed",
+          "translation_directions"
+        ],
+        "properties": {
+          "affinity": {
+            "$ref": "#/components/schemas/AffinityStatus",
+            "description": "Current affinity (sticky-auth) configuration."
+          },
+          "requests_by_provider": {
+            "type": "object",
+            "description": "Per-provider counts. Key is the provider name as written to the DB\n(currently `\"router\"`, `\"anthropic\"`, `\"zai\"` — Phase 1 limitation).",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "requests_by_status": {
+            "type": "object",
+            "description": "Per-status counts (`started`, `completed`, `errored`).",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "started_at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Epoch milliseconds when the daemon started."
+          },
+          "total_requests": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total rows in the `requests` table.",
+            "minimum": 0
+          },
+          "translation_directions": {
+            "type": "object",
+            "description": "Per-direction translation counts (e.g. `\"anthropic→openai\"` → 3).",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "translations_completed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Count of requests that involved cross-format translation and completed.",
+            "minimum": 0
+          },
+          "translations_failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Count of requests that involved cross-format translation and errored.",
+            "minimum": 0
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds since `started_at_ms`.",
+            "minimum": 0
+          }
+        }
+      },
+      "TestProviderRequest": {
+        "type": "object",
+        "description": "`POST /admin/providers/:name/test` request body.",
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id to ping with. The TUI reads this from the provider config\n(e.g. `\"claude-3-5-haiku-latest\"` for an Anthropic provider, `\"glm-4.5-air\"`\nfor Z.ai). Server returns 400 if missing."
+          }
+        }
+      },
+      "TestProviderResponse": {
+        "type": "object",
+        "description": "`POST /admin/providers/:name/test`",
+        "required": [
+          "success",
+          "latency_ms"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latency_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "success": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UsageSubItemDto": {
+        "type": "object",
+        "required": [
+          "label",
+          "used"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "used": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UsageSummaryResponse": {
+        "type": "object",
+        "description": "`GET /admin/usage/summary?from=<ms>&to=<ms>`\n\nServer-side aggregated view of the proxy's request log. `from`/`to` are\ninclusive epoch milliseconds. Both arrays are empty when no rows match.",
+        "required": [
+          "from_ms",
+          "to_ms",
+          "daily",
+          "models"
+        ],
+        "properties": {
+          "daily": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DailyUsageRow"
+            },
+            "description": "One row per local-tz day. Sorted by `date` ascending."
+          },
+          "from_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelUsageRow"
+            },
+            "description": "One row per (model, provider) pair. Sorted by `cost_usd` descending."
+          },
+          "to_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "UsageWindowDto": {
+        "type": "object",
+        "required": [
+          "label",
+          "used_pct",
+          "sub_items"
+        ],
+        "properties": {
+          "is_balance_info": {
+            "type": "boolean",
+            "description": "True when this window shows balance info (text) instead of a quota bar."
+          },
+          "label": {
+            "type": "string"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "resets_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sub_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageSubItemDto"
+            }
+          },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "used_pct": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Proxy",
+      "description": "LLM proxy endpoints"
+    },
+    {
+      "name": "Admin",
+      "description": "Configuration and status"
+    },
+    {
+      "name": "Usage",
+      "description": "Usage metrics and quotas"
+    },
+    {
+      "name": "Providers",
+      "description": "Provider management"
+    },
+    {
+      "name": "OAuth",
+      "description": "OAuth authentication flows"
+    }
+  ]
+}

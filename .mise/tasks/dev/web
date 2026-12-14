@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Run the web UI dev server against the dev proxy (port 8788)"
+#MISE alias="dw"
+
+set -euo pipefail
+
+# Keep in sync with the dev port printed by dev:paths.
+DEV_PORT=8788
+
+cd "$MISE_PROJECT_ROOT/apps/web"
+PROXY_URL="http://127.0.0.1:$DEV_PORT" bun run dev

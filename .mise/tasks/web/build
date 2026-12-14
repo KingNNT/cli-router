@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Build the web UI (apps/web/dist) that the proxy embeds"
+#MISE alias="wb"
+
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT/apps/web"
+bun install --frozen-lockfile
+bun run build

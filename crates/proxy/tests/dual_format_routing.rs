@@ -111,6 +111,13 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
             live.clone(),
             http.clone(),
         )),
+        get_provider_kinds: Arc::new(proxy::application::use_cases::GetProviderKinds::new()),
+        patch_config: Arc::new(proxy::application::use_cases::PatchConfig::new(
+            cfg.clone(),
+            config_repo.clone(),
+            live.clone(),
+            http.clone(),
+        )),
         test_provider: Arc::new(TestProvider::new(cfg.clone(), http.clone())),
         start_oauth: Arc::new(StartAnthropicOAuth::new(oauth_sessions.clone())),
         complete_oauth: Arc::new(CompleteAnthropicOAuth::new(

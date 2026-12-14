@@ -110,6 +110,76 @@ pub struct ConfigPayload {
     pub pricing_db: Option<String>,
 }
 
+/// Body of a single-provider update. With `keep_stored_auth`, the server keeps
+/// the auth it currently holds and ignores `provider.auth`, so a stale client
+/// copy can't overwrite tokens refreshed in the background.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ProviderUpdateRequest {
+    pub provider: ProviderPayload,
+    #[serde(default)]
+    pub keep_stored_auth: bool,
+}
+
+/// Routing section of the config: rules plus affinity settings.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RoutingSectionPayload {
+    pub routing: Vec<RoutingRulePayload>,
+    #[serde(default)]
+    pub affinity: AffinityPayload,
+}
+
+/// Quota section of the config.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct QuotaSectionPayload {
+    pub quota: Vec<QuotaPayload>,
+}
+
+/// Daemon-level settings. A `None` path keeps the current value.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SettingsPayload {
+    pub port: u16,
+    #[serde(default)]
+    pub proxy_db: Option<String>,
+    #[serde(default)]
+    pub pricing_db: Option<String>,
+}
+
+// ---- Provider kinds ----
+
+/// `GET /admin/provider-kinds` — one entry per provider kind, in the proxy's
+/// declaration order. Clients render the provider form from this instead of
+/// keeping their own per-kind rules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ProviderKindsResponse {
+    pub kinds: Vec<ProviderKindInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ProviderKindInfo {
+    /// Wire value for `ProviderPayload.kind`.
+    pub kind: String,
+    /// Human-readable name.
+    pub label: String,
+    pub default_anthropic_base_url: Option<String>,
+    pub default_openai_base_url: Option<String>,
+    /// `AuthPayload` `type` tags this kind accepts.
+    pub auth_types: Vec<String>,
+    /// `ProviderPayload.thinking_level` values this kind offers, besides
+    /// `unset` (always valid).
+    pub thinking_levels: Vec<String>,
+    pub supports_thinking_mode: bool,
+    pub supports_format_mode: bool,
+    pub supports_sanitize_empty_tools: bool,
+    /// Prefill for `ProviderPayload.model_formats` on a new provider.
+    pub preset_model_formats: Option<String>,
+    /// Default model for the provider connectivity test.
+    pub suggested_test_model: Option<String>,
+    /// Interactive sign-in flow the admin API offers for this kind:
+    /// `anthropic_oauth` (`/admin/oauth/anthropic/*`), `openai_oauth`
+    /// (`/admin/oauth/openai/*`) or `muse_device` (`/admin/oauth/muse/*`).
+    pub login_flow: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ProviderPayload {
     pub name: String,
@@ -252,6 +322,21 @@ pub struct TestProviderResponse {
     pub status_code: Option<u16>,
     pub latency_ms: u64,
     pub error: Option<String>,
+}
+
+/// Wire body of every `ProxyError` response: `{"error":{"type":...,"message":...}}`.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ErrorEnvelope {
+    pub error: ErrorDetail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ErrorDetail {
+    #[serde(rename = "type")]
+    pub r#type: String,
+    /// Absent for opaque failures (`internal`, `upstream_unavailable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// Minimal error envelope returned on failure.

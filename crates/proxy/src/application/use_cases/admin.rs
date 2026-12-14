@@ -16,7 +16,8 @@ use axum::http::HeaderMap;
 use bytes::Bytes;
 use proxy_admin_api::{
     AffinityPayload, AuthPayload, ConfigPayload, MatchPayload, ModelBreakdownItemDto,
-    ProviderPayload, QuotaPayload, RecentRequestItem, RecentRequestsResponse, RoutingRulePayload,
+    ProviderPayload, ProviderUpdateRequest, QuotaPayload, QuotaSectionPayload, RecentRequestItem,
+    RecentRequestsResponse, RoutingRulePayload, RoutingSectionPayload, SettingsPayload,
     StatusResponse, TestProviderResponse,
 };
 use std::path::PathBuf;
@@ -199,41 +200,208 @@ impl UpdateConfig {
     /// then rebuild the live provider tree so subsequent requests use the new
     /// config without requiring a daemon restart.
     pub fn execute(&self, payload: ConfigPayload) -> Result<(), ProxyError> {
-        let existing = {
-            let cur = self.config.read().expect("config rwlock poisoned");
-            cur.clone()
-        };
-        let proxy_db = payload
-            .proxy_db
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| existing.proxy_db.clone());
-        let pricing_db = payload
-            .pricing_db
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| existing.pricing_db.clone());
-        let new_cfg = payload_to_config(payload, proxy_db, pricing_db, &existing)?;
-        new_cfg
-            .validate()
-            .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
-
-        self.config_repo
-            .save(&new_cfg)
-            .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
-
-        // Hot reload: build a fresh provider tree, swap atomically. If the
-        // build fails (bad routing rule somehow slipped past validate), we
-        // surface that to the caller — the persistent config is already updated
-        // but the live provider keeps serving the previous config.
-        self.live
-            .reload(&new_cfg, self.http.clone())
-            .map_err(|e| ProxyError::BadRequest(format!("provider rebuild: {e}")))?;
-
         let mut slot = self.config.write().expect("config rwlock poisoned");
-        *slot = new_cfg;
-        Ok(())
+        commit_locked(
+            &mut slot,
+            payload,
+            self.config_repo.as_ref(),
+            &self.live,
+            &self.http,
+        )
     }
+}
+
+/// Turn `payload` into a `Config`, validate, persist, hot-reload, then swap
+/// it into `slot`. Callers hold the config write lock for the whole call so a
+/// background token refresh can't interleave between read and commit.
+///
+/// A reload failure is surfaced to the caller; the persisted config is
+/// already updated but the live provider (and `slot`) keep the previous one.
+fn commit_locked(
+    slot: &mut Config,
+    payload: ConfigPayload,
+    repo: &dyn ConfigRepository,
+    live: &crate::adapters::providers::LiveProvider,
+    http: &reqwest::Client,
+) -> Result<(), ProxyError> {
+    let proxy_db = payload
+        .proxy_db
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| slot.proxy_db.clone());
+    let pricing_db = payload
+        .pricing_db
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| slot.pricing_db.clone());
+    let new_cfg = payload_to_config(payload, proxy_db, pricing_db, slot)?;
+    new_cfg
+        .validate()
+        .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
+    repo.save(&new_cfg)
+        .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
+    live.reload(&new_cfg, http.clone())
+        .map_err(|e| ProxyError::BadRequest(format!("provider rebuild: {e}")))?;
+    *slot = new_cfg;
+    Ok(())
+}
+
+/// Set `provider`'s auth, persist, and hot-reload — all under one config write
+/// guard so no other writer (background refresh, config patch) can interleave.
+/// The in-memory auth is updated even if the save or reload then fails, as
+/// before this was serialized.
+fn commit_provider_auth(
+    config: &RwLock<Config>,
+    repo: &dyn ConfigRepository,
+    live: &crate::adapters::providers::LiveProvider,
+    http: &reqwest::Client,
+    provider: &str,
+    auth: AuthConfig,
+) -> Result<ConfigPayload, String> {
+    let mut cur = config.write().expect("config rwlock poisoned");
+    let prov = cur
+        .providers
+        .iter_mut()
+        .find(|p| p.name == provider)
+        .ok_or_else(|| format!("provider '{provider}' not in current config"))?;
+    prov.auth = auth;
+    repo.save(&cur).map_err(|e| format!("save config: {e}"))?;
+    live.reload(&cur, http.clone())
+        .map_err(|e| format!("provider rebuild: {e}"))?;
+    Ok(config_to_payload(&cur))
+}
+
+// ---- PatchConfig ----
+
+/// One section-scoped change to the config.
+#[derive(Debug, Clone)]
+pub enum ConfigPatch {
+    CreateProvider(ProviderPayload),
+    UpdateProvider {
+        name: String,
+        req: ProviderUpdateRequest,
+    },
+    DeleteProvider(String),
+    Routing(RoutingSectionPayload),
+    Quota(QuotaSectionPayload),
+    Settings(SettingsPayload),
+}
+
+/// Applies a `ConfigPatch` to the *current* config under the write lock, so
+/// sections the client didn't touch (notably OAuth tokens refreshed in the
+/// background) are never overwritten by a stale client copy.
+pub struct PatchConfig {
+    config: Arc<RwLock<Config>>,
+    config_repo: Arc<dyn ConfigRepository>,
+    live: Arc<crate::adapters::providers::LiveProvider>,
+    http: reqwest::Client,
+}
+
+impl PatchConfig {
+    pub fn new(
+        config: Arc<RwLock<Config>>,
+        config_repo: Arc<dyn ConfigRepository>,
+        live: Arc<crate::adapters::providers::LiveProvider>,
+        http: reqwest::Client,
+    ) -> Self {
+        Self {
+            config,
+            config_repo,
+            live,
+            http,
+        }
+    }
+
+    /// Apply `patch` and return the config as it stands after the change.
+    pub fn execute(&self, patch: ConfigPatch) -> Result<ConfigPayload, ProxyError> {
+        let mut slot = self.config.write().expect("config rwlock poisoned");
+        let mut payload = config_to_payload(&slot);
+        apply_patch(&mut payload, patch)?;
+        commit_locked(
+            &mut slot,
+            payload,
+            self.config_repo.as_ref(),
+            &self.live,
+            &self.http,
+        )?;
+        Ok(config_to_payload(&slot))
+    }
+}
+
+fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), ProxyError> {
+    match patch {
+        ConfigPatch::CreateProvider(provider) => {
+            if payload.providers.iter().any(|p| p.name == provider.name) {
+                return Err(ProxyError::BadRequest(format!(
+                    "provider '{}' already exists",
+                    provider.name
+                )));
+            }
+            payload.providers.push(provider);
+        }
+        ConfigPatch::UpdateProvider { name, req } => {
+            if req.provider.name != name {
+                return Err(ProxyError::BadRequest(format!(
+                    "cannot rename provider '{name}' to '{}'",
+                    req.provider.name
+                )));
+            }
+            let slot = payload
+                .providers
+                .iter_mut()
+                .find(|p| p.name == name)
+                .ok_or_else(|| ProxyError::BadRequest(format!("provider '{name}' not found")))?;
+            let mut provider = req.provider;
+            // Changing the auth *type* always replaces the auth block;
+            // `keep_stored_auth` only protects same-type secrets (e.g.
+            // refreshed OAuth tokens) from a stale client copy.
+            if req.keep_stored_auth
+                && std::mem::discriminant(&provider.auth) == std::mem::discriminant(&slot.auth)
+            {
+                provider.auth = std::mem::take(&mut slot.auth);
+            }
+            *slot = provider;
+        }
+        ConfigPatch::DeleteProvider(name) => {
+            let idx = payload
+                .providers
+                .iter()
+                .position(|p| p.name == name)
+                .ok_or_else(|| ProxyError::BadRequest(format!("provider '{name}' not found")))?;
+            if let Some(i) = payload
+                .routing
+                .iter()
+                .position(|r| r.provider == name || r.fallback.contains(&name))
+            {
+                return Err(ProxyError::BadRequest(format!(
+                    "provider '{name}' is referenced by routing rule {i}"
+                )));
+            }
+            if let Some(i) = payload.quota.iter().position(|q| q.provider == name) {
+                return Err(ProxyError::BadRequest(format!(
+                    "provider '{name}' is referenced by quota rule {i}"
+                )));
+            }
+            payload.providers.remove(idx);
+        }
+        ConfigPatch::Routing(section) => {
+            payload.routing = section.routing;
+            payload.affinity = section.affinity;
+        }
+        ConfigPatch::Quota(section) => {
+            payload.quota = section.quota;
+        }
+        ConfigPatch::Settings(settings) => {
+            payload.port = settings.port;
+            if settings.proxy_db.is_some() {
+                payload.proxy_db = settings.proxy_db;
+            }
+            if settings.pricing_db.is_some() {
+                payload.pricing_db = settings.pricing_db;
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---- TestProvider ----
@@ -461,32 +629,24 @@ impl CompleteMuseLogin {
             Err(e) => return fail(e.to_string()),
         };
 
-        let (new_payload, new_cfg) = {
-            let mut cur = self.config.write().expect("config rwlock poisoned");
-            let Some(prov) = cur
-                .providers
-                .iter_mut()
-                .find(|p| p.name == req.provider_name)
-            else {
-                return fail(format!(
-                    "provider '{}' not in current config",
-                    req.provider_name
-                ));
-            };
-            prov.auth = AuthConfig::Bearer { value: key };
-            (config_to_payload(&cur), cur.clone())
-        };
-        if let Err(e) = self.config_repo.save(&new_cfg) {
-            return fail(format!("save config: {e}"));
-        }
-        if let Err(e) = self.live.reload(&new_cfg, self.http.clone()) {
-            return fail(format!("provider rebuild: {e}"));
-        }
-        proxy_admin_api::CompleteOAuthResponse {
-            success: true,
-            error: None,
-            config: Some(new_payload),
-            pending: false,
+        // Persist the minted key as Bearer auth and reload, all under one
+        // config write guard.
+        let auth = AuthConfig::Bearer { value: key };
+        match commit_provider_auth(
+            &self.config,
+            self.config_repo.as_ref(),
+            &self.live,
+            &self.http,
+            &req.provider_name,
+            auth,
+        ) {
+            Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
+                success: true,
+                error: None,
+                config: Some(payload),
+            },
+            Err(e) => fail(e),
         }
     }
 }
@@ -563,65 +723,41 @@ impl CompleteOpenAiOAuth {
             }
         };
 
-        let (new_payload, new_cfg_clone) = {
-            let mut cur = self.config.write().expect("config rwlock poisoned");
-            let prov = match cur
-                .providers
-                .iter_mut()
-                .find(|p| p.name == req.provider_name)
-            {
-                Some(p) => p,
-                None => {
-                    return proxy_admin_api::CompleteOAuthResponse {
-                        pending: false,
-                        success: false,
-                        error: Some(format!(
-                            "provider '{}' not in current config",
-                            req.provider_name
-                        )),
-                        config: None,
-                    };
-                }
-            };
-            let expires_at_ms = {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let expires_in_ms = tokens.expires_in.unwrap_or(3600) * 1000;
-                now_ms + expires_in_ms
-            };
-            prov.auth = AuthConfig::OpenAiOAuth {
-                access_token: tokens.access_token.clone(),
-                refresh_token: tokens.refresh_token.clone().unwrap_or_default(),
-                expires_at_ms,
-            };
-            (config_to_payload(&cur), cur.clone())
+        let expires_at_ms = {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let expires_in_ms = tokens.expires_in.unwrap_or(3600) * 1000;
+            now_ms + expires_in_ms
         };
-
-        // Write back to DB.
-        if let Err(e) = self.config_repo.save(&new_cfg_clone) {
-            return proxy_admin_api::CompleteOAuthResponse {
+        let auth = AuthConfig::OpenAiOAuth {
+            access_token: tokens.access_token.clone(),
+            refresh_token: tokens.refresh_token.clone().unwrap_or_default(),
+            expires_at_ms,
+        };
+        // Persist and hot-reload under the same write guard so the new token
+        // is used immediately and can't interleave with other config writers.
+        match commit_provider_auth(
+            &self.config,
+            self.config_repo.as_ref(),
+            &self.live,
+            &self.http,
+            &req.provider_name,
+            auth,
+        ) {
+            Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
+                success: true,
+                error: None,
+                config: Some(payload),
+            },
+            Err(e) => proxy_admin_api::CompleteOAuthResponse {
                 pending: false,
                 success: false,
-                error: Some(format!("save config: {e}")),
+                error: Some(e),
                 config: None,
-            };
-        }
-        // Hot reload providers so the new token is used immediately.
-        if let Err(e) = self.live.reload(&new_cfg_clone, self.http.clone()) {
-            return proxy_admin_api::CompleteOAuthResponse {
-                pending: false,
-                success: false,
-                error: Some(format!("provider rebuild: {e}")),
-                config: None,
-            };
-        }
-        proxy_admin_api::CompleteOAuthResponse {
-            pending: false,
-            success: true,
-            error: None,
-            config: Some(new_payload),
+            },
         }
     }
 }
@@ -682,67 +818,42 @@ impl CompleteAnthropicOAuth {
                 };
             }
         };
-        // Persist: update the named provider's auth to Bearer + capture new
-        // config snapshot for the response and reload.
-        let (new_payload, new_cfg_clone) = {
-            let mut cur = self.config.write().expect("config rwlock poisoned");
-            let prov = match cur
-                .providers
-                .iter_mut()
-                .find(|p| p.name == req.provider_name)
-            {
-                Some(p) => p,
-                None => {
-                    return proxy_admin_api::CompleteOAuthResponse {
-                        pending: false,
-                        success: false,
-                        error: Some(format!(
-                            "provider '{}' not in current config",
-                            req.provider_name
-                        )),
-                        config: None,
-                    };
-                }
-            };
-            // Compute expires_at_ms: now + expires_in (default 8 hours).
-            let expires_at_ms = {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let expires_in_ms = tokens.expires_in.unwrap_or(28800) * 1000;
-                now_ms + expires_in_ms
-            };
-            prov.auth = AuthConfig::AnthropicOAuth {
-                access_token: tokens.access_token.clone(),
-                refresh_token: tokens.refresh_token.clone().unwrap_or_default(),
-                expires_at_ms,
-            };
-            (config_to_payload(&cur), cur.clone())
+        // Compute expires_at_ms: now + expires_in (default 8 hours).
+        let expires_at_ms = {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let expires_in_ms = tokens.expires_in.unwrap_or(28800) * 1000;
+            now_ms + expires_in_ms
         };
-        // Write back to DB.
-        if let Err(e) = self.config_repo.save(&new_cfg_clone) {
-            return proxy_admin_api::CompleteOAuthResponse {
+        let auth = AuthConfig::AnthropicOAuth {
+            access_token: tokens.access_token.clone(),
+            refresh_token: tokens.refresh_token.clone().unwrap_or_default(),
+            expires_at_ms,
+        };
+        // Persist and hot-reload under the same write guard so the new token
+        // is used immediately and can't interleave with other config writers.
+        match commit_provider_auth(
+            &self.config,
+            self.config_repo.as_ref(),
+            &self.live,
+            &self.http,
+            &req.provider_name,
+            auth,
+        ) {
+            Ok(payload) => proxy_admin_api::CompleteOAuthResponse {
+                pending: false,
+                success: true,
+                error: None,
+                config: Some(payload),
+            },
+            Err(e) => proxy_admin_api::CompleteOAuthResponse {
                 pending: false,
                 success: false,
-                error: Some(format!("save config: {e}")),
+                error: Some(e),
                 config: None,
-            };
-        }
-        // Hot reload providers so the new bearer token is used immediately.
-        if let Err(e) = self.live.reload(&new_cfg_clone, self.http.clone()) {
-            return proxy_admin_api::CompleteOAuthResponse {
-                pending: false,
-                success: false,
-                error: Some(format!("provider rebuild: {e}")),
-                config: None,
-            };
-        }
-        proxy_admin_api::CompleteOAuthResponse {
-            pending: false,
-            success: true,
-            error: None,
-            config: Some(new_payload),
+            },
         }
     }
 }
@@ -1076,7 +1187,7 @@ fn payload_to_strategy(
     }
 }
 
-fn kind_to_str(k: ProviderKind) -> &'static str {
+pub(crate) fn kind_to_str(k: ProviderKind) -> &'static str {
     match k {
         ProviderKind::Anthropic => "anthropic",
         ProviderKind::Zai => "zai",
@@ -2138,5 +2249,446 @@ mod tests {
         let uc = GetAccountUsage::new(Arc::new(HashMap::new()), empty_stub_read());
         let resp = uc.execute();
         assert!(resp.providers.is_empty());
+    }
+
+    mod patch_config {
+        use super::*;
+
+        struct CountingRepo {
+            saves: std::sync::Mutex<Vec<Config>>,
+        }
+
+        impl CountingRepo {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    saves: std::sync::Mutex::new(Vec::new()),
+                })
+            }
+
+            fn save_count(&self) -> usize {
+                self.saves.lock().unwrap().len()
+            }
+        }
+
+        impl ConfigRepository for CountingRepo {
+            fn load(&self) -> Result<Config, crate::config::ConfigError> {
+                Err(crate::config::ConfigError::Validation("unused".into()))
+            }
+
+            fn save(&self, config: &Config) -> Result<(), crate::config::ConfigError> {
+                self.saves.lock().unwrap().push(config.clone());
+                Ok(())
+            }
+        }
+
+        fn patch_provider(name: &str, auth: AuthConfig) -> ProviderConfig {
+            ProviderConfig {
+                thinking_level: crate::config::ThinkingLevel::Unset,
+                thinking_force: false,
+                name: name.into(),
+                kind: ProviderKind::Anthropic,
+                auth,
+                anthropic_base_url: Some("https://example.invalid".into()),
+                openai_base_url: None,
+                thinking_mode: crate::config::ThinkingMode::SplitOnly,
+                format_mode: crate::config::FormatMode::Both,
+                max_concurrent: None,
+                sanitize_empty_tools: false,
+                mode: ProviderMode::Enabled,
+                model_formats: None,
+            }
+        }
+
+        fn patch_fixture() -> (Arc<RwLock<Config>>, Arc<CountingRepo>, PatchConfig) {
+            let cfg = Config {
+                port: 8787,
+                proxy_db: PathBuf::from("/tmp/proxy.db"),
+                pricing_db: PathBuf::from("/tmp/pricing.db"),
+                providers: vec![
+                    patch_provider(
+                        "a",
+                        AuthConfig::AnthropicOAuth {
+                            access_token: "A".into(),
+                            refresh_token: "R".into(),
+                            expires_at_ms: 1,
+                        },
+                    ),
+                    patch_provider("b", AuthConfig::ApiKey { value: "kb".into() }),
+                ],
+                routing: vec![RoutingRule {
+                    match_spec: MatchSpec {
+                        model: Some("*".into()),
+                    },
+                    provider: "a".into(),
+                    fallback: vec![],
+                    strategy: Default::default(),
+                    priority: None,
+                }],
+                affinity: Default::default(),
+                quota: vec![],
+            };
+            let http = reqwest::Client::new();
+            let quota: Arc<dyn QuotaPort> = Arc::new(crate::adapters::quota::NoopQuota);
+            let initial = crate::adapters::providers::builder::build_from_config(
+                &cfg,
+                http.clone(),
+                quota.clone(),
+            )
+            .unwrap();
+            let live = Arc::new(crate::adapters::providers::LiveProvider::new(
+                initial, quota,
+            ));
+            let config = Arc::new(RwLock::new(cfg));
+            let repo = CountingRepo::new();
+            let uc = PatchConfig::new(config.clone(), repo.clone(), live, http);
+            (config, repo, uc)
+        }
+
+        fn snapshot(config: &Arc<RwLock<Config>>) -> ConfigPayload {
+            config_to_payload(&config.read().unwrap())
+        }
+
+        fn bad_request(err: ProxyError) -> String {
+            match err {
+                ProxyError::BadRequest(m) => m,
+                other => panic!("expected BadRequest, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn update_provider_keeps_tokens_refreshed_after_client_read() {
+            let (config, repo, uc) = patch_fixture();
+            let stale = snapshot(&config);
+            {
+                let mut cfg = config.write().unwrap();
+                cfg.providers[0].auth = AuthConfig::AnthropicOAuth {
+                    access_token: "B".into(),
+                    refresh_token: "R2".into(),
+                    expires_at_ms: 2,
+                };
+            }
+            let mut provider = stale.providers[0].clone();
+            provider.thinking_level = Some("high".into());
+
+            uc.execute(ConfigPatch::UpdateProvider {
+                name: "a".into(),
+                req: ProviderUpdateRequest {
+                    provider,
+                    keep_stored_auth: true,
+                },
+            })
+            .unwrap();
+
+            let cfg = config.read().unwrap();
+            match &cfg.providers[0].auth {
+                AuthConfig::AnthropicOAuth { access_token, .. } => assert_eq!(access_token, "B"),
+                other => panic!("unexpected auth {other:?}"),
+            }
+            assert_eq!(
+                cfg.providers[0].thinking_level,
+                crate::config::ThinkingLevel::High
+            );
+            assert_eq!(repo.save_count(), 1);
+        }
+
+        #[test]
+        fn update_provider_replaces_auth_when_not_keeping() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut provider = snapshot(&config).providers[0].clone();
+            provider.auth = AuthPayload::ApiKey {
+                value: "new".into(),
+            };
+
+            uc.execute(ConfigPatch::UpdateProvider {
+                name: "a".into(),
+                req: ProviderUpdateRequest {
+                    provider,
+                    keep_stored_auth: false,
+                },
+            })
+            .unwrap();
+
+            match &config.read().unwrap().providers[0].auth {
+                AuthConfig::ApiKey { value } => assert_eq!(value, "new"),
+                other => panic!("unexpected auth {other:?}"),
+            }
+        }
+
+        #[test]
+        fn create_provider_rejects_duplicate_name() {
+            let (config, repo, uc) = patch_fixture();
+            let dup = snapshot(&config).providers[1].clone();
+            let err = uc.execute(ConfigPatch::CreateProvider(dup)).unwrap_err();
+            assert!(bad_request(err).contains("already exists"));
+            assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn create_provider_appends() {
+            let (config, repo, uc) = patch_fixture();
+            let mut fresh = snapshot(&config).providers[1].clone();
+            fresh.name = "c".into();
+            let out = uc.execute(ConfigPatch::CreateProvider(fresh)).unwrap();
+            assert_eq!(out.providers.len(), 3);
+            assert_eq!(config.read().unwrap().providers[2].name, "c");
+            assert_eq!(repo.save_count(), 1);
+        }
+
+        #[test]
+        fn update_provider_rejects_rename() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut provider = snapshot(&config).providers[0].clone();
+            provider.name = "b".into();
+            let err = uc
+                .execute(ConfigPatch::UpdateProvider {
+                    name: "a".into(),
+                    req: ProviderUpdateRequest {
+                        provider,
+                        keep_stored_auth: true,
+                    },
+                })
+                .unwrap_err();
+            assert!(bad_request(err).contains("rename"));
+        }
+
+        #[test]
+        fn update_unknown_provider_is_rejected() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut provider = snapshot(&config).providers[0].clone();
+            provider.name = "zzz".into();
+            let err = uc
+                .execute(ConfigPatch::UpdateProvider {
+                    name: "zzz".into(),
+                    req: ProviderUpdateRequest {
+                        provider,
+                        keep_stored_auth: false,
+                    },
+                })
+                .unwrap_err();
+            assert!(bad_request(err).contains("not found"));
+        }
+
+        #[test]
+        fn delete_referenced_provider_is_rejected() {
+            let (config, repo, uc) = patch_fixture();
+            let err = uc
+                .execute(ConfigPatch::DeleteProvider("a".into()))
+                .unwrap_err();
+            let msg = bad_request(err);
+            assert!(msg.contains("referenced by routing rule"), "{msg}");
+            let cfg = config.read().unwrap();
+            assert_eq!(cfg.providers.len(), 2);
+            assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn delete_provider_referenced_as_fallback_is_rejected() {
+            let (config, repo, uc) = patch_fixture();
+            {
+                let mut cfg = config.write().unwrap();
+                cfg.routing[0].fallback = vec!["b".into()];
+            }
+            let err = uc
+                .execute(ConfigPatch::DeleteProvider("b".into()))
+                .unwrap_err();
+            let msg = bad_request(err);
+            assert!(msg.contains("referenced by routing rule"), "{msg}");
+            assert_eq!(config.read().unwrap().providers.len(), 2);
+            assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn delete_provider_referenced_by_quota_is_rejected() {
+            let (config, repo, uc) = patch_fixture();
+            {
+                let mut cfg = config.write().unwrap();
+                cfg.quota = vec![crate::config::QuotaRule {
+                    provider: "b".into(),
+                    window: "daily".into(),
+                    max_requests: Some(10),
+                    max_input_tokens: None,
+                    max_output_tokens: None,
+                    warn_pct: 80,
+                }];
+            }
+            let err = uc
+                .execute(ConfigPatch::DeleteProvider("b".into()))
+                .unwrap_err();
+            let msg = bad_request(err);
+            assert_eq!(msg, "provider 'b' is referenced by quota rule 0");
+            assert_eq!(config.read().unwrap().providers.len(), 2);
+            assert_eq!(repo.save_count(), 0);
+        }
+
+        #[test]
+        fn update_provider_with_empty_same_type_secret_keeps_stored_auth() {
+            let (config, _repo, uc) = patch_fixture();
+            let snap = snapshot(&config);
+            let mut oauth = snap.providers[0].clone();
+            oauth.auth = AuthPayload::AnthropicOAuth {
+                access_token: String::new(),
+                refresh_token: String::new(),
+                expires_at_ms: 0,
+            };
+            let mut api_key = snap.providers[1].clone();
+            api_key.auth = AuthPayload::ApiKey {
+                value: String::new(),
+            };
+            for (name, provider) in [("a", oauth), ("b", api_key)] {
+                uc.execute(ConfigPatch::UpdateProvider {
+                    name: name.into(),
+                    req: ProviderUpdateRequest {
+                        provider,
+                        keep_stored_auth: true,
+                    },
+                })
+                .unwrap();
+            }
+            let cfg = config.read().unwrap();
+            assert!(matches!(
+                &cfg.providers[0].auth,
+                AuthConfig::AnthropicOAuth { access_token, refresh_token, expires_at_ms: 1 }
+                    if access_token == "A" && refresh_token == "R"
+            ));
+            assert!(matches!(
+                &cfg.providers[1].auth,
+                AuthConfig::ApiKey { value } if value == "kb"
+            ));
+        }
+
+        #[test]
+        fn update_provider_with_new_auth_type_replaces_even_when_keeping() {
+            let (config, _repo, uc) = patch_fixture();
+            let mut provider = snapshot(&config).providers[0].clone();
+            provider.auth = AuthPayload::ApiKey {
+                value: "switched".into(),
+            };
+            uc.execute(ConfigPatch::UpdateProvider {
+                name: "a".into(),
+                req: ProviderUpdateRequest {
+                    provider,
+                    keep_stored_auth: true,
+                },
+            })
+            .unwrap();
+            match &config.read().unwrap().providers[0].auth {
+                AuthConfig::ApiKey { value } => assert_eq!(value, "switched"),
+                other => panic!("unexpected auth {other:?}"),
+            }
+        }
+
+        #[test]
+        fn settings_patch_overrides_db_paths() {
+            let (config, _repo, uc) = patch_fixture();
+            let out = uc
+                .execute(ConfigPatch::Settings(SettingsPayload {
+                    port: 8787,
+                    proxy_db: Some("/tmp/other-proxy.db".into()),
+                    pricing_db: Some("/tmp/other-pricing.db".into()),
+                }))
+                .unwrap();
+            assert_eq!(out.proxy_db.as_deref(), Some("/tmp/other-proxy.db"));
+            assert_eq!(out.pricing_db.as_deref(), Some("/tmp/other-pricing.db"));
+            let cfg = config.read().unwrap();
+            assert_eq!(cfg.proxy_db, PathBuf::from("/tmp/other-proxy.db"));
+            assert_eq!(cfg.pricing_db, PathBuf::from("/tmp/other-pricing.db"));
+        }
+
+        #[test]
+        fn delete_unreferenced_provider_succeeds() {
+            let (config, repo, uc) = patch_fixture();
+            uc.execute(ConfigPatch::DeleteProvider("b".into())).unwrap();
+            let cfg = config.read().unwrap();
+            assert_eq!(cfg.providers.len(), 1);
+            assert_eq!(cfg.providers[0].name, "a");
+            assert_eq!(repo.save_count(), 1);
+        }
+
+        #[test]
+        fn routing_patch_leaves_providers_untouched() {
+            let (config, _repo, uc) = patch_fixture();
+            let before = snapshot(&config);
+            let mut routing = before.routing.clone();
+            routing[0].r#match.model = Some("claude-*".into());
+            routing[0].fallback = vec!["b".into()];
+
+            uc.execute(ConfigPatch::Routing(RoutingSectionPayload {
+                routing,
+                affinity: AffinityPayload {
+                    enabled: false,
+                    headers: vec!["x-session-id".into()],
+                },
+            }))
+            .unwrap();
+
+            let after = snapshot(&config);
+            assert_eq!(after.providers, before.providers);
+            assert_eq!(after.routing[0].r#match.model.as_deref(), Some("claude-*"));
+            assert_eq!(after.routing[0].fallback, vec!["b".to_string()]);
+            assert!(!after.affinity.enabled);
+        }
+
+        #[test]
+        fn quota_patch_replaces_quota_section() {
+            let (config, _repo, uc) = patch_fixture();
+            uc.execute(ConfigPatch::Quota(QuotaSectionPayload {
+                quota: vec![QuotaPayload {
+                    provider: "a".into(),
+                    window: "5h".into(),
+                    max_requests: Some(10),
+                    max_input_tokens: None,
+                    max_output_tokens: None,
+                    warn_pct: 80,
+                }],
+            }))
+            .unwrap();
+            let cfg = config.read().unwrap();
+            assert_eq!(cfg.quota.len(), 1);
+            assert_eq!(cfg.quota[0].max_requests, Some(10));
+        }
+
+        #[test]
+        fn settings_patch_updates_port_only() {
+            let (config, _repo, uc) = patch_fixture();
+            let before = snapshot(&config);
+            let out = uc
+                .execute(ConfigPatch::Settings(SettingsPayload {
+                    port: 9999,
+                    proxy_db: None,
+                    pricing_db: None,
+                }))
+                .unwrap();
+            assert_eq!(out.port, 9999);
+            let after = snapshot(&config);
+            assert_eq!(after.port, 9999);
+            assert_eq!(after.providers, before.providers);
+            assert_eq!(after.proxy_db, before.proxy_db);
+            assert_eq!(after.pricing_db, before.pricing_db);
+            assert_eq!(after.routing.len(), before.routing.len());
+            assert_eq!(after.quota, before.quota);
+            assert_eq!(after.affinity, before.affinity);
+        }
+
+        #[test]
+        fn update_config_still_replaces_whole_config() {
+            let (config, repo, _uc) = patch_fixture();
+            let http = reqwest::Client::new();
+            let quota: Arc<dyn QuotaPort> = Arc::new(crate::adapters::quota::NoopQuota);
+            let initial = crate::adapters::providers::builder::build_from_config(
+                &config.read().unwrap(),
+                http.clone(),
+                quota.clone(),
+            )
+            .unwrap();
+            let live = Arc::new(crate::adapters::providers::LiveProvider::new(
+                initial, quota,
+            ));
+            let uc = UpdateConfig::new(config.clone(), repo.clone(), live, http);
+            let mut payload = snapshot(&config);
+            payload.port = 1234;
+            uc.execute(payload).unwrap();
+            assert_eq!(config.read().unwrap().port, 1234);
+            assert_eq!(repo.save_count(), 1);
+        }
     }
 }
