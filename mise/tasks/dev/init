@@ -35,7 +35,8 @@ elif stack_running cli-router-dev; then
     echo "error: the dev stack is running. Run 'mise run local:docker:down' first."
     exit 1
 else
-    cp "$PROD_DB" "$DEV_DB"
+    # `.backup` also reads pending changes from proxy.db-wal; `cp` would not.
+    sqlite3 "$PROD_DB" ".backup '$DEV_DB'"
 fi
 
 sqlite3 "$DEV_DB" <<EOF

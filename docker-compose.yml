@@ -14,6 +14,8 @@ services:
       TZ: ${TZ}
       RUST_LOG: ${RUST_LOG:-info,proxy=debug}
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    # Reap children and forward SIGTERM so `docker stop` shuts down cleanly.
+    init: true
     volumes:
       - ${HOME}/.local/share/cli-router:${HOME}/.local/share/cli-router
       - ${HOME}/.codex:${HOME}/.codex
