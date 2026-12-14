@@ -261,19 +261,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )),
         get_config: Arc::new(GetConfig::new(cfg_lock.clone())),
         get_recent: Arc::new(GetRecentRequests::new(request_read)),
-        update_config: Arc::new(UpdateConfig::new(
-            cfg_lock.clone(),
-            config_repo.clone(),
-            live.clone(),
-            http.clone(),
-        )),
+        update_config: Arc::new(
+            UpdateConfig::new(
+                cfg_lock.clone(),
+                config_repo.clone(),
+                live.clone(),
+                http.clone(),
+            )
+            .container_managed(managed_by_container),
+        ),
         get_credential_kinds: Arc::new(GetCredentialKinds::new()),
-        patch_config: Arc::new(PatchConfig::new(
-            cfg_lock.clone(),
-            config_repo.clone(),
-            live.clone(),
-            http.clone(),
-        )),
+        patch_config: Arc::new(
+            PatchConfig::new(
+                cfg_lock.clone(),
+                config_repo.clone(),
+                live.clone(),
+                http.clone(),
+            )
+            .container_managed(managed_by_container),
+        ),
         test_credential: Arc::new(TestCredential::new(cfg_lock.clone(), http.clone())),
         start_oauth: Arc::new(StartAnthropicOAuth::new(oauth_sessions.clone())),
         complete_oauth: Arc::new(CompleteAnthropicOAuth::new(

@@ -188,6 +188,7 @@ pub struct UpdateConfig {
     config_repo: Arc<dyn ConfigRepository>,
     live: Arc<crate::adapters::providers::LiveProvider>,
     http: reqwest::Client,
+    container_managed: bool,
 }
 
 impl UpdateConfig {
@@ -202,7 +203,14 @@ impl UpdateConfig {
             config_repo,
             live,
             http,
+            container_managed: false,
         }
+    }
+
+    /// Refuse port and DB-path changes: the container fixes them.
+    pub fn container_managed(mut self, managed: bool) -> Self {
+        self.container_managed = managed;
+        self
     }
 
     /// Validate, persist to the config repository, swap in-memory config,
@@ -210,6 +218,9 @@ impl UpdateConfig {
     /// config without requiring a daemon restart.
     pub fn execute(&self, payload: ConfigPayload) -> Result<(), ProxyError> {
         let mut slot = self.config.write().expect("config rwlock poisoned");
+        if self.container_managed {
+            refuse_container_field_changes(&config_to_payload(&slot), &payload)?;
+        }
         commit_locked(
             &mut slot,
             payload,
@@ -218,6 +229,26 @@ impl UpdateConfig {
             &self.http,
         )
     }
+}
+
+/// In a container the listen port comes from `CLI_ROUTER_PORT` and the DB
+/// paths must stay inside the bind mount, so a saved change would either do
+/// nothing or point the proxy at a file outside the mount after a restart.
+fn refuse_container_field_changes(
+    current: &ConfigPayload,
+    next: &ConfigPayload,
+) -> Result<(), ProxyError> {
+    let changed = |cur: &Option<String>, new: &Option<String>| new.is_some() && new != cur;
+    if next.port != current.port
+        || changed(&current.proxy_db, &next.proxy_db)
+        || changed(&current.pricing_db, &next.pricing_db)
+    {
+        return Err(ProxyError::BadRequest(
+            "port and database paths are managed by the container and cannot be changed here"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Turn `payload` into a `Config`, validate, persist, hot-reload, then swap
@@ -304,6 +335,7 @@ pub struct PatchConfig {
     config_repo: Arc<dyn ConfigRepository>,
     live: Arc<crate::adapters::providers::LiveProvider>,
     http: reqwest::Client,
+    container_managed: bool,
 }
 
 impl PatchConfig {
@@ -318,14 +350,25 @@ impl PatchConfig {
             config_repo,
             live,
             http,
+            container_managed: false,
         }
+    }
+
+    /// Refuse port and DB-path changes: the container fixes them.
+    pub fn container_managed(mut self, managed: bool) -> Self {
+        self.container_managed = managed;
+        self
     }
 
     /// Apply `patch` and return the config as it stands after the change.
     pub fn execute(&self, patch: ConfigPatch) -> Result<ConfigPayload, ProxyError> {
         let mut slot = self.config.write().expect("config rwlock poisoned");
-        let mut payload = config_to_payload(&slot);
+        let current = config_to_payload(&slot);
+        let mut payload = current.clone();
         apply_patch(&mut payload, patch)?;
+        if self.container_managed {
+            refuse_container_field_changes(&current, &payload)?;
+        }
         commit_locked(
             &mut slot,
             payload,
@@ -2435,6 +2478,34 @@ mod tests {
             assert_eq!(out.proxy_db.as_deref(), Some("/tmp/other-proxy.db"));
             let cfg = config.read().unwrap();
             assert_eq!(cfg.pricing_db, PathBuf::from("/tmp/other-pricing.db"));
+        }
+
+        #[test]
+        fn container_managed_settings_refuse_port_and_db_changes() {
+            let (config, repo, uc) = patch_fixture();
+            let uc = uc.container_managed(true);
+            let settings = |port: u16, proxy_db: Option<&str>| {
+                ConfigPatch::Settings(SettingsPayload {
+                    port,
+                    proxy_db: proxy_db.map(Into::into),
+                    pricing_db: None,
+                    affinity: Some(AffinityPayload {
+                        enabled: false,
+                        headers: vec![],
+                    }),
+                    router: None,
+                })
+            };
+            for patch in [settings(9999, None), settings(8787, Some("/elsewhere.db"))] {
+                let msg = bad_request(uc.execute(patch).unwrap_err());
+                assert!(msg.contains("managed by the container"), "got: {msg}");
+            }
+            assert_eq!(repo.save_count(), 0);
+
+            // Unchanged values (what the locked web form sends) still save.
+            uc.execute(settings(8787, Some("/tmp/proxy.db"))).unwrap();
+            assert!(!config.read().unwrap().affinity.enabled);
+            assert_eq!(repo.save_count(), 1);
         }
 
         #[test]
