@@ -4,17 +4,17 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type {
-  ProviderFormErrors,
-  ProviderFormValues,
-  ProviderKindInfo,
-} from "./providerModel";
+  AccountFormErrors,
+  AccountFormValues,
+  CredentialKindInfo,
+} from "./accountModel";
 
 /** Props every form section receives. */
 export type SectionProps = {
-  values: ProviderFormValues;
-  kind: ProviderKindInfo;
-  errors: ProviderFormErrors;
-  onChange: (patch: Partial<ProviderFormValues>) => void;
+  values: AccountFormValues;
+  kind: CredentialKindInfo;
+  errors: AccountFormErrors;
+  onChange: (patch: Partial<AccountFormValues>) => void;
 };
 
 type FieldProps = {

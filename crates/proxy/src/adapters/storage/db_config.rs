@@ -6,9 +6,8 @@ use rusqlite::Connection;
 
 use crate::application::ports::ConfigRepository;
 use crate::config::{
-    AffinityConfig, AuthConfig, Config, ConfigError, FormatMode, MatchSpec, ModelAlias,
-    ProviderConfig, ProviderKind, ProviderMode, QuotaRule, RoutingRule, RoutingStrategy,
-    ThinkingLevel, ThinkingMode,
+    AffinityConfig, AuthConfig, Config, ConfigError, CredentialConfig, FormatMode, ModelEntry,
+    ModelTarget, ProviderKind, ProviderMode, QuotaRule, RoutingStrategy, ThinkingMode,
 };
 
 /// Convert rusqlite errors into ConfigError::Validation.
@@ -67,20 +66,17 @@ impl ConfigRepository for DbConfigRepository {
                 .and_then(|s| s.parse().ok()),
         };
 
-        let providers = load_providers(&conn)?;
-        let routing = load_routing(&conn)?;
+        let (credentials, models) = load_model_list(&conn)?;
         let quota = load_quota(&conn)?;
-        let models = load_models(&conn)?;
 
         Ok(Config {
             port,
             proxy_db,
             pricing_db,
-            providers,
-            routing,
+            credentials,
+            models,
             affinity,
             quota,
-            models,
             router,
         })
     }
@@ -119,74 +115,7 @@ impl ConfigRepository for DbConfigRepository {
             }
         }
 
-        // Save providers
-        {
-            tx.execute("DELETE FROM providers", []).map_err(db_err)?;
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO providers (name, kind, anthropic_base_url, openai_base_url, thinking_mode, auth_type,
-                     auth_api_key, auth_bearer, auth_access_token, auth_refresh_token, auth_expires_at_ms, max_concurrent, sanitize_empty_tools, enabled, format_mode, thinking_level, thinking_force, model_formats, mode)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
-                )
-                .map_err(db_err)?;
-            for p in &config.providers {
-                let kind_str = kind_to_str(p.kind);
-                let (auth_type, ak, bearer, at, rt, exp) = auth_to_columns(&p.auth);
-                stmt.execute(rusqlite::params![
-                    p.name,
-                    kind_str,
-                    p.anthropic_base_url,
-                    p.openai_base_url,
-                    match p.thinking_mode {
-                        ThinkingMode::SplitOnly => "split_only",
-                        ThinkingMode::StripAll => "strip_all",
-                    },
-                    auth_type,
-                    ak,
-                    bearer,
-                    at,
-                    rt,
-                    exp,
-                    p.max_concurrent.map(|v| v as i64),
-                    p.sanitize_empty_tools as i64,
-                    p.mode.is_routable() as i64,
-                    match p.format_mode {
-                        FormatMode::Both => "both",
-                        FormatMode::Anthropic => "anthropic",
-                        FormatMode::OpenAi => "openai",
-                    },
-                    p.thinking_level.as_str(),
-                    p.thinking_force as i64,
-                    p.model_formats,
-                    p.mode.as_str(),
-                ])
-                .map_err(db_err)?;
-            }
-        }
-
-        // Save routing rules
-        {
-            tx.execute("DELETE FROM routing_rules", [])
-                .map_err(db_err)?;
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO routing_rules (priority, provider, model_glob, strategy, fallback)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                )
-                .map_err(db_err)?;
-            for (i, r) in config.routing.iter().enumerate() {
-                let strategy_str = strategy_to_str(r.strategy);
-                let fallback_str = r.fallback.join(",");
-                stmt.execute(rusqlite::params![
-                    i as i64,
-                    r.provider,
-                    r.match_spec.model.as_deref().unwrap_or("*"),
-                    strategy_str,
-                    fallback_str,
-                ])
-                .map_err(db_err)?;
-            }
-        }
+        save_model_list(&tx, &config.credentials, &config.models)?;
 
         // Save quota rules
         {
@@ -205,29 +134,6 @@ impl ConfigRepository for DbConfigRepository {
                     q.max_input_tokens,
                     q.max_output_tokens,
                     q.warn_pct,
-                ])
-                .map_err(db_err)?;
-            }
-        }
-
-        // Save model aliases
-        {
-            tx.execute("DELETE FROM model_aliases", [])
-                .map_err(db_err)?;
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO model_aliases (position, name, strategy, targets)
-                     VALUES (?1, ?2, ?3, ?4)",
-                )
-                .map_err(db_err)?;
-            for (i, m) in config.models.iter().enumerate() {
-                let targets = serde_json::to_string(&m.targets)
-                    .map_err(|e| ConfigError::Validation(e.to_string()))?;
-                stmt.execute(rusqlite::params![
-                    i as i64,
-                    m.name,
-                    strategy_to_str(m.strategy),
-                    targets,
                 ])
                 .map_err(db_err)?;
             }
@@ -252,94 +158,58 @@ fn load_setting(conn: &Connection, key: &str) -> Option<String> {
     .ok()
 }
 
-fn load_providers(conn: &Connection) -> Result<Vec<ProviderConfig>, ConfigError> {
+/// Read the `credentials` and `models` tables in list order.
+pub fn load_model_list(
+    conn: &Connection,
+) -> Result<(Vec<CredentialConfig>, Vec<ModelEntry>), ConfigError> {
+    Ok((load_credentials(conn)?, load_model_entries(conn)?))
+}
+
+fn load_credentials(conn: &Connection) -> Result<Vec<CredentialConfig>, ConfigError> {
     let mut stmt = conn
         .prepare(
-            "SELECT name, kind, anthropic_base_url, openai_base_url, thinking_mode, auth_type,
-                    auth_api_key, auth_bearer, auth_access_token, auth_refresh_token, auth_expires_at_ms,
-                    max_concurrent, sanitize_empty_tools, enabled, format_mode, thinking_level, thinking_force,
-                    model_formats, mode
-             FROM providers ORDER BY id",
+            "SELECT name, kind, mode, base_url, openai_base_url, format_mode, thinking_mode,
+                    max_concurrent, sanitize_empty_tools, auth_type, auth_api_key, auth_bearer,
+                    auth_access_token, auth_refresh_token, auth_expires_at_ms
+             FROM credentials ORDER BY position",
         )
         .map_err(db_err)?;
     let rows = stmt
         .query_map([], |row| {
-            let kind_str: String = row.get(1)?;
-            let auth_type_str: String = row.get(5)?;
-            let thinking_mode_str: String = row.get(4)?;
-            Ok(ProviderConfig {
+            Ok(CredentialConfig {
                 name: row.get(0)?,
-                kind: parse_kind(&kind_str),
-                anthropic_base_url: none_if_empty(row.get(2)?),
-                openai_base_url: none_if_empty(row.get(3)?),
-                thinking_mode: {
-                    match thinking_mode_str.as_str() {
-                        "strip_all" => ThinkingMode::StripAll,
-                        _ => ThinkingMode::SplitOnly,
-                    }
-                },
-                auth: columns_to_auth(
-                    &auth_type_str,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                    row.get(10)?,
-                ),
-                max_concurrent: row.get::<_, Option<i64>>(11)?.map(|v| v.max(0) as usize),
-                sanitize_empty_tools: row.get::<_, i64>(12)? != 0,
-                mode: ProviderMode::parse(&row.get::<_, String>(18)?).unwrap_or_default(),
-                format_mode: match row.get::<_, String>(14)?.as_str() {
+                kind: parse_kind(&row.get::<_, String>(1)?),
+                mode: ProviderMode::parse(&row.get::<_, String>(2)?).unwrap_or_default(),
+                anthropic_base_url: none_if_empty(row.get(3)?),
+                openai_base_url: none_if_empty(row.get(4)?),
+                format_mode: match row.get::<_, String>(5)?.as_str() {
                     "anthropic" => FormatMode::Anthropic,
                     "openai" => FormatMode::OpenAi,
                     _ => FormatMode::Both,
                 },
-                thinking_level: ThinkingLevel::parse(&row.get::<_, String>(15)?)
-                    .unwrap_or_default(),
-                thinking_force: row.get::<_, i64>(16)? != 0,
-                model_formats: none_if_empty(row.get(17)?),
+                thinking_mode: match row.get::<_, String>(6)?.as_str() {
+                    "strip_all" => ThinkingMode::StripAll,
+                    _ => ThinkingMode::SplitOnly,
+                },
+                max_concurrent: row.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as usize),
+                sanitize_empty_tools: row.get::<_, i64>(8)? != 0,
+                auth: columns_to_auth(
+                    &row.get::<_, String>(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                    row.get(12)?,
+                    row.get(13)?,
+                    row.get(14)?,
+                ),
             })
         })
         .map_err(db_err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
 }
 
-fn load_routing(conn: &Connection) -> Result<Vec<RoutingRule>, ConfigError> {
+fn load_model_entries(conn: &Connection) -> Result<Vec<ModelEntry>, ConfigError> {
     let mut stmt = conn
-        .prepare(
-            "SELECT provider, model_glob, strategy, fallback FROM routing_rules ORDER BY priority",
-        )
-        .map_err(db_err)?;
-    let rows = stmt
-        .query_map([], |row| {
-            let model_glob: String = row.get(1)?;
-            let strategy_str: String = row.get(2)?;
-            let fallback_str: String = row.get(3)?;
-            Ok(RoutingRule {
-                match_spec: MatchSpec {
-                    model: if model_glob == "*" {
-                        None
-                    } else {
-                        Some(model_glob)
-                    },
-                },
-                provider: row.get(0)?,
-                fallback: if fallback_str.is_empty() {
-                    vec![]
-                } else {
-                    fallback_str.split(',').map(String::from).collect()
-                },
-                strategy: parse_strategy(&strategy_str),
-                priority: None,
-            })
-        })
-        .map_err(db_err)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
-}
-
-fn load_models(conn: &Connection) -> Result<Vec<ModelAlias>, ConfigError> {
-    let mut stmt = conn
-        .prepare("SELECT name, strategy, targets FROM model_aliases ORDER BY position")
+        .prepare("SELECT name, strategy, targets FROM models ORDER BY position")
         .map_err(db_err)?;
     let rows = stmt
         .query_map([], |row| {
@@ -352,16 +222,83 @@ fn load_models(conn: &Connection) -> Result<Vec<ModelAlias>, ConfigError> {
         .map_err(db_err)?;
     rows.map(|r| {
         let (name, strategy, targets) = r.map_err(db_err)?;
-        let targets = serde_json::from_str(&targets).map_err(|e| {
+        let targets: Vec<ModelTarget> = serde_json::from_str(&targets).map_err(|e| {
             ConfigError::Validation(format!("model '{name}': invalid stored targets: {e}"))
         })?;
-        Ok(ModelAlias {
+        Ok(ModelEntry {
             name,
             strategy: parse_strategy(&strategy),
             targets,
         })
     })
     .collect()
+}
+
+/// Replace the `credentials` and `models` tables with the given lists. Not
+/// transactional by itself: pass a transaction (it derefs to a connection) to
+/// make the replacement atomic.
+pub fn save_model_list(
+    conn: &Connection,
+    credentials: &[CredentialConfig],
+    models: &[ModelEntry],
+) -> Result<(), ConfigError> {
+    conn.execute("DELETE FROM credentials", [])
+        .map_err(db_err)?;
+    let mut stmt = conn
+        .prepare(
+            "INSERT INTO credentials (position, name, kind, mode, base_url, openai_base_url,
+                 format_mode, thinking_mode, max_concurrent, sanitize_empty_tools, auth_type,
+                 auth_api_key, auth_bearer, auth_access_token, auth_refresh_token, auth_expires_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        )
+        .map_err(db_err)?;
+    for (i, c) in credentials.iter().enumerate() {
+        let (auth_type, api_key, bearer, access_token, refresh_token, expires_at_ms) =
+            auth_to_columns(&c.auth);
+        stmt.execute(rusqlite::params![
+            i as i64,
+            c.name,
+            kind_to_str(c.kind),
+            c.mode.as_str(),
+            c.anthropic_base_url,
+            c.openai_base_url,
+            match c.format_mode {
+                FormatMode::Both => "both",
+                FormatMode::Anthropic => "anthropic",
+                FormatMode::OpenAi => "openai",
+            },
+            match c.thinking_mode {
+                ThinkingMode::SplitOnly => "split_only",
+                ThinkingMode::StripAll => "strip_all",
+            },
+            c.max_concurrent.map(|v| v as i64),
+            c.sanitize_empty_tools as i64,
+            auth_type,
+            api_key,
+            bearer,
+            access_token,
+            refresh_token,
+            expires_at_ms,
+        ])
+        .map_err(db_err)?;
+    }
+
+    conn.execute("DELETE FROM models", []).map_err(db_err)?;
+    let mut stmt = conn
+        .prepare("INSERT INTO models (position, name, strategy, targets) VALUES (?1, ?2, ?3, ?4)")
+        .map_err(db_err)?;
+    for (i, m) in models.iter().enumerate() {
+        let targets = serde_json::to_string(&m.targets)
+            .map_err(|e| ConfigError::Validation(e.to_string()))?;
+        stmt.execute(rusqlite::params![
+            i as i64,
+            m.name,
+            strategy_to_str(m.strategy),
+            targets
+        ])
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 fn load_quota(conn: &Connection) -> Result<Vec<QuotaRule>, ConfigError> {
@@ -385,7 +322,7 @@ fn load_quota(conn: &Connection) -> Result<Vec<QuotaRule>, ConfigError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
 }
 
-fn parse_kind(s: &str) -> ProviderKind {
+pub(super) fn parse_kind(s: &str) -> ProviderKind {
     match s.trim().to_ascii_lowercase().as_str() {
         "anthropic" => ProviderKind::Anthropic,
         "zai" | "z.ai" | "z-ai" => ProviderKind::Zai,
@@ -428,7 +365,7 @@ fn strategy_to_str(s: RoutingStrategy) -> &'static str {
     }
 }
 
-fn columns_to_auth(
+pub(super) fn columns_to_auth(
     auth_type: &str,
     api_key: Option<String>,
     bearer: Option<String>,
@@ -528,6 +465,7 @@ fn default_affinity_headers() -> Vec<String> {
 mod tests {
     use super::*;
     use crate::adapters::storage::schema::ensure_current;
+    use crate::config::ThinkingLevel;
 
     fn test_repo() -> DbConfigRepository {
         let conn = Connection::open_in_memory().unwrap();
@@ -535,15 +473,54 @@ mod tests {
         DbConfigRepository::new(conn, "/tmp/test.db".to_string())
     }
 
+    fn credential(name: &str, kind: ProviderKind) -> CredentialConfig {
+        CredentialConfig {
+            name: name.into(),
+            mode: ProviderMode::Enabled,
+            kind,
+            auth: AuthConfig::Passthrough,
+            anthropic_base_url: None,
+            openai_base_url: None,
+            format_mode: FormatMode::Both,
+            thinking_mode: ThinkingMode::SplitOnly,
+            max_concurrent: None,
+            sanitize_empty_tools: false,
+        }
+    }
+
+    fn target(credential: &str, model: &str) -> ModelTarget {
+        ModelTarget {
+            credential: credential.into(),
+            model: model.into(),
+            thinking_level: ThinkingLevel::Unset,
+            thinking_force: false,
+            format: None,
+        }
+    }
+
+    /// Save one credential and read it back by name.
+    fn round_trip(c: CredentialConfig) -> CredentialConfig {
+        let repo = test_repo();
+        let mut cfg = repo.load().unwrap();
+        let name = c.name.clone();
+        cfg.credentials.push(c);
+        repo.save(&cfg).unwrap();
+        repo.load()
+            .unwrap()
+            .credentials
+            .into_iter()
+            .find(|c| c.name == name)
+            .unwrap()
+    }
+
     #[test]
     fn load_returns_defaults_when_empty() {
         let repo = test_repo();
         let cfg = repo.load().unwrap();
         assert_eq!(cfg.port, 8787);
-        assert!(cfg.providers.is_empty());
-        assert!(cfg.routing.is_empty());
-        assert!(cfg.quota.is_empty());
+        assert!(cfg.credentials.is_empty());
         assert!(cfg.models.is_empty());
+        assert!(cfg.quota.is_empty());
         assert!(cfg.affinity.enabled);
     }
 
@@ -552,31 +529,21 @@ mod tests {
         let repo = test_repo();
         let mut cfg = repo.load().unwrap();
         cfg.port = 9999;
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::High,
-            thinking_force: true,
-            name: "test".into(),
-            kind: ProviderKind::Zai,
-            auth: AuthConfig::Bearer {
-                value: "secret".into(),
-            },
-            anthropic_base_url: Some("https://example.com".into()),
-            openai_base_url: Some("https://example.com/v1".into()),
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            mode: ProviderMode::Enabled,
-            model_formats: None,
-        });
-        cfg.routing.push(RoutingRule {
-            match_spec: MatchSpec {
-                model: Some("glm-*".into()),
-            },
-            provider: "test".into(),
-            fallback: vec!["fallback".into()],
+        let mut zai = credential("test", ProviderKind::Zai);
+        zai.auth = AuthConfig::Bearer {
+            value: "secret".into(),
+        };
+        zai.anthropic_base_url = Some("https://example.com".into());
+        zai.openai_base_url = Some("https://example.com/v1".into());
+        cfg.credentials.push(zai);
+        let mut t = target("test", "glm-5");
+        t.thinking_level = ThinkingLevel::High;
+        t.thinking_force = true;
+        t.format = Some(crate::config::WireFormat::OpenAi);
+        cfg.models.push(ModelEntry {
+            name: "glm-*".into(),
             strategy: RoutingStrategy::Failover,
-            priority: None,
+            targets: vec![t],
         });
         cfg.quota.push(QuotaRule {
             provider: "test".into(),
@@ -591,52 +558,36 @@ mod tests {
         let loaded = repo.load().unwrap();
 
         assert_eq!(loaded.port, 9999);
-        assert_eq!(loaded.providers.len(), 1);
-        assert_eq!(loaded.providers[0].name, "test");
-        assert_eq!(loaded.providers[0].kind, ProviderKind::Zai);
-        assert_eq!(
-            loaded.providers[0].thinking_level,
-            crate::config::ThinkingLevel::High
-        );
-        assert!(loaded.providers[0].thinking_force);
+        assert_eq!(loaded.credentials.len(), 1);
+        assert_eq!(loaded.credentials[0].name, "test");
+        assert_eq!(loaded.credentials[0].kind, ProviderKind::Zai);
         assert!(matches!(
-            loaded.providers[0].auth,
+            loaded.credentials[0].auth,
             AuthConfig::Bearer { .. }
         ));
-        assert_eq!(loaded.routing.len(), 1);
-        assert_eq!(loaded.routing[0].provider, "test");
-        assert_eq!(loaded.routing[0].fallback, vec!["fallback"]);
+        assert_eq!(loaded.models, cfg.models);
         assert_eq!(loaded.quota.len(), 1);
         assert_eq!(loaded.quota[0].max_requests, Some(100));
     }
 
     #[test]
-    fn model_aliases_round_trip() {
-        use crate::config::{ModelAlias, ModelTarget};
+    fn models_round_trip_in_order_and_save_replaces() {
         let repo = test_repo();
         let mut cfg = repo.load().unwrap();
+        cfg.credentials = vec![
+            credential("zai", ProviderKind::Zai),
+            credential("deepseek", ProviderKind::DeepSeek),
+        ];
         cfg.models = vec![
-            ModelAlias {
+            ModelEntry {
                 name: "smart".into(),
                 strategy: RoutingStrategy::RoundRobin,
-                targets: vec![
-                    ModelTarget {
-                        provider: "zai".into(),
-                        model: "glm-5".into(),
-                    },
-                    ModelTarget {
-                        provider: "deepseek".into(),
-                        model: "deepseek-chat".into(),
-                    },
-                ],
+                targets: vec![target("zai", "glm-5"), target("deepseek", "deepseek-chat")],
             },
-            ModelAlias {
+            ModelEntry {
                 name: "fast".into(),
                 strategy: RoutingStrategy::Failover,
-                targets: vec![ModelTarget {
-                    provider: "zai".into(),
-                    model: "glm-4.5-air".into(),
-                }],
+                targets: vec![target("zai", "glm-4.5-air")],
             },
         ];
         repo.save(&cfg).unwrap();
@@ -664,54 +615,22 @@ mod tests {
     }
 
     #[test]
-    fn provider_two_urls_round_trip() {
-        let repo = test_repo();
-        let mut cfg = repo.load().unwrap();
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::Unset,
-            thinking_force: false,
-            name: "mm".into(),
-            kind: ProviderKind::Minimax,
-            mode: ProviderMode::Enabled,
-            auth: AuthConfig::Bearer { value: "k".into() },
-            anthropic_base_url: Some("https://a/anthropic".into()),
-            openai_base_url: Some("https://a/v1".into()),
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            model_formats: None,
-        });
-        repo.save(&cfg).unwrap();
-        let loaded = repo.load().unwrap();
-        let p = loaded.providers.iter().find(|p| p.name == "mm").unwrap();
-        assert_eq!(p.anthropic_base_url.as_deref(), Some("https://a/anthropic"));
-        assert_eq!(p.openai_base_url.as_deref(), Some("https://a/v1"));
+    fn credential_two_urls_round_trip() {
+        let mut c = credential("mm", ProviderKind::Minimax);
+        c.anthropic_base_url = Some("https://a/anthropic".into());
+        c.openai_base_url = Some("https://a/v1".into());
+        let loaded = round_trip(c);
+        assert_eq!(
+            loaded.anthropic_base_url.as_deref(),
+            Some("https://a/anthropic")
+        );
+        assert_eq!(loaded.openai_base_url.as_deref(), Some("https://a/v1"));
     }
 
     #[test]
     fn opencode_go_kind_round_trips_through_save_and_load() {
-        let repo = test_repo();
-        let mut cfg = repo.load().unwrap();
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::Unset,
-            thinking_force: false,
-            name: "og".into(),
-            kind: ProviderKind::OpencodeGo,
-            mode: ProviderMode::Enabled,
-            auth: AuthConfig::Bearer { value: "k".into() },
-            anthropic_base_url: Some("https://opencode.ai/zen/go".into()),
-            openai_base_url: Some("https://opencode.ai/zen/go/v1".into()),
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            model_formats: None,
-        });
-        repo.save(&cfg).unwrap();
-        let loaded = repo.load().unwrap();
-        let p = loaded.providers.iter().find(|p| p.name == "og").unwrap();
-        assert_eq!(p.kind, ProviderKind::OpencodeGo);
+        let loaded = round_trip(credential("og", ProviderKind::OpencodeGo));
+        assert_eq!(loaded.kind, ProviderKind::OpencodeGo);
     }
 
     #[test]
@@ -725,32 +644,12 @@ mod tests {
 
     #[test]
     fn empty_urls_normalize_to_none_on_load() {
-        let repo = test_repo();
-        let mut cfg = repo.load().unwrap();
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::Unset,
-            thinking_force: false,
-            name: "empty-urls".into(),
-            kind: ProviderKind::Anthropic,
-            mode: ProviderMode::Enabled,
-            auth: AuthConfig::Passthrough,
-            anthropic_base_url: Some(String::new()),
-            openai_base_url: Some(String::new()),
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            model_formats: None,
-        });
-        repo.save(&cfg).unwrap();
-        let loaded = repo.load().unwrap();
-        let p = loaded
-            .providers
-            .iter()
-            .find(|p| p.name == "empty-urls")
-            .unwrap();
-        assert_eq!(p.anthropic_base_url, None);
-        assert_eq!(p.openai_base_url, None);
+        let mut c = credential("empty-urls", ProviderKind::Anthropic);
+        c.anthropic_base_url = Some(String::new());
+        c.openai_base_url = Some(String::new());
+        let loaded = round_trip(c);
+        assert_eq!(loaded.anthropic_base_url, None);
+        assert_eq!(loaded.openai_base_url, None);
     }
 
     #[test]
@@ -769,7 +668,6 @@ mod tests {
 
     #[test]
     fn all_auth_types_round_trip() {
-        let repo = test_repo();
         let auth_types: Vec<AuthConfig> = vec![
             AuthConfig::Passthrough,
             AuthConfig::ApiKey {
@@ -790,202 +688,36 @@ mod tests {
             },
             AuthConfig::CodexAuto,
         ];
-
-        for (i, auth) in auth_types.iter().enumerate() {
-            let mut cfg = repo.load().unwrap();
-            cfg.providers.push(ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
-                name: format!("p{i}"),
-                kind: ProviderKind::Anthropic,
-                auth: auth.clone(),
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: ThinkingMode::SplitOnly,
-                format_mode: crate::config::FormatMode::Both,
-                max_concurrent: None,
-                sanitize_empty_tools: false,
-                mode: ProviderMode::Enabled,
-                model_formats: None,
-            });
-            repo.save(&cfg).unwrap();
-            let loaded = repo.load().unwrap();
-            let loaded_auth = &loaded
-                .providers
-                .iter()
-                .find(|p| p.name == format!("p{i}"))
-                .unwrap()
-                .auth;
-            match auth {
-                AuthConfig::Passthrough => assert!(matches!(loaded_auth, AuthConfig::Passthrough)),
-                AuthConfig::ApiKey { value } => {
-                    let AuthConfig::ApiKey { value: v } = loaded_auth else {
-                        panic!("wrong type")
-                    };
-                    assert_eq!(v, value);
-                }
-                AuthConfig::Bearer { value } => {
-                    let AuthConfig::Bearer { value: v } = loaded_auth else {
-                        panic!("wrong type")
-                    };
-                    assert_eq!(v, value);
-                }
-                AuthConfig::AnthropicOAuth { access_token, .. } => {
-                    let AuthConfig::AnthropicOAuth {
-                        access_token: at, ..
-                    } = loaded_auth
-                    else {
-                        panic!("wrong type")
-                    };
-                    assert_eq!(at, access_token);
-                }
-                AuthConfig::OpenAiOAuth { access_token, .. } => {
-                    let AuthConfig::OpenAiOAuth {
-                        access_token: at, ..
-                    } = loaded_auth
-                    else {
-                        panic!("wrong type")
-                    };
-                    assert_eq!(at, access_token);
-                }
-                AuthConfig::CodexAuto => assert!(matches!(loaded_auth, AuthConfig::CodexAuto)),
-            }
+        for auth in auth_types {
+            let mut c = credential("p", ProviderKind::Anthropic);
+            c.auth = auth.clone();
+            let loaded = round_trip(c);
+            assert_eq!(
+                format!("{:?}", loaded.auth),
+                format!("{auth:?}"),
+                "auth variant survives"
+            );
+            assert_eq!(auth_to_columns(&loaded.auth), auth_to_columns(&auth));
         }
     }
 
     #[test]
     fn sanitize_empty_tools_survives_save_and_load() {
-        let repo = test_repo();
-        let mut cfg = repo.load().unwrap();
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::Unset,
-            thinking_force: false,
-            name: "moonshot".into(),
-            kind: ProviderKind::Kimi,
-            auth: AuthConfig::Passthrough,
-            anthropic_base_url: None,
-            openai_base_url: None,
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: true,
-            mode: ProviderMode::Enabled,
-            model_formats: None,
-        });
-        repo.save(&cfg).unwrap();
-        let loaded = repo.load().unwrap();
-        assert!(
-            loaded
-                .providers
-                .iter()
-                .any(|p| p.name == "moonshot" && p.sanitize_empty_tools)
-        );
+        let mut c = credential("moonshot", ProviderKind::Kimi);
+        c.sanitize_empty_tools = true;
+        assert!(round_trip(c).sanitize_empty_tools);
     }
 
     #[test]
-    fn model_formats_round_trips_through_the_db() {
-        let repo = test_repo();
-        let mut cfg = repo.load().unwrap();
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::Unset,
-            thinking_force: false,
-            name: "og".into(),
-            kind: ProviderKind::OpencodeGo,
-            auth: AuthConfig::Passthrough,
-            anthropic_base_url: None,
-            openai_base_url: None,
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            mode: ProviderMode::Enabled,
-            model_formats: Some("qwen3.*=anthropic,grok-4.5=responses".into()),
-        });
-        repo.save(&cfg).unwrap();
-        let loaded = repo.load().unwrap();
-        let og = loaded.providers.iter().find(|p| p.name == "og").unwrap();
-        assert_eq!(
-            og.model_formats.as_deref(),
-            Some("qwen3.*=anthropic,grok-4.5=responses")
-        );
-    }
-
-    #[test]
-    fn missing_model_formats_column_value_loads_as_none() {
-        let repo = test_repo();
-        let mut cfg = repo.load().unwrap();
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::Unset,
-            thinking_force: false,
-            name: "og".into(),
-            kind: ProviderKind::OpencodeGo,
-            auth: AuthConfig::Passthrough,
-            anthropic_base_url: None,
-            openai_base_url: None,
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            mode: ProviderMode::Enabled,
-            model_formats: None,
-        });
-        repo.save(&cfg).unwrap();
-        let loaded = repo.load().unwrap();
-        let og = loaded.providers.iter().find(|p| p.name == "og").unwrap();
-        assert!(og.model_formats.is_none());
-    }
-
-    #[test]
-    fn monitor_mode_survives_save_and_load() {
-        let repo = test_repo();
-        let mut cfg = repo.load().unwrap();
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::Unset,
-            thinking_force: false,
-            name: "parked".into(),
-            kind: ProviderKind::Anthropic,
-            auth: AuthConfig::Passthrough,
-            anthropic_base_url: None,
-            openai_base_url: None,
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            mode: ProviderMode::Monitor,
-            model_formats: None,
-        });
-        repo.save(&cfg).unwrap();
-        let loaded = repo.load().unwrap();
-        let parked = loaded.providers.iter().find(|p| p.name == "parked");
-        assert_eq!(parked.map(|p| p.mode), Some(ProviderMode::Monitor));
-    }
-
-    #[test]
-    fn enabled_flag_survives_save_and_load() {
-        let repo = test_repo();
-        let mut cfg = repo.load().unwrap();
-        cfg.providers.push(ProviderConfig {
-            thinking_level: crate::config::ThinkingLevel::Unset,
-            thinking_force: false,
-            name: "off".into(),
-            kind: ProviderKind::Anthropic,
-            auth: AuthConfig::Passthrough,
-            anthropic_base_url: None,
-            openai_base_url: None,
-            thinking_mode: ThinkingMode::SplitOnly,
-            format_mode: crate::config::FormatMode::Both,
-            max_concurrent: None,
-            sanitize_empty_tools: false,
-            mode: ProviderMode::Disabled,
-            model_formats: None,
-        });
-        repo.save(&cfg).unwrap();
-        let loaded = repo.load().unwrap();
-        assert!(
-            loaded
-                .providers
-                .iter()
-                .any(|p| p.name == "off" && p.mode == ProviderMode::Disabled)
-        );
+    fn credential_mode_survives_save_and_load() {
+        for mode in [
+            ProviderMode::Enabled,
+            ProviderMode::Monitor,
+            ProviderMode::Disabled,
+        ] {
+            let mut c = credential("c", ProviderKind::Anthropic);
+            c.mode = mode;
+            assert_eq!(round_trip(c).mode, mode);
+        }
     }
 }

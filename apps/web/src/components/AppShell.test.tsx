@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
-import { config } from "@/routes/providers/fixtures";
+import { config } from "@/routes/accounts/fixtures";
 import { json } from "@/test/fakeFetch";
 import { renderApp } from "@/test/renderApp";
 
@@ -23,9 +23,8 @@ describe("App shell", () => {
         .map((a) => a.textContent);
     expect(links(overview)).toEqual(["Status", "Usage", "Requests", "Account"]);
     expect(links(configure)).toEqual([
-      "Providers",
+      "Credentials",
       "Models",
-      "Routing",
       "Quota",
       "Settings",
     ]);
@@ -33,6 +32,15 @@ describe("App shell", () => {
       "aria-current",
       "page",
     );
+  });
+
+  it("has no Routing link", async () => {
+    renderApp("/ui/settings", {
+      "GET /admin/config": () => json<ConfigPayload>(config),
+      "GET /admin/status": () => json({}),
+    });
+    await screen.findByLabelText("Port");
+    expect(screen.queryByRole("link", { name: "Routing" })).toBeNull();
   });
 
   it("shows the save bar only when a section has unsaved changes", async () => {

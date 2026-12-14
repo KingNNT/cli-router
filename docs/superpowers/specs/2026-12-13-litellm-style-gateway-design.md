@@ -1,5 +1,15 @@
 # LiteLLM-style gateway (personal use) — design
 
+> **Partly superseded by
+> [2026-12-13-model-list-split-design.md](2026-12-13-model-list-split-design.md).**
+> The `models: Vec<ModelAlias>` aliases, `routing[]` rules, `/admin/routing`,
+> `ModelAlias`/`ModelTarget { provider, model }` and the Routing web screen
+> described below no longer exist: config is now `credentials[]` + `models[]`
+> (`ModelEntry` with `ModelTarget { credential, model, thinking_level,
+> thinking_force, format }`). Retries/timeout moved to `PUT /admin/settings`
+> (`router`) and the web Settings page. `/v1/models`, `/v1/responses`, metrics
+> and attribution are unchanged. Read the sections below as history.
+
 ## Intent
 
 Grow the proxy toward what LiteLLM Proxy offers, for **one person using many
@@ -91,6 +101,8 @@ per-provider cost/usage queries are empty).
 
 ### Model aliases
 
+> **Superseded** by the model-list split: aliases and `routing[]` are now one `models[]` list.
+
 - Config: `models: Vec<ModelAlias>`;
   `ModelAlias { name, strategy: RoutingStrategy, targets: Vec<ModelTarget> }`,
   `ModelTarget { provider, model }`.
@@ -143,6 +155,8 @@ per-provider cost/usage queries are empty).
   cost work unchanged. Non-2xx upstream errors pass through as-is.
 
 ### Retries and timeout
+
+> **Superseded** (location only): `router` is edited via `PUT /admin/settings`, not `/admin/routing`.
 
 - Settings (stored in `settings`, applied live on save):
   `num_retries` (0–5, default 0) and `request_timeout_secs`

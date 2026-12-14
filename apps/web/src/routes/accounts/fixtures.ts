@@ -5,7 +5,7 @@ type Schemas = components["schemas"];
 export const ANTHROPIC_STORED_VALUE = "sk-ant-fixture-aaa";
 export const ZAI_STORED_VALUE = "zai-fixture-bbb";
 
-export const kinds: Schemas["ProviderKindsResponse"] = {
+export const kinds: Schemas["CredentialKindsResponse"] = {
   kinds: [
     {
       kind: "anthropic",
@@ -17,7 +17,7 @@ export const kinds: Schemas["ProviderKindsResponse"] = {
       supports_thinking_mode: false,
       supports_format_mode: true,
       supports_sanitize_empty_tools: false,
-      preset_model_formats: null,
+      suggested_models: [],
       suggested_test_model: "claude-3-5-haiku-latest",
       login_flow: "anthropic_oauth",
     },
@@ -31,7 +31,7 @@ export const kinds: Schemas["ProviderKindsResponse"] = {
       supports_thinking_mode: false,
       supports_format_mode: true,
       supports_sanitize_empty_tools: false,
-      preset_model_formats: null,
+      suggested_models: [],
       suggested_test_model: "glm-4.5-air",
       login_flow: null,
     },
@@ -51,7 +51,7 @@ export const kinds: Schemas["ProviderKindsResponse"] = {
       supports_thinking_mode: false,
       supports_format_mode: false,
       supports_sanitize_empty_tools: false,
-      preset_model_formats: null,
+      suggested_models: [],
       suggested_test_model: null,
       login_flow: "openai_oauth",
     },
@@ -65,7 +65,7 @@ export const kinds: Schemas["ProviderKindsResponse"] = {
       supports_thinking_mode: true,
       supports_format_mode: true,
       supports_sanitize_empty_tools: false,
-      preset_model_formats: null,
+      suggested_models: [],
       suggested_test_model: null,
       login_flow: null,
     },
@@ -79,14 +79,17 @@ export const kinds: Schemas["ProviderKindsResponse"] = {
       supports_thinking_mode: false,
       supports_format_mode: true,
       supports_sanitize_empty_tools: false,
-      preset_model_formats: "minimax-*=anthropic,gpt-*=responses",
+      suggested_models: [
+        { name: "minimax-*", format: "anthropic" },
+        { name: "gpt-*", format: "responses" },
+      ],
       suggested_test_model: null,
       login_flow: null,
     },
   ],
 };
 
-export const anthropicProvider: Schemas["ProviderPayload"] = {
+export const anthropicCredential: Schemas["CredentialPayload"] = {
   name: "main-anthropic",
   kind: "anthropic",
   mode: "enabled",
@@ -94,14 +97,11 @@ export const anthropicProvider: Schemas["ProviderPayload"] = {
   auth: { type: "api_key", value: ANTHROPIC_STORED_VALUE },
   anthropic_base_url: null,
   openai_base_url: null,
-  thinking_level: "high",
-  thinking_force: false,
   format_mode: null,
-  model_formats: null,
   max_concurrent: 4,
 };
 
-export const zaiProvider: Schemas["ProviderPayload"] = {
+export const zaiCredential: Schemas["CredentialPayload"] = {
   name: "zai-coder",
   kind: "zai",
   mode: "monitor",
@@ -113,8 +113,21 @@ export const zaiProvider: Schemas["ProviderPayload"] = {
 
 export const config: Schemas["ConfigPayload"] = {
   port: 8787,
-  providers: [anthropicProvider, zaiProvider],
-  routing: [{ match: { model: "*" }, provider: "main-anthropic" }],
+  credentials: [anthropicCredential, zaiCredential],
+  models: [
+    {
+      name: "claude-*",
+      strategy: "failover",
+      targets: [
+        {
+          credential: "main-anthropic",
+          model: "*",
+          thinking_level: "high",
+          thinking_force: false,
+        },
+      ],
+    },
+  ],
   quota: [],
   affinity: { enabled: true, headers: [] },
 };

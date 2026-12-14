@@ -10,8 +10,8 @@ use proxy::adapters::quota::InMemoryQuota;
 use proxy::application::errors::ProxyError;
 use proxy::application::ports::{QuotaPort, UpstreamResponse};
 use proxy::config::{
-    AuthConfig, Config, FormatMode, MatchSpec, ProviderConfig, ProviderKind, ProviderMode,
-    RouterSettings, RoutingRule, RoutingStrategy,
+    AuthConfig, Config, CredentialConfig, FormatMode, ModelEntry, ModelTarget, ProviderKind,
+    ProviderMode, RouterSettings, RoutingStrategy, ThinkingLevel,
 };
 use serde_json::json;
 use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers};
@@ -51,8 +51,8 @@ async fn server_with(responder: impl Respond + 'static) -> MockServer {
     server
 }
 
-fn provider(name: &str, server: &MockServer) -> ProviderConfig {
-    ProviderConfig {
+fn credential(name: &str, server: &MockServer) -> CredentialConfig {
+    CredentialConfig {
         name: name.into(),
         mode: ProviderMode::Enabled,
         kind: ProviderKind::Anthropic,
@@ -60,41 +60,42 @@ fn provider(name: &str, server: &MockServer) -> ProviderConfig {
         anthropic_base_url: Some(server.uri()),
         openai_base_url: None,
         format_mode: FormatMode::Both,
-        thinking_level: proxy::config::ThinkingLevel::Unset,
-        thinking_force: false,
         thinking_mode: proxy::config::ThinkingMode::SplitOnly,
         max_concurrent: None,
         sanitize_empty_tools: false,
-        model_formats: None,
     }
 }
 
 fn config(
-    providers: Vec<ProviderConfig>,
+    credentials: Vec<CredentialConfig>,
     strategy: RoutingStrategy,
     router: RouterSettings,
 ) -> Config {
-    let names: Vec<String> = providers.iter().map(|p| p.name.clone()).collect();
+    let targets = credentials
+        .iter()
+        .map(|c| ModelTarget {
+            credential: c.name.clone(),
+            model: "*".into(),
+            thinking_level: ThinkingLevel::Unset,
+            thinking_force: false,
+            format: None,
+        })
+        .collect();
     let cfg = Config {
         port: 0,
         proxy_db: Default::default(),
         pricing_db: Default::default(),
-        routing: vec![RoutingRule {
-            match_spec: MatchSpec {
-                model: Some("*".into()),
-            },
-            provider: names[0].clone(),
-            fallback: names[1..].to_vec(),
+        models: vec![ModelEntry {
+            name: "*".into(),
             strategy,
-            priority: None,
+            targets,
         }],
-        providers,
+        credentials,
         affinity: proxy::config::AffinityConfig {
             enabled: false,
             headers: vec![],
         },
         quota: vec![],
-        models: vec![],
         router,
     };
     cfg.validate().unwrap();
@@ -138,7 +139,7 @@ async fn no_retry_by_default() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         RouterSettings::default(),
     );
@@ -155,7 +156,7 @@ async fn retries_buffered_503_then_succeeds() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(2),
     );
@@ -172,7 +173,7 @@ async fn retries_are_capped_and_return_the_last_response() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(1),
     );
@@ -189,7 +190,7 @@ async fn does_not_retry_400() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(3),
     );
@@ -206,7 +207,7 @@ async fn retries_a_429_honouring_a_short_retry_after() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(1),
     );
@@ -228,7 +229,7 @@ async fn retry_after_above_cap_is_returned() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::Failover,
         retries(3),
     );
@@ -242,7 +243,7 @@ async fn timeout_fails_over_to_next_target() {
     let slow = server_with(ok().set_delay(Duration::from_secs(5))).await;
     let fast = server_with(ok()).await;
     let cfg = config(
-        vec![provider("slow", &slow), provider("fast", &fast)],
+        vec![credential("slow", &slow), credential("fast", &fast)],
         RoutingStrategy::Failover,
         RouterSettings {
             num_retries: 0,
@@ -259,7 +260,7 @@ async fn timeout_fails_over_to_next_target() {
 async fn timeout_on_last_target_is_an_upstream_timeout() {
     let slow = server_with(ok().set_delay(Duration::from_secs(5))).await;
     let cfg = config(
-        vec![provider("slow", &slow)],
+        vec![credential("slow", &slow)],
         RoutingStrategy::Failover,
         RouterSettings {
             num_retries: 0,
@@ -277,6 +278,80 @@ async fn timeout_on_last_target_is_an_upstream_timeout() {
 }
 
 #[tokio::test]
+async fn count_tokens_is_not_retried() {
+    let server = server_with(FlakyThen {
+        failures: 1,
+        fail: ResponseTemplate::new(503),
+        seen: Default::default(),
+    })
+    .await;
+    let cfg = config(
+        vec![credential("p", &server)],
+        RoutingStrategy::Failover,
+        retries(3),
+    );
+    let quota: Arc<dyn QuotaPort> = Arc::new(InMemoryQuota::new(vec![]));
+    let router = build_from_config(&cfg, reqwest::Client::new(), quota).unwrap();
+    let body = Bytes::from_static(br#"{"model":"m","messages":[]}"#);
+    let resp = router
+        .forward("/v1/messages/count_tokens", &HeaderMap::new(), body, false)
+        .await
+        .unwrap();
+    assert_eq!(status(&resp), 503);
+    assert_eq!(hits(&server).await, 1);
+}
+
+/// Upstream that sends response headers at once and the body `delay` later.
+async fn slow_body_server(delay: Duration) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = hits.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let body = serde_json::to_vec(&json!({
+                    "id": "msg", "type": "message", "role": "assistant", "content": [],
+                    "model": "m", "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 1}
+                }))
+                .unwrap();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(delay).await;
+                let _ = sock.write_all(&body).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), hits)
+}
+
+#[tokio::test]
+async fn timeout_does_not_cut_a_buffered_body_after_headers() {
+    let (uri, hits) = slow_body_server(Duration::from_secs(2)).await;
+    let mut cred = credential("slow", &MockServer::start().await);
+    cred.anthropic_base_url = Some(uri);
+    let cfg = config(
+        vec![cred],
+        RoutingStrategy::Failover,
+        RouterSettings {
+            num_retries: 2,
+            request_timeout_secs: Some(1),
+        },
+    );
+    assert_eq!(status(&send(&cfg).await.unwrap()), 200);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn round_robin_last_5xx_is_returned_and_retried() {
     let server = server_with(FlakyThen {
         failures: 1,
@@ -287,7 +362,7 @@ async fn round_robin_last_5xx_is_returned_and_retried() {
     // Without retries the client sees the upstream's own 500, not a
     // "rate limited" 429 invented by the pool.
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::RoundRobin,
         RouterSettings::default(),
     );
@@ -301,7 +376,7 @@ async fn round_robin_last_5xx_is_returned_and_retried() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::RoundRobin,
         retries(1),
     );
@@ -318,7 +393,7 @@ async fn round_robin_all_429_is_still_rate_limited() {
     })
     .await;
     let cfg = config(
-        vec![provider("p", &server)],
+        vec![credential("p", &server)],
         RoutingStrategy::RoundRobin,
         retries(2),
     );

@@ -26,14 +26,14 @@ export const MUSE_POLL_MS = 5_000;
  * failure, "Stop checking" or when the dialog closes.
  */
 export function MuseLoginDialog({
-  providerName,
+  credentialName,
   replacesAuth,
   onClose,
 }: LoginDialogProps) {
   // `delay` before the next check; a new object re-arms the poll loop.
   const [poll, setPoll] = useState<{ delay: number } | null>(null);
   const complete = useCompleteLogin("muse");
-  const { start, restart } = useStartOnOpen("muse", providerName, () =>
+  const { start, restart } = useStartOnOpen("muse", credentialName, () =>
     setPoll({ delay: MUSE_POLL_MS }),
   );
   const session = start.data;
@@ -52,7 +52,7 @@ export function MuseLoginDialog({
         const result = await checkOnce({
           state_id: session.state_id,
           code: "",
-          provider_name: providerName,
+          credential_name: credentialName,
         });
         // Success closes via the effect below, even after Stop.
         if (cancelled || result.success) return;
@@ -67,7 +67,7 @@ export function MuseLoginDialog({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [poll, session, providerName, checkOnce]);
+  }, [poll, session, credentialName, checkOnce]);
 
   // An approval closes the dialog even if it lands after "Stop checking".
   useEffect(() => {
@@ -84,10 +84,10 @@ export function MuseLoginDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Sign in {providerName}</DialogTitle>
+          <DialogTitle>Sign in {credentialName}</DialogTitle>
           <DialogDescription>
             Approve this proxy with your Meta account. The minted API key is
-            stored on this provider.
+            stored on this credential.
           </DialogDescription>
         </DialogHeader>
         <ReplacesAuthNote replacesAuth={replacesAuth} />

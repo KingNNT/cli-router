@@ -1,5 +1,6 @@
-//! `GET /v1/models` — OpenAI and Anthropic list shapes, served on the data
-//! plane (no loopback host guard).
+//! `GET /v1/models` — every model entry name (exact and wildcard), in OpenAI
+//! and Anthropic list shapes, served on the data plane (no loopback host
+//! guard).
 
 mod common;
 
@@ -20,7 +21,8 @@ async fn lists_models_in_openai_shape_by_default() {
             "object": "list",
             "data": [
                 {"id": "smart", "object": "model", "created": 0, "owned_by": "cli-router"},
-                {"id": "glm-5", "object": "model", "created": 0, "owned_by": "base"},
+                {"id": "glm-5", "object": "model", "created": 0, "owned_by": "cli-router"},
+                {"id": "*", "object": "model", "created": 0, "owned_by": "cli-router"},
             ]
         })
     );
@@ -46,10 +48,12 @@ async fn lists_models_in_anthropic_shape_with_version_header() {
                  "created_at": "1970-01-01T00:00:00Z"},
                 {"type": "model", "id": "glm-5", "display_name": "glm-5",
                  "created_at": "1970-01-01T00:00:00Z"},
+                {"type": "model", "id": "*", "display_name": "*",
+                 "created_at": "1970-01-01T00:00:00Z"},
             ],
             "has_more": false,
             "first_id": "smart",
-            "last_id": "glm-5",
+            "last_id": "*",
         })
     );
 }
@@ -61,7 +65,7 @@ async fn models_reflect_config_changes_without_restart() {
     let r = c
         .put(format!("{base}/admin/models"))
         .json(&json!({"models": [{"name": "fresh",
-            "targets": [{"provider": "base", "model": "m"}]}]}))
+            "targets": [{"credential": "base", "model": "m"}]}]}))
         .send()
         .await
         .unwrap();
@@ -78,7 +82,8 @@ async fn models_reflect_config_changes_without_restart() {
         .iter()
         .map(|m| m["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, vec!["fresh", "glm-5"]);
+    // `PUT /admin/models` replaces the whole list.
+    assert_eq!(ids, vec!["fresh"]);
 }
 
 #[tokio::test]

@@ -1,29 +1,29 @@
-//! `GET /admin/provider-kinds`: per-kind metadata built from the proxy's own
+//! `GET /admin/credential-kinds`: per-kind metadata built from the proxy's own
 //! tables, so admin clients don't keep a copy of the per-kind rules.
 
-use super::admin::kind_to_str;
+use super::admin::{kind_to_str, wire_format_to_str};
 use crate::adapters::providers::{thinking, upstream};
 use crate::config::ProviderKind;
-use proxy_admin_api::{ProviderKindInfo, ProviderKindsResponse};
+use proxy_admin_api::{CredentialKindInfo, CredentialKindsResponse, SuggestedModel};
 
 #[derive(Default)]
-pub struct GetProviderKinds;
+pub struct GetCredentialKinds;
 
-impl GetProviderKinds {
+impl GetCredentialKinds {
     pub fn new() -> Self {
         Self
     }
 
-    pub fn execute(&self) -> ProviderKindsResponse {
-        ProviderKindsResponse {
+    pub fn execute(&self) -> CredentialKindsResponse {
+        CredentialKindsResponse {
             kinds: ProviderKind::ALL.into_iter().map(info).collect(),
         }
     }
 }
 
-fn info(kind: ProviderKind) -> ProviderKindInfo {
+fn info(kind: ProviderKind) -> CredentialKindInfo {
     let (anthropic, openai) = upstream::default_urls(kind);
-    ProviderKindInfo {
+    CredentialKindInfo {
         kind: kind_to_str(kind).to_string(),
         label: kind.label().to_string(),
         default_anthropic_base_url: anthropic.map(str::to_string),
@@ -36,22 +36,32 @@ fn info(kind: ProviderKind) -> ProviderKindInfo {
         supports_thinking_mode: kind.supports_thinking_mode(),
         supports_format_mode: kind.supports_format_mode(),
         supports_sanitize_empty_tools: kind.supports_sanitize_empty_tools(),
-        preset_model_formats: upstream::preset_model_formats(kind).map(str::to_string),
+        suggested_models: suggested_models(kind),
         suggested_test_model: kind.suggested_test_model().map(str::to_string),
         login_flow: kind.login_flow().map(str::to_string),
     }
+}
+
+fn suggested_models(kind: ProviderKind) -> Vec<SuggestedModel> {
+    upstream::suggested_models(kind)
+        .iter()
+        .map(|(name, format)| SuggestedModel {
+            name: (*name).to_string(),
+            format: wire_format_to_str(*format).to_string(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn kinds() -> Vec<proxy_admin_api::ProviderKindInfo> {
-        GetProviderKinds::new().execute().kinds
+    fn kinds() -> Vec<proxy_admin_api::CredentialKindInfo> {
+        GetCredentialKinds::new().execute().kinds
     }
 
     #[test]
-    fn provider_kinds_covers_every_kind() {
+    fn credential_kinds_covers_every_kind() {
         let names: Vec<String> = kinds().into_iter().map(|k| k.kind).collect();
         assert_eq!(
             names,
@@ -70,7 +80,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_kinds_sources_proxy_tables() {
+    fn credential_kinds_sources_proxy_tables() {
         let infos = kinds();
         assert_eq!(infos.len(), ProviderKind::ALL.len());
         for (kind, info) in ProviderKind::ALL.into_iter().zip(infos) {
@@ -82,10 +92,7 @@ mod tests {
                 .map(|l| l.as_str())
                 .collect();
             assert_eq!(info.thinking_levels, levels, "{}", info.kind);
-            assert_eq!(
-                info.preset_model_formats.as_deref(),
-                upstream::preset_model_formats(kind)
-            );
+            assert_eq!(info.suggested_models, suggested_models(kind));
         }
     }
 
@@ -132,7 +139,7 @@ mod tests {
         assert_eq!(unsupported, ["codex"]);
     }
 
-    fn by_kind<T>(f: impl Fn(&proxy_admin_api::ProviderKindInfo) -> T) -> Vec<(String, T)> {
+    fn by_kind<T>(f: impl Fn(&proxy_admin_api::CredentialKindInfo) -> T) -> Vec<(String, T)> {
         kinds().iter().map(|k| (k.kind.clone(), f(k))).collect()
     }
 

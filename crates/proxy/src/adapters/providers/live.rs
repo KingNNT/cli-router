@@ -65,12 +65,6 @@ impl Provider for LiveProvider {
         self.current().supported_formats()
     }
 
-    /// Delegated like every other method: inheriting the port default would
-    /// silently drop per-model rules if this ever wrapped a leaf directly.
-    fn supported_formats_for(&self, model: &str) -> FormatSupport {
-        self.current().supported_formats_for(model)
-    }
-
     fn parse_model(&self, body: &[u8]) -> Result<String, String> {
         self.current().parse_model(body)
     }
@@ -115,6 +109,16 @@ impl Provider for LiveProvider {
     ) -> Result<UpstreamResponse, ProxyError> {
         let cur = self.current();
         cur.forward_openai(path, headers, body, streaming).await
+    }
+
+    async fn forward_responses(
+        &self,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        let cur = self.current();
+        cur.forward_responses(headers, body, streaming).await
     }
 }
 

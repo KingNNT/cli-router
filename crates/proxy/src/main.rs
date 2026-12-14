@@ -5,7 +5,7 @@ use clap::Parser;
 use proxy::adapters::oauth::OAuthSessionStore;
 use proxy::adapters::oauth::muse::{MuseEndpoints, MuseSessionStore};
 use proxy::adapters::oauth::openai::OAuthSessionStore as OpenAiOAuthSessionStore;
-use proxy::adapters::providers::{LiveProvider, build_leaves, build_routing_provider};
+use proxy::adapters::providers::{LiveProvider, build_from_config};
 use proxy::adapters::quota::InMemoryQuota;
 use proxy::adapters::storage::db_config::DbConfigRepository;
 use proxy::adapters::storage::{AsyncRequestLog, SqliteRequestLogRepository, ensure_current};
@@ -13,9 +13,9 @@ use proxy::application::ports::{
     ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort,
 };
 use proxy::application::use_cases::{
-    CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetProviderKinds,
+    CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetCredentialKinds,
     GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, HandleMessages, PatchConfig,
-    StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
+    StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestCredential, UpdateConfig,
 };
 use proxy::frameworks::AdminState;
 use proxy::frameworks::listen::{resolve_listen_addr, running_in_container};
@@ -173,8 +173,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Wire quota into the routing provider so pre-flight checks use leaf provider names.
     let quota_port: Arc<dyn QuotaPort> = quota.clone();
-    let leaves = build_leaves(&cfg.providers, http.clone())?;
-    let initial_router = build_routing_provider(&cfg, &leaves, quota_port.clone())?;
+    let initial_router = build_from_config(&cfg, http.clone(), quota_port.clone())?;
 
     let live = Arc::new(LiveProvider::new(initial_router, quota_port.clone()));
     let provider: Arc<dyn Provider> = live.clone();
@@ -268,14 +267,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             live.clone(),
             http.clone(),
         )),
-        get_provider_kinds: Arc::new(GetProviderKinds::new()),
+        get_credential_kinds: Arc::new(GetCredentialKinds::new()),
         patch_config: Arc::new(PatchConfig::new(
             cfg_lock.clone(),
             config_repo.clone(),
             live.clone(),
             http.clone(),
         )),
-        test_provider: Arc::new(TestProvider::new(cfg_lock.clone(), http.clone())),
+        test_credential: Arc::new(TestCredential::new(cfg_lock.clone(), http.clone())),
         start_oauth: Arc::new(StartAnthropicOAuth::new(oauth_sessions.clone())),
         complete_oauth: Arc::new(CompleteAnthropicOAuth::new(
             oauth_sessions,

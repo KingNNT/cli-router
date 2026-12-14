@@ -4,7 +4,7 @@
 //! event loop and the results are fed back via `AppState::set_*` setters.
 
 use proxy_admin_api::{
-    AuthPayload, ConfigPayload, ProviderPayload, QuotaStatusListDto, RecentRequestsResponse,
+    AuthPayload, ConfigPayload, CredentialPayload, QuotaStatusListDto, RecentRequestsResponse,
     StatusResponse, TestProviderResponse, UsageSummaryResponse,
 };
 
@@ -18,8 +18,9 @@ pub enum AppMode {
 /// Sub-sections within the Config tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigSection {
-    Providers,
-    Routing,
+    Credentials,
+    /// Read-only: the model list is edited in the web UI.
+    Models,
     Quotas,
     Settings,
 }
@@ -27,16 +28,16 @@ pub enum ConfigSection {
 impl ConfigSection {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Providers => "Providers",
-            Self::Routing => "Routing",
+            Self::Credentials => "Credentials",
+            Self::Models => "Models",
             Self::Quotas => "Quotas",
             Self::Settings => "Settings",
         }
     }
 
     pub const ALL: &[ConfigSection] = &[
-        ConfigSection::Providers,
-        ConfigSection::Routing,
+        ConfigSection::Credentials,
+        ConfigSection::Models,
         ConfigSection::Quotas,
         ConfigSection::Settings,
     ];
@@ -182,13 +183,11 @@ pub enum Modal {
     TestProvider(TestProviderModal),
     ProviderForm(ProviderFormModal),
     DeleteConfirm(DeleteConfirmModal),
-    DisableConfirm(DisableConfirmModal),
     Help,
-    RoutingForm(RoutingFormModal),
     QuotaForm(QuotaFormModal),
 }
 
-/// Action exposed as a clickable button on the Providers tab toolbar.
+/// Action exposed as a clickable button on the Credentials section toolbar.
 /// Mirrors the existing keyboard shortcuts so mouse and keyboard stay in sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderAction {
@@ -225,7 +224,7 @@ pub const PROVIDER_TOOLBAR_GAP: &str = "  ";
 
 #[derive(Debug, Clone)]
 pub struct TestProviderModal {
-    pub provider_name: String,
+    pub credential_name: String,
     pub model_input: String,
     pub state: TestState,
 }
@@ -406,116 +405,6 @@ impl ProviderKind {
             ProviderKind::Muse => (Some("https://api.meta.ai"), Some("https://api.meta.ai/v1")),
         }
     }
-
-    /// Seeded `model_formats` rules for this kind. Mirrors
-    /// `proxy::adapters::providers::upstream::preset_model_formats` (kept in
-    /// sync manually — `proxy-tui` does not depend on the `proxy` crate).
-    pub fn preset_model_formats(self) -> Option<&'static str> {
-        match self {
-            ProviderKind::OpencodeGo => Some(
-                "minimax-*=anthropic,qwen3.*=anthropic,grok-4.5=responses,gpt-5.6-luna=responses",
-            ),
-            _ => None,
-        }
-    }
-}
-
-/// Cycle widget for the per-provider thinking level. The offered list is
-/// scoped to the provider kind, mirroring
-/// `proxy::adapters::providers::thinking::thinking_levels` — the TUI cannot
-/// depend on the proxy crate, so the table is duplicated here the way the
-/// effort lists were before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ThinkingLevelInput {
-    #[default]
-    Unset,
-    Off,
-    Minimal,
-    Low,
-    Medium,
-    High,
-    XHigh,
-    Max,
-    Adaptive,
-}
-
-impl ThinkingLevelInput {
-    pub fn label(self) -> &'static str {
-        match self {
-            ThinkingLevelInput::Unset => "unset",
-            ThinkingLevelInput::Off => "off",
-            ThinkingLevelInput::Minimal => "minimal",
-            ThinkingLevelInput::Low => "low",
-            ThinkingLevelInput::Medium => "medium",
-            ThinkingLevelInput::High => "high",
-            ThinkingLevelInput::XHigh => "xhigh",
-            ThinkingLevelInput::Max => "max",
-            ThinkingLevelInput::Adaptive => "adaptive",
-        }
-    }
-
-    /// `None` for `Unset` so the payload omits the field entirely.
-    pub fn as_option(self) -> Option<&'static str> {
-        match self {
-            ThinkingLevelInput::Unset => None,
-            other => Some(other.label()),
-        }
-    }
-
-    pub fn from_option(value: Option<&str>) -> Self {
-        match value {
-            Some("off") => ThinkingLevelInput::Off,
-            Some("minimal") => ThinkingLevelInput::Minimal,
-            Some("low") => ThinkingLevelInput::Low,
-            Some("medium") => ThinkingLevelInput::Medium,
-            Some("high") => ThinkingLevelInput::High,
-            Some("xhigh") => ThinkingLevelInput::XHigh,
-            Some("max") => ThinkingLevelInput::Max,
-            Some("adaptive") => ThinkingLevelInput::Adaptive,
-            _ => ThinkingLevelInput::Unset,
-        }
-    }
-
-    pub fn levels_for(kind: ProviderKind) -> &'static [ThinkingLevelInput] {
-        use ThinkingLevelInput::*;
-        match kind {
-            ProviderKind::Anthropic => &[Off, Low, Medium, High, XHigh, Max],
-            ProviderKind::Codex | ProviderKind::OpenAi => &[Off, Minimal, Low, Medium, High, XHigh],
-            ProviderKind::Zai => &[Off, High, Max],
-            ProviderKind::DeepSeek => &[High, Max],
-            ProviderKind::Kimi => &[Low, High, Max],
-            ProviderKind::Minimax => &[Off, Adaptive],
-            ProviderKind::OpencodeGo | ProviderKind::Muse => &[],
-        }
-    }
-
-    /// Reset to `Unset` when the level isn't offered by `kind`, so changing the
-    /// provider kind can't leave a value the admin API will reject.
-    pub fn clamp_to(self, kind: ProviderKind) -> Self {
-        if self == ThinkingLevelInput::Unset || Self::levels_for(kind).contains(&self) {
-            self
-        } else {
-            ThinkingLevelInput::Unset
-        }
-    }
-
-    pub fn cycle_next_for(self, kind: ProviderKind) -> Self {
-        let levels = Self::levels_for(kind);
-        match levels.iter().position(|l| *l == self) {
-            None => levels[0],
-            Some(i) if i + 1 == levels.len() => ThinkingLevelInput::Unset,
-            Some(i) => levels[i + 1],
-        }
-    }
-
-    pub fn cycle_prev_for(self, kind: ProviderKind) -> Self {
-        let levels = Self::levels_for(kind);
-        match levels.iter().position(|l| *l == self) {
-            None => levels[levels.len() - 1],
-            Some(0) => ThinkingLevelInput::Unset,
-            Some(i) => levels[i - 1],
-        }
-    }
 }
 
 /// Cycle widget state for how far a provider participates. Mirrors
@@ -560,14 +449,6 @@ impl ProviderModeInput {
         }
     }
 
-    /// Whether moving a provider *into* this mode forces routing rules that
-    /// name it to be removed. Only a fully disabled provider does: the daemon
-    /// rejects a config whose rule names one, while a parked provider is legal
-    /// in a rule and simply gets skipped when the router is built.
-    pub fn needs_rule_cleanup(self) -> bool {
-        self == ProviderModeInput::Disabled
-    }
-
     pub fn cycle_next(self) -> Self {
         match self {
             ProviderModeInput::Enabled => ProviderModeInput::Monitor,
@@ -585,7 +466,7 @@ impl ProviderModeInput {
     }
 }
 
-/// Cycle widget state for MiniMax thinking_mode. Mirrors ThinkingLevelInput.
+/// Cycle widget state for MiniMax thinking_mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThinkingModeInput {
     #[default]
@@ -695,10 +576,7 @@ pub enum FormField {
     Kind,
     AnthropicBaseUrl,
     OpenaiBaseUrl,
-    ModelFormats,
     FormatMode,
-    ThinkingLevel,
-    ThinkingForce,
     ThinkingMode,
     SanitizeEmptyTools,
     AuthKind,
@@ -708,56 +586,31 @@ pub enum FormField {
 }
 
 impl FormField {
-    pub fn next(
-        self,
-        auth_kind: AuthInputKind,
-        provider_kind: ProviderKind,
-        thinking_level: ThinkingLevelInput,
-        has_model_formats: bool,
-    ) -> Self {
-        let order = field_order(auth_kind, provider_kind, thinking_level, has_model_formats);
+    pub fn next(self, auth_kind: AuthInputKind, provider_kind: ProviderKind) -> Self {
+        let order = field_order(auth_kind, provider_kind);
         let idx = order.iter().position(|f| *f == self).unwrap_or(0);
         order[(idx + 1) % order.len()]
     }
-    pub fn prev(
-        self,
-        auth_kind: AuthInputKind,
-        provider_kind: ProviderKind,
-        thinking_level: ThinkingLevelInput,
-        has_model_formats: bool,
-    ) -> Self {
-        let order = field_order(auth_kind, provider_kind, thinking_level, has_model_formats);
+    pub fn prev(self, auth_kind: AuthInputKind, provider_kind: ProviderKind) -> Self {
+        let order = field_order(auth_kind, provider_kind);
         let idx = order.iter().position(|f| *f == self).unwrap_or(0);
         order[(idx + order.len() - 1) % order.len()]
     }
 }
 
 /// Field traversal order. AuthValue is omitted when the auth kind doesn't
-/// need a typed value. ThinkingForce is offered only once a level is set.
-/// ModelFormats mirrors what `ui::render` draws — see the comment there.
-fn field_order(
-    auth_kind: AuthInputKind,
-    provider_kind: ProviderKind,
-    thinking_level: ThinkingLevelInput,
-    has_model_formats: bool,
-) -> Vec<FormField> {
+/// need a typed value.
+fn field_order(auth_kind: AuthInputKind, provider_kind: ProviderKind) -> Vec<FormField> {
     let mut order = vec![
         FormField::Name,
         FormField::Kind,
         FormField::AnthropicBaseUrl,
         FormField::OpenaiBaseUrl,
     ];
-    if provider_kind == ProviderKind::OpencodeGo || has_model_formats {
-        order.push(FormField::ModelFormats);
-    }
     // Codex is bespoke (always the OpenAI Responses API), so a format policy
     // would be inert there.
     if provider_kind != ProviderKind::Codex {
         order.push(FormField::FormatMode);
-    }
-    order.push(FormField::ThinkingLevel);
-    if thinking_level != ThinkingLevelInput::Unset {
-        order.push(FormField::ThinkingForce);
     }
     if provider_kind == ProviderKind::Minimax {
         order.push(FormField::ThinkingMode);
@@ -806,10 +659,7 @@ pub struct ProviderFormModal {
     pub kind: ProviderKind,
     pub anthropic_base_url: String,
     pub openai_base_url: String,
-    pub model_formats: String,
     pub format_mode: FormatModeInput,
-    pub thinking_level: ThinkingLevelInput,
-    pub thinking_force: bool,
     pub thinking_mode: ThinkingModeInput,
     pub sanitize_empty_tools: bool,
     /// How far this provider participates: serving, watched-only, or off.
@@ -823,10 +673,6 @@ pub struct ProviderFormModal {
     /// Inline validation error rendered red at top of modal. Cleared on
     /// any field edit.
     pub error: Option<String>,
-    /// Set once the user has answered the disable-confirm modal with `y`.
-    /// The save then strips the routing rules naming this provider instead of
-    /// asking again.
-    pub disable_rules_confirmed: bool,
 }
 
 impl ProviderFormModal {
@@ -838,10 +684,7 @@ impl ProviderFormModal {
             kind: ProviderKind::Anthropic,
             anthropic_base_url: String::new(),
             openai_base_url: String::new(),
-            model_formats: String::new(),
             format_mode: FormatModeInput::Both,
-            thinking_level: ThinkingLevelInput::Unset,
-            thinking_force: false,
             thinking_mode: ThinkingModeInput::Unset,
             sanitize_empty_tools: false,
             provider_mode: ProviderModeInput::Enabled,
@@ -850,11 +693,10 @@ impl ProviderFormModal {
             max_concurrent: None,
             state: FormState::Editing,
             error: None,
-            disable_rules_confirmed: false,
         }
     }
 
-    pub fn from_provider(index: usize, p: &ProviderPayload) -> Self {
+    pub fn from_credential(index: usize, p: &CredentialPayload) -> Self {
         let auth_kind = AuthInputKind::from_payload(&p.auth);
         let auth_value = match &p.auth {
             AuthPayload::ApiKey { value } | AuthPayload::Bearer { value } => value.clone(),
@@ -870,9 +712,6 @@ impl ProviderFormModal {
             kind: ProviderKind::from_str_or_default(&p.kind),
             anthropic_base_url: p.anthropic_base_url.clone().unwrap_or_default(),
             openai_base_url: p.openai_base_url.clone().unwrap_or_default(),
-            model_formats: p.model_formats.clone().unwrap_or_default(),
-            thinking_level: ThinkingLevelInput::from_option(p.thinking_level.as_deref()),
-            thinking_force: p.thinking_force.unwrap_or(false),
             format_mode: FormatModeInput::from_option(p.format_mode.as_deref()),
             thinking_mode: ThinkingModeInput::from_option(p.thinking_mode.as_deref()),
             sanitize_empty_tools: p.sanitize_empty_tools.unwrap_or(false),
@@ -882,126 +721,17 @@ impl ProviderFormModal {
             max_concurrent: p.max_concurrent,
             state: FormState::Editing,
             error: None,
-            disable_rules_confirmed: false,
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct DeleteConfirmModal {
-    pub provider_index: usize,
-    pub provider_name: String,
-    /// Non-empty means delete is blocked. UI must not offer `[y]` in that case.
-    pub blocking_rules: Vec<String>,
-}
-
-/// Confirmation modal shown when disabling a provider that is referenced by
-/// one or more routing rules. `rules` is non-empty by construction.
-#[derive(Debug, Clone)]
-pub struct DisableConfirmModal {
-    pub provider_name: String,
-    pub rules: Vec<String>,
-    /// The pending edit that triggered this question. Answering `n` puts it
-    /// back on screen untouched; `y` re-submits it with
-    /// `disable_rules_confirmed` set.
-    pub form: Box<ProviderFormModal>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoutingField {
-    MatchModel,
-    Provider,
-    Fallback,
-    Strategy,
-    Priority,
-    Save,
-}
-
-impl RoutingField {
-    pub fn next(self) -> Self {
-        match self {
-            Self::MatchModel => Self::Provider,
-            Self::Provider => Self::Fallback,
-            Self::Fallback => Self::Strategy,
-            Self::Strategy => Self::Priority,
-            Self::Priority => Self::Save,
-            Self::Save => Self::MatchModel,
-        }
-    }
-
-    pub fn prev(self) -> Self {
-        match self {
-            Self::MatchModel => Self::Save,
-            Self::Provider => Self::MatchModel,
-            Self::Fallback => Self::Provider,
-            Self::Strategy => Self::Fallback,
-            Self::Priority => Self::Strategy,
-            Self::Save => Self::Priority,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct RoutingFormModal {
-    pub mode: FormMode,
-    pub focused: RoutingField,
-    pub match_model: String,
-    pub available_providers: Vec<String>,
-    pub provider_index: usize,
-    pub fallback: Vec<String>,
-    pub fallback_cursor: usize,
-    pub strategy: proxy_admin_api::RoutingStrategyPayload,
-    pub priority: String,
-    pub error: Option<String>,
-}
-
-impl RoutingFormModal {
-    pub fn new_for_add(available_providers: Vec<String>) -> Self {
-        Self {
-            mode: FormMode::Add,
-            focused: RoutingField::MatchModel,
-            match_model: String::new(),
-            provider_index: 0,
-            available_providers,
-            fallback: Vec::new(),
-            fallback_cursor: 0,
-            strategy: proxy_admin_api::RoutingStrategyPayload::default(),
-            priority: String::new(),
-            error: None,
-        }
-    }
-
-    pub fn from_rule(
-        index: usize,
-        rule: &proxy_admin_api::RoutingRulePayload,
-        available_providers: Vec<String>,
-    ) -> Self {
-        let provider_index = available_providers
-            .iter()
-            .position(|p| p == &rule.provider)
-            .unwrap_or(0);
-        let fallback: Vec<String> = rule
-            .fallback
-            .iter()
-            .filter(|f| available_providers.contains(f))
-            .cloned()
-            .collect();
-        Self {
-            mode: FormMode::Edit {
-                original_index: index,
-                original_name: rule.provider.clone(),
-            },
-            focused: RoutingField::MatchModel,
-            match_model: rule.r#match.model.clone().unwrap_or_default(),
-            provider_index,
-            available_providers,
-            fallback,
-            fallback_cursor: 0,
-            strategy: rule.strategy,
-            priority: rule.priority.map(|p| p.to_string()).unwrap_or_default(),
-            error: None,
-        }
-    }
+    pub credential_index: usize,
+    pub credential_name: String,
+    /// Model entries and quota rules naming the credential. Non-empty means
+    /// delete is blocked; the UI must not offer `[y]` in that case.
+    pub blocking_refs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1104,8 +834,8 @@ pub struct AppState {
     pub config: Option<Result<ConfigPayload, String>>,
     pub quota: Option<Result<QuotaStatusListDto, String>>,
     pub config_section: ConfigSection,
-    pub providers_selected: usize,
-    pub routing_selected: usize,
+    pub credentials_selected: usize,
+    pub models_selected: usize,
     pub quota_selected: usize,
     pub requests: RequestsPaneState,
     pub usage: UsagePaneState,
@@ -1127,9 +857,9 @@ impl AppState {
             status: None,
             config: None,
             quota: None,
-            config_section: ConfigSection::Providers,
-            providers_selected: 0,
-            routing_selected: 0,
+            config_section: ConfigSection::Credentials,
+            credentials_selected: 0,
+            models_selected: 0,
             quota_selected: 0,
             requests: RequestsPaneState::default(),
             usage: UsagePaneState::default(),
@@ -1150,9 +880,12 @@ impl AppState {
 
     pub fn set_config(&mut self, r: Result<ConfigPayload, String>) {
         if let Ok(cfg) = &r {
-            // Clamp selection if provider list shrank.
-            if self.providers_selected >= cfg.providers.len() {
-                self.providers_selected = cfg.providers.len().saturating_sub(1);
+            // Clamp selections if a list shrank.
+            if self.credentials_selected >= cfg.credentials.len() {
+                self.credentials_selected = cfg.credentials.len().saturating_sub(1);
+            }
+            if self.models_selected >= cfg.models.len() {
+                self.models_selected = cfg.models.len().saturating_sub(1);
             }
         }
         self.config = Some(r);
@@ -1181,26 +914,26 @@ impl AppState {
         self.flash = Some(msg.into());
     }
 
-    pub fn selected_provider(&self) -> Option<&ProviderPayload> {
+    pub fn selected_credential(&self) -> Option<&CredentialPayload> {
         let cfg = self.config.as_ref().and_then(|r| r.as_ref().ok())?;
-        cfg.providers.get(self.providers_selected)
+        cfg.credentials.get(self.credentials_selected)
     }
 
     pub fn move_selection_down(&mut self) {
         match self.view {
             View::Config => match self.config_section {
-                ConfigSection::Providers => {
+                ConfigSection::Credentials => {
                     if let Some(Ok(cfg)) = &self.config
-                        && self.providers_selected + 1 < cfg.providers.len()
+                        && self.credentials_selected + 1 < cfg.credentials.len()
                     {
-                        self.providers_selected += 1;
+                        self.credentials_selected += 1;
                     }
                 }
-                ConfigSection::Routing => {
+                ConfigSection::Models => {
                     if let Some(Ok(cfg)) = &self.config
-                        && self.routing_selected + 1 < cfg.routing.len()
+                        && self.models_selected + 1 < cfg.models.len()
                     {
-                        self.routing_selected += 1;
+                        self.models_selected += 1;
                     }
                 }
                 ConfigSection::Quotas => {
@@ -1222,11 +955,11 @@ impl AppState {
     pub fn move_selection_up(&mut self) {
         match self.view {
             View::Config => match self.config_section {
-                ConfigSection::Providers => {
-                    self.providers_selected = self.providers_selected.saturating_sub(1);
+                ConfigSection::Credentials => {
+                    self.credentials_selected = self.credentials_selected.saturating_sub(1);
                 }
-                ConfigSection::Routing => {
-                    self.routing_selected = self.routing_selected.saturating_sub(1);
+                ConfigSection::Models => {
+                    self.models_selected = self.models_selected.saturating_sub(1);
                 }
                 ConfigSection::Quotas => {
                     self.quota_selected = self.quota_selected.saturating_sub(1);
@@ -1255,12 +988,7 @@ mod form_field_tests {
     fn next_wraps_past_save_back_to_name() {
         let f = FormField::Save;
         assert_eq!(
-            f.next(
-                AuthInputKind::ApiKey,
-                ProviderKind::Anthropic,
-                ThinkingLevelInput::Unset,
-                false
-            ),
+            f.next(AuthInputKind::ApiKey, ProviderKind::Anthropic),
             FormField::Name
         );
     }
@@ -1269,12 +997,7 @@ mod form_field_tests {
     fn prev_wraps_from_name_to_save() {
         let f = FormField::Name;
         assert_eq!(
-            f.prev(
-                AuthInputKind::ApiKey,
-                ProviderKind::Anthropic,
-                ThinkingLevelInput::Unset,
-                false
-            ),
+            f.prev(AuthInputKind::ApiKey, ProviderKind::Anthropic),
             FormField::Save
         );
     }
@@ -1283,12 +1006,7 @@ mod form_field_tests {
     fn passthrough_skips_auth_value_field() {
         let f = FormField::AuthKind;
         assert_eq!(
-            f.next(
-                AuthInputKind::Passthrough,
-                ProviderKind::Anthropic,
-                ThinkingLevelInput::Unset,
-                false
-            ),
+            f.next(AuthInputKind::Passthrough, ProviderKind::Anthropic),
             FormField::Mode
         );
     }
@@ -1300,16 +1018,6 @@ mod form_field_tests {
         assert_eq!(m.cycle_next().cycle_next(), ProviderModeInput::Disabled);
         assert_eq!(m.cycle_next().cycle_next().cycle_next(), m);
         assert_eq!(m.cycle_prev(), ProviderModeInput::Disabled);
-    }
-
-    #[test]
-    fn parking_a_provider_does_not_need_its_rules_removed() {
-        assert!(!ProviderModeInput::Monitor.needs_rule_cleanup());
-        assert!(!ProviderModeInput::Enabled.needs_rule_cleanup());
-        assert!(
-            ProviderModeInput::Disabled.needs_rule_cleanup(),
-            "the daemon still rejects a rule naming a disabled provider"
-        );
     }
 
     #[test]
@@ -1331,12 +1039,7 @@ mod form_field_tests {
 
     #[test]
     fn field_order_includes_mode() {
-        let order = field_order(
-            AuthInputKind::Passthrough,
-            ProviderKind::Anthropic,
-            ThinkingLevelInput::Unset,
-            false,
-        );
+        let order = field_order(AuthInputKind::Passthrough, ProviderKind::Anthropic);
         assert!(order.contains(&FormField::Mode));
         assert_eq!(order.last().copied(), Some(FormField::Save));
     }
@@ -1345,27 +1048,8 @@ mod form_field_tests {
     fn api_key_includes_auth_value_field() {
         let f = FormField::AuthKind;
         assert_eq!(
-            f.next(
-                AuthInputKind::ApiKey,
-                ProviderKind::Anthropic,
-                ThinkingLevelInput::Unset,
-                false
-            ),
+            f.next(AuthInputKind::ApiKey, ProviderKind::Anthropic),
             FormField::AuthValue
-        );
-    }
-
-    #[test]
-    fn codex_includes_thinking_level_field() {
-        let f = FormField::OpenaiBaseUrl;
-        assert_eq!(
-            f.next(
-                AuthInputKind::Passthrough,
-                ProviderKind::Codex,
-                ThinkingLevelInput::Unset,
-                false
-            ),
-            FormField::ThinkingLevel
         );
     }
 
@@ -1373,147 +1057,13 @@ mod form_field_tests {
     fn format_mode_field_offered_for_upstream_kinds_and_hidden_for_codex() {
         let f = FormField::OpenaiBaseUrl;
         assert_eq!(
-            f.next(
-                AuthInputKind::Passthrough,
-                ProviderKind::Minimax,
-                ThinkingLevelInput::Unset,
-                false
-            ),
+            f.next(AuthInputKind::Passthrough, ProviderKind::Minimax),
             FormField::FormatMode
         );
         assert_eq!(
-            f.next(
-                AuthInputKind::Passthrough,
-                ProviderKind::Codex,
-                ThinkingLevelInput::Unset,
-                false
-            ),
-            FormField::ThinkingLevel
+            f.next(AuthInputKind::Passthrough, ProviderKind::Codex),
+            FormField::AuthKind
         );
-    }
-
-    /// `validate_provider_form` saves `model_formats` for every kind (the docs
-    /// say the field is valid on all of them), so the row must follow the
-    /// value, not just the kind — otherwise a string typed on `opencode_go`
-    /// and then carried through a kind change stays live at runtime while
-    /// being invisible and uneditable.
-    #[test]
-    fn model_formats_field_follows_the_kind_or_an_existing_value() {
-        // OpenCode Go: offered even when empty, so it can be typed in.
-        let order = field_order(
-            AuthInputKind::ApiKey,
-            ProviderKind::OpencodeGo,
-            ThinkingLevelInput::Unset,
-            false,
-        );
-        assert!(order.contains(&FormField::ModelFormats));
-
-        // Another kind with nothing set: kept off the form, which stays short.
-        let order = field_order(
-            AuthInputKind::ApiKey,
-            ProviderKind::Anthropic,
-            ThinkingLevelInput::Unset,
-            false,
-        );
-        assert!(!order.contains(&FormField::ModelFormats));
-
-        // Another kind with a value set: visible so it can be seen and cleared.
-        let order = field_order(
-            AuthInputKind::ApiKey,
-            ProviderKind::Anthropic,
-            ThinkingLevelInput::Unset,
-            true,
-        );
-        assert!(order.contains(&FormField::ModelFormats));
-        assert_eq!(
-            FormField::OpenaiBaseUrl.next(
-                AuthInputKind::ApiKey,
-                ProviderKind::Anthropic,
-                ThinkingLevelInput::Unset,
-                true
-            ),
-            FormField::ModelFormats
-        );
-    }
-
-    #[test]
-    fn thinking_levels_are_scoped_to_the_provider_kind() {
-        use super::ThinkingLevelInput;
-        assert_eq!(
-            ThinkingLevelInput::levels_for(ProviderKind::DeepSeek),
-            &[ThinkingLevelInput::High, ThinkingLevelInput::Max]
-        );
-        assert_eq!(
-            ThinkingLevelInput::levels_for(ProviderKind::Minimax),
-            &[ThinkingLevelInput::Off, ThinkingLevelInput::Adaptive]
-        );
-    }
-
-    #[test]
-    fn cycling_wraps_within_the_kind_list_and_includes_unset() {
-        use super::ThinkingLevelInput;
-        // unset → first offered → ... → last offered → unset
-        let k = ProviderKind::DeepSeek;
-        assert_eq!(
-            ThinkingLevelInput::Unset.cycle_next_for(k),
-            ThinkingLevelInput::High
-        );
-        assert_eq!(
-            ThinkingLevelInput::Max.cycle_next_for(k),
-            ThinkingLevelInput::Unset
-        );
-        assert_eq!(
-            ThinkingLevelInput::Unset.cycle_prev_for(k),
-            ThinkingLevelInput::Max
-        );
-    }
-
-    /// A level that is invalid for the newly chosen kind must not survive a
-    /// kind change, or the form would submit something the API rejects.
-    #[test]
-    fn a_level_invalid_for_the_new_kind_falls_back_to_unset() {
-        use super::ThinkingLevelInput;
-        assert_eq!(
-            ThinkingLevelInput::Adaptive.clamp_to(ProviderKind::DeepSeek),
-            ThinkingLevelInput::Unset
-        );
-        assert_eq!(
-            ThinkingLevelInput::High.clamp_to(ProviderKind::DeepSeek),
-            ThinkingLevelInput::High
-        );
-    }
-
-    #[test]
-    fn thinking_level_round_trips_through_payload_strings() {
-        use super::ThinkingLevelInput;
-        for level in [
-            ThinkingLevelInput::Unset,
-            ThinkingLevelInput::Off,
-            ThinkingLevelInput::High,
-            ThinkingLevelInput::XHigh,
-            ThinkingLevelInput::Adaptive,
-        ] {
-            assert_eq!(ThinkingLevelInput::from_option(level.as_option()), level);
-        }
-    }
-
-    #[test]
-    fn force_row_is_offered_only_when_a_level_is_set() {
-        let order = field_order(
-            AuthInputKind::Bearer,
-            ProviderKind::DeepSeek,
-            ThinkingLevelInput::Unset,
-            false,
-        );
-        assert!(!order.contains(&FormField::ThinkingForce));
-
-        let order = field_order(
-            AuthInputKind::Bearer,
-            ProviderKind::DeepSeek,
-            ThinkingLevelInput::High,
-            false,
-        );
-        assert!(order.contains(&FormField::ThinkingForce));
     }
 
     #[test]
@@ -1588,37 +1138,9 @@ mod form_field_tests {
 
     #[test]
     fn minimax_includes_thinking_mode_field() {
-        use super::{AuthInputKind, FormField, ProviderKind, ThinkingLevelInput, field_order};
-        let order = field_order(
-            AuthInputKind::Passthrough,
-            ProviderKind::Minimax,
-            ThinkingLevelInput::Unset,
-            false,
-        );
+        use super::{AuthInputKind, FormField, ProviderKind, field_order};
+        let order = field_order(AuthInputKind::Passthrough, ProviderKind::Minimax);
         assert!(order.contains(&FormField::ThinkingMode));
-        assert!(order.contains(&FormField::ThinkingLevel));
-    }
-
-    #[test]
-    fn routing_field_navigation_includes_save() {
-        assert_eq!(RoutingField::Priority.next(), RoutingField::Save);
-        assert_eq!(RoutingField::Save.next(), RoutingField::MatchModel);
-        assert_eq!(RoutingField::MatchModel.prev(), RoutingField::Save);
-        assert_eq!(RoutingField::Save.prev(), RoutingField::Priority);
-    }
-
-    #[test]
-    fn routing_form_construction_preserves_providers_order() {
-        let providers = vec![
-            "zai".to_string(),
-            "anthropic".to_string(),
-            "openai".to_string(),
-        ];
-        let m = super::RoutingFormModal::new_for_add(providers.clone());
-        assert_eq!(m.available_providers, providers);
-        assert_eq!(m.provider_index, 0);
-        assert!(m.fallback.is_empty());
-        assert_eq!(m.fallback_cursor, 0);
     }
 
     #[test]
@@ -1677,7 +1199,7 @@ mod form_field_tests {
     }
 
     #[test]
-    fn muse_kind_prefills_meta_urls_and_offers_no_thinking_levels() {
+    fn muse_kind_prefills_meta_urls() {
         assert_eq!(
             ProviderKind::from_str_or_default("muse"),
             ProviderKind::Muse
@@ -1686,30 +1208,19 @@ mod form_field_tests {
             ProviderKind::Muse.default_urls(),
             (Some("https://api.meta.ai"), Some("https://api.meta.ai/v1"))
         );
-        assert!(ThinkingLevelInput::levels_for(ProviderKind::Muse).is_empty());
     }
 
     #[test]
     fn kimi_includes_sanitize_empty_tools_field() {
-        use super::{AuthInputKind, FormField, ProviderKind, ThinkingLevelInput, field_order};
-        let order = field_order(
-            AuthInputKind::Passthrough,
-            ProviderKind::Kimi,
-            ThinkingLevelInput::Unset,
-            false,
-        );
+        use super::{AuthInputKind, FormField, ProviderKind, field_order};
+        let order = field_order(AuthInputKind::Passthrough, ProviderKind::Kimi);
         assert!(order.contains(&FormField::SanitizeEmptyTools));
     }
 
     #[test]
     fn non_kimi_excludes_sanitize_empty_tools_field() {
-        use super::{AuthInputKind, FormField, ProviderKind, ThinkingLevelInput, field_order};
-        let order = field_order(
-            AuthInputKind::Passthrough,
-            ProviderKind::Zai,
-            ThinkingLevelInput::Unset,
-            false,
-        );
+        use super::{AuthInputKind, FormField, ProviderKind, field_order};
+        let order = field_order(AuthInputKind::Passthrough, ProviderKind::Zai);
         assert!(!order.contains(&FormField::SanitizeEmptyTools));
     }
 
@@ -1748,38 +1259,6 @@ mod form_field_tests {
                 Some("https://opencode.ai/zen/go/v1")
             )
         );
-        assert_eq!(
-            ProviderKind::OpencodeGo.preset_model_formats(),
-            Some("minimax-*=anthropic,qwen3.*=anthropic,grok-4.5=responses,gpt-5.6-luna=responses")
-        );
-        assert_eq!(ProviderKind::Zai.preset_model_formats(), None);
-    }
-
-    #[test]
-    fn from_provider_loads_stored_model_formats() {
-        let payload = ProviderPayload {
-            name: "go".into(),
-            kind: "opencode_go".into(),
-            mode: None,
-            enabled: true,
-            auth: AuthPayload::Passthrough,
-            anthropic_base_url: None,
-            openai_base_url: None,
-            thinking_mode: None,
-            thinking_level: None,
-            thinking_force: None,
-            format_mode: None,
-            max_concurrent: None,
-            sanitize_empty_tools: None,
-            model_formats: Some("glm-*=openai".into()),
-        };
-        let modal = ProviderFormModal::from_provider(0, &payload);
-        assert_eq!(modal.model_formats, "glm-*=openai");
-    }
-
-    #[test]
-    fn new_for_add_starts_with_empty_model_formats() {
-        assert_eq!(ProviderFormModal::new_for_add().model_formats, "");
     }
 }
 

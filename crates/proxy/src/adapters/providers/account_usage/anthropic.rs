@@ -74,7 +74,7 @@ impl AnthropicAccountUsage {
     fn current_token(&self) -> Option<String> {
         let cfg = self.config.read().ok()?;
         let prov = cfg
-            .providers
+            .credentials
             .iter()
             .find(|p| p.name == self.provider_name)?;
         match &prov.auth {
@@ -639,15 +639,13 @@ mod tests {
     #[test]
     fn current_token_returns_none_for_non_oauth_auth() {
         use crate::config::{
-            AffinityConfig, Config, ProviderConfig, ProviderKind, ProviderMode, ThinkingMode,
+            AffinityConfig, Config, CredentialConfig, ProviderKind, ProviderMode, ThinkingMode,
         };
         let cfg = Config {
             port: 8787,
             proxy_db: "".into(),
             pricing_db: "".into(),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
+            credentials: vec![CredentialConfig {
                 name: "anthropic".into(),
                 kind: ProviderKind::Anthropic,
                 auth: AuthConfig::ApiKey { value: "k".into() },
@@ -658,9 +656,7 @@ mod tests {
                 max_concurrent: None,
                 sanitize_empty_tools: false,
                 mode: ProviderMode::Enabled,
-                model_formats: None,
             }],
-            routing: vec![],
             affinity: AffinityConfig::default(),
             quota: vec![],
             models: vec![],
@@ -673,15 +669,13 @@ mod tests {
     #[test]
     fn current_token_reads_oauth_access_token() {
         use crate::config::{
-            AffinityConfig, Config, ProviderConfig, ProviderKind, ProviderMode, ThinkingMode,
+            AffinityConfig, Config, CredentialConfig, ProviderKind, ProviderMode, ThinkingMode,
         };
         let cfg = Config {
             port: 8787,
             proxy_db: "".into(),
             pricing_db: "".into(),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
+            credentials: vec![CredentialConfig {
                 name: "Anthropic".into(),
                 kind: ProviderKind::Anthropic,
                 auth: AuthConfig::AnthropicOAuth {
@@ -696,9 +690,7 @@ mod tests {
                 max_concurrent: None,
                 sanitize_empty_tools: false,
                 mode: ProviderMode::Enabled,
-                model_formats: None,
             }],
-            routing: vec![],
             affinity: AffinityConfig::default(),
             quota: vec![],
             models: vec![],
@@ -716,15 +708,13 @@ mod tests {
         // No OAuth token configured → adapter must declare "not supported"
         // via None, NOT report an error.
         use crate::config::{
-            AffinityConfig, Config, ProviderConfig, ProviderKind, ProviderMode, ThinkingMode,
+            AffinityConfig, Config, CredentialConfig, ProviderKind, ProviderMode, ThinkingMode,
         };
         let cfg = Config {
             port: 8787,
             proxy_db: "".into(),
             pricing_db: "".into(),
-            providers: vec![ProviderConfig {
-                thinking_level: crate::config::ThinkingLevel::Unset,
-                thinking_force: false,
+            credentials: vec![CredentialConfig {
                 name: "anthropic".into(),
                 kind: ProviderKind::Anthropic,
                 auth: AuthConfig::ApiKey { value: "k".into() },
@@ -735,9 +725,7 @@ mod tests {
                 max_concurrent: None,
                 sanitize_empty_tools: false,
                 mode: ProviderMode::Enabled,
-                model_formats: None,
             }],
-            routing: vec![],
             affinity: AffinityConfig::default(),
             quota: vec![],
             models: vec![],

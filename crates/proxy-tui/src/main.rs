@@ -1,6 +1,6 @@
 //! Ratatui client for the proxy admin API. Connects to a localhost daemon
-//! and lets the user watch status, browse recent requests, edit provider
-//! credentials, and ping a provider through the proxy admin API.
+//! and lets the user watch status, browse recent requests, edit upstream
+//! credentials, and ping a credential through the proxy admin API.
 
 mod app;
 mod client;
@@ -10,11 +10,10 @@ mod validate;
 mod views;
 
 use crate::app::{
-    ALL_VIEWS, AppMode, AppState, AuthInputKind, ConfigSection, DeleteConfirmModal,
-    DisableConfirmModal, FormField, FormMode, FormState, Modal, PROVIDER_TOOLBAR,
-    PROVIDER_TOOLBAR_GAP, ProviderAction, ProviderFormModal, ProviderKind, QuotaField,
-    QuotaFormModal, RangePreset, RoutingField, RoutingFormModal, TestProviderModal, TestState,
-    View,
+    ALL_VIEWS, AppMode, AppState, AuthInputKind, ConfigSection, DeleteConfirmModal, FormField,
+    FormMode, FormState, Modal, PROVIDER_TOOLBAR, PROVIDER_TOOLBAR_GAP, ProviderAction,
+    ProviderFormModal, ProviderKind, QuotaField, QuotaFormModal, RangePreset, TestProviderModal,
+    TestState, View,
 };
 use crate::client::AdminClient;
 use chrono::{Datelike, Local, TimeZone};
@@ -49,7 +48,7 @@ fn decide_startup_flow(proxy_available: bool) -> StartupFlow {
 }
 
 fn proxy_required_message() -> String {
-    "Proxy is not running. Config is stored in the SQLite database managed by the proxy daemon. Start `cli-router proxy` first, then reopen the TUI to configure providers.".into()
+    "Proxy is not running. Config is stored in the SQLite database managed by the proxy daemon. Start `cli-router proxy` first, then reopen the TUI to configure credentials.".into()
 }
 
 fn main() -> std::io::Result<()> {
@@ -359,31 +358,15 @@ fn handle_config_key(k: KeyEvent, client: &AdminClient, state: &mut AppState) {
 
     // Section-specific actions
     match state.config_section {
-        ConfigSection::Providers => match k.code {
+        ConfigSection::Credentials => match k.code {
             KeyCode::Char('a') => open_add_modal(state),
             KeyCode::Char('e') => open_edit_modal(state),
             KeyCode::Char('d') => open_delete_modal(state),
             KeyCode::Char('t') => open_test_modal(state),
             _ => {}
         },
-        ConfigSection::Routing => match k.code {
-            KeyCode::Char('a') => {
-                let providers = state
-                    .config
-                    .as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .map(|c| c.providers.iter().map(|p| p.name.clone()).collect())
-                    .unwrap_or_default();
-                state.modal = Modal::RoutingForm(RoutingFormModal::new_for_add(providers));
-            }
-            KeyCode::Char('e') => {
-                open_routing_edit_modal(state);
-            }
-            KeyCode::Char('d') => {
-                delete_routing_rule(client, state);
-            }
-            _ => {}
-        },
+        // Read-only: the model list is edited in the web UI.
+        ConfigSection::Models => {}
         ConfigSection::Quotas => match k.code {
             KeyCode::Char('a') => {
                 state.modal = Modal::QuotaForm(QuotaFormModal::new_for_add());
@@ -490,7 +473,7 @@ fn config_section_tab_hit(x: u16, y: u16, body_area: Rect) -> Option<ConfigSecti
 
 /// Hit-test a bordered table inside `body_area` (header + N data rows).
 /// `top_pad` is the number of rows the renderer reserves above the header
-/// (e.g. a toolbar + gap on the Providers view). Returns the data-row index,
+/// (e.g. a toolbar + gap on the Credentials section). Returns the data-row index,
 /// or None if the click misses the data area.
 fn table_row_hit(x: u16, y: u16, body_area: Rect, row_count: usize, top_pad: u16) -> Option<usize> {
     let inner_x = body_area.x + 1;
@@ -511,7 +494,7 @@ fn table_row_hit(x: u16, y: u16, body_area: Rect, row_count: usize, top_pad: u16
     Some(row)
 }
 
-/// Hit-test the Providers toolbar. The toolbar lives on row `body_area.y + 1`
+/// Hit-test the Credentials toolbar. The toolbar lives on row `body_area.y + 1`
 /// (the first row inside the bordered block), starting one cell in from the
 /// left border, with `PROVIDER_TOOLBAR_GAP` between buttons.
 fn provider_toolbar_hit(x: u16, y: u16, body_area: Rect) -> Option<ProviderAction> {
@@ -595,12 +578,12 @@ fn usage_range_hit(x: u16, y: u16, range_area: Rect) -> Option<RangePreset> {
     None
 }
 
-fn providers_count(state: &AppState) -> usize {
+fn credentials_count(state: &AppState) -> usize {
     state
         .config
         .as_ref()
         .and_then(|r| r.as_ref().ok())
-        .map(|c| c.providers.len())
+        .map(|c| c.credentials.len())
         .unwrap_or(0)
 }
 
@@ -726,9 +709,9 @@ fn handle_mouse(m: MouseEvent, term_area: Rect, client: &AdminClient, state: &mu
                         return;
                     }
                     if let Some(idx) =
-                        table_row_hit(m.column, m.row, body_area, providers_count(state), 2)
+                        table_row_hit(m.column, m.row, body_area, credentials_count(state), 2)
                     {
-                        state.providers_selected = idx;
+                        state.credentials_selected = idx;
                     }
                 }
                 View::Requests => {
@@ -859,19 +842,17 @@ fn handle_modal_key(k: KeyEvent, client: &AdminClient, state: &mut AppState) {
         Modal::None => Modal::None,
         Modal::ProviderForm(m) => handle_form_key(k, client, state, m),
         Modal::DeleteConfirm(m) => handle_delete_key(k, client, state, m),
-        Modal::DisableConfirm(m) => handle_disable_confirm_key(k, client, state, m),
         Modal::Help => match k.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => Modal::None,
             _ => Modal::Help,
         },
-        Modal::RoutingForm(m) => handle_routing_form_key(k, client, state, m),
         Modal::QuotaForm(m) => handle_quota_form_key(k, client, state, m),
     };
     state.modal = next;
 }
 
 fn open_test_modal(state: &mut AppState) {
-    let Some(prov) = state.selected_provider() else {
+    let Some(prov) = state.selected_credential() else {
         return;
     };
     let suggested = match prov.kind.as_str() {
@@ -883,7 +864,7 @@ fn open_test_modal(state: &mut AppState) {
         _ => "",
     };
     state.modal = Modal::TestProvider(TestProviderModal {
-        provider_name: prov.name.clone(),
+        credential_name: prov.name.clone(),
         model_input: suggested.into(),
         state: TestState::Editing,
     });
@@ -895,7 +876,7 @@ fn handle_test_key(k: KeyEvent, client: &AdminClient, mut m: TestProviderModal) 
         (TestState::Editing, KeyCode::Enter) => {
             m.state = TestState::InFlight;
             // ureq is blocking — fire it inline. UI redraws after this returns.
-            let result = client.test_provider(&m.provider_name, &m.model_input);
+            let result = client.test_credential(&m.credential_name, &m.model_input);
             m.state = match result {
                 Ok(r) => TestState::Done(r),
                 Err(e) => TestState::Failed(e.to_string()),
@@ -915,10 +896,10 @@ fn handle_test_key(k: KeyEvent, client: &AdminClient, mut m: TestProviderModal) 
 }
 
 fn open_edit_modal(state: &mut AppState) {
-    let Some(prov) = state.selected_provider() else {
+    let Some(prov) = state.selected_credential() else {
         return;
     };
-    let modal = ProviderFormModal::from_provider(state.providers_selected, prov);
+    let modal = ProviderFormModal::from_credential(state.credentials_selected, prov);
     state.modal = Modal::ProviderForm(modal);
 }
 
@@ -931,17 +912,16 @@ fn open_delete_modal(state: &mut AppState) {
         Some(c) => c,
         None => return,
     };
-    let provider_index = state.providers_selected;
-    let prov = match cfg.providers.get(provider_index) {
-        Some(p) => p,
+    let credential_index = state.credentials_selected;
+    let credential = match cfg.credentials.get(credential_index) {
+        Some(c) => c,
         None => return,
     };
-    let blocking_rules = crate::validate::rules_referencing(&prov.name, &cfg);
-    let provider_name = prov.name.clone();
+    let blocking_refs = crate::validate::credential_references(&credential.name, &cfg);
     state.modal = Modal::DeleteConfirm(DeleteConfirmModal {
-        provider_index,
-        provider_name,
-        blocking_rules,
+        credential_index,
+        credential_name: credential.name.clone(),
+        blocking_refs,
     });
 }
 
@@ -953,7 +933,7 @@ fn handle_delete_key(
 ) -> Modal {
     match k.code {
         KeyCode::Esc | KeyCode::Char('n') => Modal::None,
-        KeyCode::Char('y') if m.blocking_rules.is_empty() => {
+        KeyCode::Char('y') if m.blocking_refs.is_empty() => {
             let mut cfg = match state.config.as_ref().and_then(|r| r.as_ref().ok()).cloned() {
                 Some(c) => c,
                 None => {
@@ -961,15 +941,15 @@ fn handle_delete_key(
                     return Modal::None;
                 }
             };
-            if m.provider_index >= cfg.providers.len() {
-                state.flash("delete failed: provider index out of range");
+            if m.credential_index >= cfg.credentials.len() {
+                state.flash("delete failed: credential index out of range");
                 return Modal::None;
             }
-            cfg.providers.remove(m.provider_index);
+            cfg.credentials.remove(m.credential_index);
             match client.put_config(&cfg) {
                 Ok(updated) => {
                     state.set_config(Ok(updated));
-                    state.flash(format!("deleted {}", m.provider_name));
+                    state.flash(format!("deleted {}", m.credential_name));
                     Modal::None
                 }
                 Err(e) => {
@@ -978,48 +958,14 @@ fn handle_delete_key(
                 }
             }
         }
-        // Blocked-rules state: only Esc closes.
+        // Blocked state: only Esc closes.
         _ => Modal::DeleteConfirm(m),
     }
 }
 
-/// The provider name that routing rules would reference for this form: the
-/// name it is stored under today when editing, the new name when adding.
-fn disable_target_name(m: &ProviderFormModal) -> String {
-    match &m.mode {
-        FormMode::Edit { original_name, .. } => original_name.clone(),
-        FormMode::Add => m.name.trim().to_string(),
-    }
-}
-
-/// Drop every routing rule naming `provider_name`, as primary or as fallback.
-fn strip_referencing_rules(cfg: &mut proxy_admin_api::ConfigPayload, provider_name: &str) {
-    cfg.routing.retain(|r| {
-        r.provider != provider_name && !r.fallback.contains(&provider_name.to_string())
-    });
-}
-
-/// Save the provider form. Parking a provider at `disabled` while routing rules
-/// still name it would leave those rules pointing at nothing, so that case asks
-/// first and only saves once the user has said yes.
+/// Save the credential form: browser logins run their OAuth dance, every
+/// other auth kind is a plain config PUT.
 fn submit_provider_form(client: &AdminClient, state: &mut AppState, m: ProviderFormModal) -> Modal {
-    if m.provider_mode.needs_rule_cleanup() && !m.disable_rules_confirmed {
-        let provider_name = disable_target_name(&m);
-        let rules = state
-            .config
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .map(|cfg| crate::validate::rules_referencing(&provider_name, cfg))
-            .unwrap_or_default();
-        if !rules.is_empty() {
-            return Modal::DisableConfirm(DisableConfirmModal {
-                provider_name,
-                rules,
-                form: Box::new(m),
-            });
-        }
-    }
-
     if m.auth_kind.is_browser_login() {
         return match m.mode {
             FormMode::Add => submit_oauth_add(client, state, m), // Task 8
@@ -1027,25 +973,6 @@ fn submit_provider_form(client: &AdminClient, state: &mut AppState, m: ProviderF
         };
     }
     submit_non_oauth_save(client, state, m)
-}
-
-fn handle_disable_confirm_key(
-    k: crossterm::event::KeyEvent,
-    client: &AdminClient,
-    state: &mut AppState,
-    m: DisableConfirmModal,
-) -> Modal {
-    match k.code {
-        // Back to the form with the pending edit intact, mode still `disabled`
-        // so the user can pick another one.
-        KeyCode::Esc | KeyCode::Char('n') => Modal::ProviderForm(*m.form),
-        KeyCode::Char('y') => {
-            let mut form = *m.form;
-            form.disable_rules_confirmed = true;
-            submit_provider_form(client, state, form)
-        }
-        _ => Modal::DisableConfirm(m),
-    }
 }
 
 fn handle_form_key(
@@ -1058,21 +985,11 @@ fn handle_form_key(
         (_, KeyCode::Esc) => Modal::None,
 
         (FormState::Editing, KeyCode::Down) => {
-            m.focused = m.focused.next(
-                m.auth_kind,
-                m.kind,
-                m.thinking_level,
-                !m.model_formats.is_empty(),
-            );
+            m.focused = m.focused.next(m.auth_kind, m.kind);
             Modal::ProviderForm(m)
         }
         (FormState::Editing, KeyCode::Up) => {
-            m.focused = m.focused.prev(
-                m.auth_kind,
-                m.kind,
-                m.thinking_level,
-                !m.model_formats.is_empty(),
-            );
+            m.focused = m.focused.prev(m.auth_kind, m.kind);
             Modal::ProviderForm(m)
         }
         (FormState::Editing, KeyCode::Left) => {
@@ -1100,7 +1017,7 @@ fn handle_form_key(
         }
         (FormState::OAuthAwaitingCode { .. }, KeyCode::Enter) => {
             let awaiting = m.state.clone();
-            let (state_id, code, provider_name) = match (&m.state, &m.mode) {
+            let (state_id, code, credential_name) = match (&m.state, &m.mode) {
                 (
                     FormState::OAuthAwaitingCode {
                         state_id,
@@ -1120,10 +1037,10 @@ fn handle_form_key(
             let auth_kind = m.auth_kind;
             let result = match auth_kind {
                 AuthInputKind::OAuthOpenAi => {
-                    client.oauth_complete_openai(&state_id, code.trim(), &provider_name)
+                    client.oauth_complete_openai(&state_id, code.trim(), &credential_name)
                 }
-                AuthInputKind::LoginMuse => client.oauth_complete_muse(&state_id, &provider_name),
-                _ => client.oauth_complete(&state_id, code.trim(), &provider_name),
+                AuthInputKind::LoginMuse => client.oauth_complete_muse(&state_id, &credential_name),
+                _ => client.oauth_complete(&state_id, code.trim(), &credential_name),
             };
             match result {
                 // Not approved yet: keep the code on screen so the user can
@@ -1142,7 +1059,7 @@ fn handle_form_key(
                     } else {
                         state.set_config(client.get_config().map_err(|e| e.to_string()));
                     }
-                    state.flash(format!("OAuth complete — {provider_name} updated"));
+                    state.flash(format!("OAuth complete — {credential_name} updated"));
                     Modal::None
                 }
                 Ok(resp) => {
@@ -1193,10 +1110,6 @@ fn submit_non_oauth_save(
         }
     };
 
-    if m.disable_rules_confirmed {
-        strip_referencing_rules(&mut cfg, &disable_target_name(&m));
-    }
-
     let auth_value = m.auth_value.clone();
     let auth = match m.auth_kind {
         AuthInputKind::Passthrough => AuthPayload::Passthrough,
@@ -1220,9 +1133,6 @@ fn submit_non_oauth_save(
         kind: m.kind.label(),
         anthropic_base_url: Some(&m.anthropic_base_url),
         openai_base_url: Some(&m.openai_base_url),
-        model_formats: Some(&m.model_formats),
-        thinking_level: m.thinking_level.as_option(),
-        thinking_force: m.thinking_force,
         thinking_mode: m.thinking_mode.as_option(),
         format_mode: m.format_mode.as_option(),
         sanitize_empty_tools: m.sanitize_empty_tools,
@@ -1234,23 +1144,23 @@ fn submit_non_oauth_save(
         original_name,
     };
 
-    let provider = match validate_provider_form(&input, &cfg) {
-        Ok(p) => p,
+    let credential = match validate_provider_form(&input, &cfg) {
+        Ok(c) => c,
         Err(e) => {
             m.error = Some(format!("{e}"));
             return Modal::ProviderForm(m);
         }
     };
 
-    let display_name = provider.name.clone();
+    let display_name = credential.name.clone();
     match &m.mode {
-        FormMode::Add => cfg.providers.push(provider),
+        FormMode::Add => cfg.credentials.push(credential),
         FormMode::Edit { original_index, .. } => {
-            if *original_index >= cfg.providers.len() {
-                m.error = Some("provider list changed; press Esc and reopen".into());
+            if *original_index >= cfg.credentials.len() {
+                m.error = Some("credential list changed; press Esc and reopen".into());
                 return Modal::ProviderForm(m);
             }
-            cfg.providers[*original_index] = provider;
+            cfg.credentials[*original_index] = credential;
         }
     }
 
@@ -1282,7 +1192,6 @@ fn cycle_field_value(m: &mut ProviderFormModal, forward: bool) {
             } else {
                 m.kind.cycle_prev()
             };
-            m.thinking_level = m.thinking_level.clamp_to(m.kind);
             if m.kind != ProviderKind::Minimax {
                 m.thinking_mode = crate::app::ThinkingModeInput::Unset;
             }
@@ -1309,25 +1218,7 @@ fn cycle_field_value(m: &mut ProviderFormModal, forward: bool) {
                 if openai_is_autofill {
                     m.openai_base_url = new_openai_default.unwrap_or_default().to_string();
                 }
-
-                let prev_rules_default = prev.preset_model_formats();
-                let new_rules_default = m.kind.preset_model_formats();
-                let rules_is_autofill = m.model_formats.is_empty()
-                    || Some(m.model_formats.as_str()) == prev_rules_default;
-                if rules_is_autofill {
-                    m.model_formats = new_rules_default.unwrap_or_default().to_string();
-                }
             }
-        }
-        FormField::ThinkingLevel => {
-            m.thinking_level = if forward {
-                m.thinking_level.cycle_next_for(m.kind)
-            } else {
-                m.thinking_level.cycle_prev_for(m.kind)
-            };
-        }
-        FormField::ThinkingForce => {
-            m.thinking_force = !m.thinking_force;
         }
         FormField::FormatMode => {
             m.format_mode = if forward {
@@ -1376,7 +1267,6 @@ fn edit_focused_text(m: &mut ProviderFormModal, f: impl FnOnce(&mut String)) {
         FormField::Name => Some(&mut m.name),
         FormField::AnthropicBaseUrl => Some(&mut m.anthropic_base_url),
         FormField::OpenaiBaseUrl => Some(&mut m.openai_base_url),
-        FormField::ModelFormats => Some(&mut m.model_formats),
         FormField::AuthValue => Some(&mut m.auth_value),
         _ => None,
     };
@@ -1397,16 +1287,12 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
         }
     };
 
-    if m.disable_rules_confirmed {
-        strip_referencing_rules(&mut cfg, &disable_target_name(&m));
-    }
-
-    // Retry path: a previous Add+OAuth attempt already PUT this provider but
-    // oauth_start failed. The provider is already in the daemon — skip the
+    // Retry path: a previous Add+OAuth attempt already PUT this credential but
+    // oauth_start failed. The credential is already in the daemon — skip the
     // re-add (which would trip duplicate-name validation) and re-run the
     // OAuth dance.
     let already_added =
-        !m.name.trim().is_empty() && cfg.providers.iter().any(|p| p.name == m.name.trim());
+        !m.name.trim().is_empty() && cfg.credentials.iter().any(|p| p.name == m.name.trim());
 
     if !already_added {
         let placeholder_auth = AuthPayload::Passthrough;
@@ -1415,9 +1301,6 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
             kind: m.kind.label(),
             anthropic_base_url: Some(&m.anthropic_base_url),
             openai_base_url: Some(&m.openai_base_url),
-            model_formats: Some(&m.model_formats),
-            thinking_level: m.thinking_level.as_option(),
-            thinking_force: m.thinking_force,
             thinking_mode: m.thinking_mode.as_option(),
             format_mode: m.format_mode.as_option(),
             sanitize_empty_tools: m.sanitize_empty_tools,
@@ -1428,34 +1311,34 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
             editing_index: None,
             original_name: None,
         };
-        let provider = match validate_provider_form(&input, &cfg) {
-            Ok(p) => p,
+        let credential = match validate_provider_form(&input, &cfg) {
+            Ok(c) => c,
             Err(e) => {
                 m.error = Some(format!("{e}"));
                 return Modal::ProviderForm(m);
             }
         };
 
-        cfg.providers.push(provider);
+        cfg.credentials.push(credential);
 
         m.state = FormState::Saving;
         match client.put_config(&cfg) {
             Ok(updated) => state.set_config(Ok(updated)),
             Err(e) => {
-                m.state = FormState::Failed(format!("PUT failed (provider not added): {e}"));
+                m.state = FormState::Failed(format!("PUT failed (credential not added): {e}"));
                 return Modal::ProviderForm(m);
             }
         }
     }
 
-    let new_provider_name = m.name.trim().to_string();
+    let new_credential_name = m.name.trim().to_string();
 
-    // Provider exists in daemon config. Run OAuth dance.
+    // Credential exists in daemon config. Run OAuth dance.
     m.state = FormState::Saving;
     let start_result = match m.auth_kind {
-        AuthInputKind::OAuthOpenAi => client.oauth_start_openai(&new_provider_name),
-        AuthInputKind::LoginMuse => client.oauth_start_muse(&new_provider_name),
-        _ => client.oauth_start(&new_provider_name),
+        AuthInputKind::OAuthOpenAi => client.oauth_start_openai(&new_credential_name),
+        AuthInputKind::LoginMuse => client.oauth_start_muse(&new_credential_name),
+        _ => client.oauth_start(&new_credential_name),
     };
     match start_result {
         Ok(resp) => {
@@ -1486,27 +1369,7 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
     Modal::ProviderForm(m)
 }
 
-// ---- Routing / Quota form handlers ----
-
-fn open_routing_edit_modal(state: &mut AppState) {
-    let cfg = match state.config.as_ref().and_then(|r| r.as_ref().ok()) {
-        Some(c) => c.clone(),
-        None => return,
-    };
-    let idx = state.routing_selected;
-    let rule = match cfg.routing.get(idx) {
-        Some(r) => r.clone(),
-        None => return,
-    };
-    let available_providers: Vec<String> = cfg.providers.iter().map(|p| p.name.clone()).collect();
-    if !available_providers.contains(&rule.provider) {
-        state.flash(format!(
-            "\u{26a0} original provider '{}' no longer exists",
-            rule.provider
-        ));
-    }
-    state.modal = Modal::RoutingForm(RoutingFormModal::from_rule(idx, &rule, available_providers));
-}
+// ---- Quota form handlers ----
 
 fn open_quota_edit_modal(state: &mut AppState) {
     let cfg = match state.config.as_ref().and_then(|r| r.as_ref().ok()) {
@@ -1519,29 +1382,6 @@ fn open_quota_edit_modal(state: &mut AppState) {
         None => return,
     };
     state.modal = Modal::QuotaForm(QuotaFormModal::from_rule(idx, quota));
-}
-
-fn delete_routing_rule(client: &AdminClient, state: &mut AppState) {
-    let mut cfg = match state.config.as_ref().and_then(|r| r.as_ref().ok()).cloned() {
-        Some(c) => c,
-        None => return,
-    };
-    let idx = state.routing_selected;
-    if idx >= cfg.routing.len() {
-        return;
-    }
-    cfg.routing.remove(idx);
-    // Clamp selection
-    if state.routing_selected >= cfg.routing.len() {
-        state.routing_selected = cfg.routing.len().saturating_sub(1);
-    }
-    match save_config_state(client, &cfg, state) {
-        Ok(updated) => {
-            state.set_config(Ok(updated));
-            state.flash("routing rule deleted");
-        }
-        Err(e) => state.flash(format!("delete failed: {e}")),
-    }
 }
 
 fn delete_quota_rule(client: &AdminClient, state: &mut AppState) {
@@ -1581,160 +1421,6 @@ fn toggle_affinity(client: &AdminClient, state: &mut AppState) {
             state.flash(format!("affinity {status}"));
         }
         Err(e) => state.flash(format!("toggle failed: {e}")),
-    }
-}
-
-fn handle_routing_form_key(
-    k: KeyEvent,
-    client: &AdminClient,
-    state: &mut AppState,
-    mut m: RoutingFormModal,
-) -> Modal {
-    match k.code {
-        KeyCode::Esc => Modal::None,
-        KeyCode::Down => {
-            m.focused = m.focused.next();
-            Modal::RoutingForm(m)
-        }
-        KeyCode::Up => {
-            m.focused = m.focused.prev();
-            Modal::RoutingForm(m)
-        }
-        KeyCode::Left | KeyCode::Right | KeyCode::Enter if m.focused == RoutingField::Provider => {
-            if m.available_providers.is_empty() {
-                return Modal::RoutingForm(m);
-            }
-            let len = m.available_providers.len();
-            let forward = matches!(k.code, KeyCode::Right | KeyCode::Enter);
-            m.provider_index = if forward {
-                (m.provider_index + 1) % len
-            } else if m.provider_index == 0 {
-                len - 1
-            } else {
-                m.provider_index - 1
-            };
-            Modal::RoutingForm(m)
-        }
-        KeyCode::Left | KeyCode::Right if m.focused == RoutingField::Fallback => {
-            if m.available_providers.is_empty() {
-                return Modal::RoutingForm(m);
-            }
-            let len = m.available_providers.len();
-            m.fallback_cursor = if matches!(k.code, KeyCode::Right) {
-                (m.fallback_cursor + 1) % len
-            } else if m.fallback_cursor == 0 {
-                len - 1
-            } else {
-                m.fallback_cursor - 1
-            };
-            Modal::RoutingForm(m)
-        }
-        KeyCode::Enter if m.focused == RoutingField::Fallback => {
-            if m.available_providers.is_empty() {
-                return Modal::RoutingForm(m);
-            }
-            let candidate = m.available_providers[m.fallback_cursor].clone();
-            if let Some(pos) = m.fallback.iter().position(|f| f == &candidate) {
-                m.fallback.remove(pos);
-            } else {
-                m.fallback.push(candidate);
-            }
-            Modal::RoutingForm(m)
-        }
-        KeyCode::Backspace if m.focused == RoutingField::Fallback => {
-            m.fallback.pop();
-            Modal::RoutingForm(m)
-        }
-        KeyCode::Enter if m.focused == RoutingField::Strategy => {
-            m.strategy = strategy_cycle(&m.strategy);
-            Modal::RoutingForm(m)
-        }
-        KeyCode::Enter if m.focused == RoutingField::Save => {
-            // Submit
-            if m.match_model.trim().is_empty() {
-                m.error = Some("match model is required".into());
-                return Modal::RoutingForm(m);
-            }
-            if m.available_providers.is_empty() {
-                m.error = Some("no providers configured; add a provider first".into());
-                return Modal::RoutingForm(m);
-            }
-            let provider_name = m.available_providers[m.provider_index].clone();
-            if m.fallback.iter().any(|f| f == &provider_name) {
-                m.error = Some("fallback must not contain the primary provider".into());
-                return Modal::RoutingForm(m);
-            }
-
-            let mut cfg = match state.config.as_ref().and_then(|r| r.as_ref().ok()).cloned() {
-                Some(c) => c,
-                None => {
-                    m.error = Some("config not loaded".into());
-                    return Modal::RoutingForm(m);
-                }
-            };
-
-            let rule = proxy_admin_api::RoutingRulePayload {
-                r#match: proxy_admin_api::MatchPayload {
-                    model: Some(m.match_model.trim().to_string()),
-                },
-                provider: provider_name,
-                fallback: m.fallback.clone(),
-                strategy: m.strategy,
-                priority: m.priority.trim().parse::<u32>().ok(),
-            };
-
-            match &m.mode {
-                FormMode::Add => cfg.routing.push(rule),
-                FormMode::Edit { original_index, .. } => {
-                    if *original_index >= cfg.routing.len() {
-                        m.error = Some("routing list changed; press Esc and reopen".into());
-                        return Modal::RoutingForm(m);
-                    }
-                    cfg.routing[*original_index] = rule;
-                }
-            }
-
-            match save_config_via_client(client, &cfg, state) {
-                Ok(updated) => {
-                    state.set_config(Ok(updated));
-                    let action = match m.mode {
-                        FormMode::Add => "added",
-                        FormMode::Edit { .. } => "updated",
-                    };
-                    state.flash(format!("routing rule {action}"));
-                    Modal::None
-                }
-                Err(e) => {
-                    m.error = Some(format!("save failed: {e}"));
-                    Modal::RoutingForm(m)
-                }
-            }
-        }
-        KeyCode::Backspace => {
-            edit_routing_text(&mut m, |s| {
-                s.pop();
-            });
-            Modal::RoutingForm(m)
-        }
-        KeyCode::Char(c) => {
-            edit_routing_text(&mut m, |s| {
-                s.push(c);
-            });
-            Modal::RoutingForm(m)
-        }
-        _ => Modal::RoutingForm(m),
-    }
-}
-
-fn edit_routing_text(m: &mut RoutingFormModal, f: impl FnOnce(&mut String)) {
-    m.error = None;
-    let target: Option<&mut String> = match m.focused {
-        RoutingField::MatchModel => Some(&mut m.match_model),
-        RoutingField::Priority => Some(&mut m.priority),
-        _ => None,
-    };
-    if let Some(s) = target {
-        f(s);
     }
 }
 
@@ -1867,19 +1553,6 @@ fn save_config_via_client(
     }
 }
 
-fn strategy_cycle(
-    s: &proxy_admin_api::RoutingStrategyPayload,
-) -> proxy_admin_api::RoutingStrategyPayload {
-    match s {
-        proxy_admin_api::RoutingStrategyPayload::Failover => {
-            proxy_admin_api::RoutingStrategyPayload::RoundRobin
-        }
-        proxy_admin_api::RoutingStrategyPayload::RoundRobin => {
-            proxy_admin_api::RoutingStrategyPayload::Failover
-        }
-    }
-}
-
 fn submit_oauth_edit(
     client: &AdminClient,
     state: &mut AppState,
@@ -1904,13 +1577,9 @@ fn submit_oauth_edit(
         }
     };
 
-    if m.disable_rules_confirmed {
-        strip_referencing_rules(&mut cfg, &disable_target_name(&m));
-    }
-
     // Preserve original auth — we run OAuth dance after PUT lands.
     let original_auth = cfg
-        .providers
+        .credentials
         .get(original_index)
         .map(|p| p.auth.clone())
         .unwrap_or(AuthPayload::Passthrough);
@@ -1920,9 +1589,6 @@ fn submit_oauth_edit(
         kind: m.kind.label(),
         anthropic_base_url: Some(&m.anthropic_base_url),
         openai_base_url: Some(&m.openai_base_url),
-        model_formats: Some(&m.model_formats),
-        thinking_level: m.thinking_level.as_option(),
-        thinking_force: m.thinking_force,
         thinking_mode: m.thinking_mode.as_option(),
         format_mode: m.format_mode.as_option(),
         sanitize_empty_tools: m.sanitize_empty_tools,
@@ -1933,37 +1599,32 @@ fn submit_oauth_edit(
         editing_index: Some(original_index),
         original_name: Some(&original_name),
     };
-    let provider = match validate_provider_form(&input, &cfg) {
-        Ok(p) => p,
+    let credential = match validate_provider_form(&input, &cfg) {
+        Ok(c) => c,
         Err(e) => {
             m.error = Some(format!("{e}"));
             return Modal::ProviderForm(m);
         }
     };
 
-    // Detect whether non-auth fields changed; if so, PUT first. A confirmed
-    // disable also counts: the routing rules were already stripped from `cfg`
-    // above and that removal only lands with a PUT.
-    let dirty = if original_index < cfg.providers.len() {
-        let prev = &cfg.providers[original_index];
-        m.disable_rules_confirmed
-            || prev.name != provider.name
-            || prev.kind != provider.kind
-            || prev.mode != provider.mode
-            || prev.enabled != provider.enabled
-            || prev.anthropic_base_url != provider.anthropic_base_url
-            || prev.openai_base_url != provider.openai_base_url
-            || prev.thinking_level != provider.thinking_level
-            || prev.thinking_force != provider.thinking_force
-            || prev.thinking_mode != provider.thinking_mode
-            || prev.sanitize_empty_tools != provider.sanitize_empty_tools
+    // Detect whether non-auth fields changed; if so, PUT first.
+    let dirty = if original_index < cfg.credentials.len() {
+        let prev = &cfg.credentials[original_index];
+        prev.name != credential.name
+            || prev.kind != credential.kind
+            || prev.mode != credential.mode
+            || prev.enabled != credential.enabled
+            || prev.anthropic_base_url != credential.anthropic_base_url
+            || prev.openai_base_url != credential.openai_base_url
+            || prev.thinking_mode != credential.thinking_mode
+            || prev.sanitize_empty_tools != credential.sanitize_empty_tools
     } else {
-        m.error = Some("provider list changed; press Esc and reopen".into());
+        m.error = Some("credential list changed; press Esc and reopen".into());
         return Modal::ProviderForm(m);
     };
 
-    let new_provider_name = provider.name.clone();
-    cfg.providers[original_index] = provider;
+    let new_credential_name = credential.name.clone();
+    cfg.credentials[original_index] = credential;
 
     if dirty {
         m.state = FormState::Saving;
@@ -1979,12 +1640,12 @@ fn submit_oauth_edit(
         }
     }
 
-    // Now kick off the OAuth dance. Daemon will look up by `new_provider_name`.
+    // Now kick off the OAuth dance. Daemon will look up by `new_credential_name`.
     m.state = FormState::Saving;
     let start_result = match m.auth_kind {
-        AuthInputKind::OAuthOpenAi => client.oauth_start_openai(&new_provider_name),
-        AuthInputKind::LoginMuse => client.oauth_start_muse(&new_provider_name),
-        _ => client.oauth_start(&new_provider_name),
+        AuthInputKind::OAuthOpenAi => client.oauth_start_openai(&new_credential_name),
+        AuthInputKind::LoginMuse => client.oauth_start_muse(&new_credential_name),
+        _ => client.oauth_start(&new_credential_name),
     };
     match start_result {
         Ok(resp) => {
@@ -2056,14 +1717,13 @@ mod modal_key_tests {
         let mut state = AppState::new();
         state.set_config(Ok(ConfigPayload {
             port: 3456,
-            providers: Vec::new(),
-            routing: Vec::new(),
+            credentials: Vec::new(),
+            models: Vec::new(),
             quota: Vec::new(),
             affinity: AffinityPayload::default(),
+            router: Default::default(),
             proxy_db: None,
             pricing_db: None,
-            models: None,
-            router: None,
         }));
         state
     }
@@ -2110,14 +1770,17 @@ mod modal_key_tests {
         assert_eq!(state.requests.scroll_offset, 0);
     }
 
-    /// A config holding one provider named `name` and one routing rule that
-    /// names it as primary plus one that names it as fallback.
-    fn state_with_referenced_provider(name: &str) -> AppState {
+    /// A config holding credential `name`, a model entry targeting it, and a
+    /// quota rule naming it.
+    fn state_with_referenced_credential(name: &str) -> AppState {
         use proxy_admin_api::{
-            AuthPayload, MatchPayload, ProviderPayload, RoutingRulePayload, RoutingStrategyPayload,
+            AuthPayload, CredentialPayload, ModelEntryPayload, ModelTargetPayload, QuotaPayload,
+            RoutingStrategyPayload,
         };
 
-        let provider = ProviderPayload {
+        let mut state = app_state_with_config();
+        let mut cfg = state.config.take().and_then(Result::ok).expect("config");
+        cfg.credentials = vec![CredentialPayload {
             name: name.into(),
             kind: "anthropic".into(),
             mode: Some("enabled".into()),
@@ -2126,39 +1789,30 @@ mod modal_key_tests {
             anthropic_base_url: None,
             openai_base_url: None,
             thinking_mode: None,
-            thinking_level: None,
-            thinking_force: None,
             format_mode: None,
             max_concurrent: None,
             sanitize_empty_tools: None,
-            model_formats: None,
-        };
-        let rule = |model: &str, primary: &str, fallback: &[&str]| RoutingRulePayload {
-            r#match: MatchPayload {
-                model: Some(model.into()),
-            },
-            provider: primary.into(),
-            fallback: fallback.iter().map(|s| s.to_string()).collect(),
+        }];
+        cfg.models = vec![ModelEntryPayload {
+            name: "claude-*".into(),
             strategy: RoutingStrategyPayload::default(),
-            priority: None,
-        };
-
-        let mut state = AppState::new();
-        state.set_config(Ok(ConfigPayload {
-            port: 3456,
-            providers: vec![provider],
-            routing: vec![
-                rule("claude-*", name, &[]),
-                rule("gpt-*", "other", &[name]),
-                rule("*", "other", &[]),
-            ],
-            quota: Vec::new(),
-            affinity: AffinityPayload::default(),
-            proxy_db: None,
-            pricing_db: None,
-            models: None,
-            router: None,
-        }));
+            targets: vec![ModelTargetPayload {
+                credential: name.into(),
+                model: "*".into(),
+                thinking_level: None,
+                thinking_force: false,
+                format: None,
+            }],
+        }];
+        cfg.quota = vec![QuotaPayload {
+            provider: name.into(),
+            window: "1d".into(),
+            max_requests: Some(10),
+            max_input_tokens: None,
+            max_output_tokens: None,
+            warn_pct: 80,
+        }];
+        state.set_config(Ok(cfg));
         state
     }
 
@@ -2174,98 +1828,69 @@ mod modal_key_tests {
     }
 
     #[test]
-    fn saving_a_disable_asks_before_dropping_the_rules_that_name_it() {
+    fn disabling_a_credential_named_by_a_model_is_refused_inline() {
         let client = client();
-        let mut state = state_with_referenced_provider("zai");
+        let mut state = state_with_referenced_credential("zai");
         let form = edit_form_set_to("zai", crate::app::ProviderModeInput::Disabled);
 
         let modal = submit_provider_form(&client, &mut state, form);
 
-        let Modal::DisableConfirm(m) = modal else {
-            panic!("expected the disable confirmation");
+        let Modal::ProviderForm(m) = modal else {
+            panic!("expected the form back");
         };
-        assert_eq!(m.provider_name, "zai");
-        assert_eq!(m.rules.len(), 2, "primary and fallback references");
-        assert_eq!(
-            m.form.provider_mode,
-            crate::app::ProviderModeInput::Disabled
-        );
+        let err = m.error.expect("inline error");
+        assert!(err.contains("model 'claude-*'"), "{err}");
+        assert!(matches!(m.state, FormState::Editing), "no PUT attempted");
     }
 
     #[test]
-    fn parking_a_provider_saves_without_asking() {
+    fn parking_a_credential_named_by_a_model_is_sent_to_the_daemon() {
         let client = client();
-        let mut state = state_with_referenced_provider("zai");
+        let mut state = state_with_referenced_credential("zai");
         let form = edit_form_set_to("zai", crate::app::ProviderModeInput::Monitor);
 
+        // The PUT fails (no daemon on the test port): the point is that it
+        // was attempted rather than refused up front.
         let modal = submit_provider_form(&client, &mut state, form);
 
-        assert!(
-            !matches!(modal, Modal::DisableConfirm(_)),
-            "a parked provider stays legal in a routing rule"
+        let Modal::ProviderForm(m) = modal else {
+            panic!("expected the form back");
+        };
+        assert!(m.error.is_none());
+        assert!(matches!(m.state, FormState::Failed(_)));
+    }
+
+    #[test]
+    fn deleting_a_referenced_credential_lists_models_and_quota_rules() {
+        let mut state = state_with_referenced_credential("zai");
+        state.credentials_selected = 0;
+
+        open_delete_modal(&mut state);
+
+        let Modal::DeleteConfirm(m) = &state.modal else {
+            panic!("expected the delete modal");
+        };
+        assert_eq!(m.credential_name, "zai");
+        assert_eq!(
+            m.blocking_refs,
+            vec!["model 'claude-*'".to_string(), "quota rule 0".to_string()]
         );
     }
 
     #[test]
-    fn declining_the_disable_returns_the_form_untouched() {
+    fn models_section_is_read_only() {
         let client = client();
-        let mut state = state_with_referenced_provider("zai");
-        let mut form = edit_form_set_to("zai", crate::app::ProviderModeInput::Disabled);
-        form.anthropic_base_url = "https://example.test".into();
-        let confirm = DisableConfirmModal {
-            provider_name: "zai".into(),
-            rules: vec!["rule 1".into()],
-            form: Box::new(form),
-        };
+        let mut state = state_with_referenced_credential("zai");
+        state.mode = AppMode::Connected;
+        state.view = View::Config;
+        state.config_section = ConfigSection::Models;
+        let before = state.config.clone().unwrap().unwrap().models;
 
-        let modal =
-            handle_disable_confirm_key(key(KeyCode::Char('n')), &client, &mut state, confirm);
-
-        let Modal::ProviderForm(m) = modal else {
-            panic!("expected to land back on the form");
-        };
-        assert_eq!(m.provider_mode, crate::app::ProviderModeInput::Disabled);
-        assert_eq!(m.anthropic_base_url, "https://example.test");
-        assert!(!m.disable_rules_confirmed);
-    }
-
-    #[test]
-    fn confirming_the_disable_does_not_ask_a_second_time() {
-        let client = client();
-        let mut state = state_with_referenced_provider("zai");
-        let confirm = DisableConfirmModal {
-            provider_name: "zai".into(),
-            rules: vec!["rule 1".into()],
-            form: Box::new(edit_form_set_to(
-                "zai",
-                crate::app::ProviderModeInput::Disabled,
-            )),
-        };
-
-        // The PUT fails (no daemon on the test port), so the form comes back
-        // Failed — the point is that it is the form and not the question again.
-        let modal =
-            handle_disable_confirm_key(key(KeyCode::Char('y')), &client, &mut state, confirm);
-
-        let Modal::ProviderForm(m) = modal else {
-            panic!("expected the form, not the confirmation");
-        };
-        assert!(m.disable_rules_confirmed);
-    }
-
-    #[test]
-    fn stripping_rules_drops_primary_and_fallback_references_only() {
-        let mut cfg = state_with_referenced_provider("zai")
-            .config
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .cloned()
-            .expect("config");
-
-        strip_referencing_rules(&mut cfg, "zai");
-
-        assert_eq!(cfg.routing.len(), 1);
-        assert_eq!(cfg.routing[0].r#match.model.as_deref(), Some("*"));
+        for c in ['a', 'e', 'd'] {
+            handle_config_key(key(KeyCode::Char(c)), &client, &mut state);
+            assert!(matches!(state.modal, Modal::None), "'{c}' opened a modal");
+        }
+        assert_eq!(state.config.clone().unwrap().unwrap().models, before);
     }
 
     #[test]
@@ -2352,7 +1977,7 @@ mod modal_key_tests {
     fn provider_form_kind_change_does_not_prefill_in_edit_flow() {
         let client = client();
         let mut state = app_state_with_config();
-        let payload = proxy_admin_api::ProviderPayload {
+        let payload = proxy_admin_api::CredentialPayload {
             name: "anthropic".into(),
             kind: "anthropic".into(),
             mode: None,
@@ -2361,14 +1986,11 @@ mod modal_key_tests {
             anthropic_base_url: None,
             openai_base_url: None,
             thinking_mode: None,
-            thinking_level: None,
-            thinking_force: None,
             format_mode: None,
             max_concurrent: None,
             sanitize_empty_tools: None,
-            model_formats: None,
         };
-        let mut m = ProviderFormModal::from_provider(0, &payload);
+        let mut m = ProviderFormModal::from_credential(0, &payload);
         m.focused = FormField::Kind;
         assert!(m.anthropic_base_url.is_empty());
         assert!(m.openai_base_url.is_empty());
@@ -2432,403 +2054,6 @@ mod modal_key_tests {
         };
         assert_eq!(m.kind, ProviderKind::OpenAi);
         assert_eq!(m.openai_base_url, "https://custom-openai.example.com");
-    }
-
-    #[test]
-    fn selecting_opencode_go_prefills_urls_and_rules() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let mut m = ProviderFormModal::new_for_add();
-        m.focused = FormField::Kind;
-
-        while m.kind != ProviderKind::OpencodeGo {
-            let modal = handle_form_key(key(KeyCode::Right), &client, &mut state, m);
-            let Modal::ProviderForm(next) = modal else {
-                panic!("expected provider form modal");
-            };
-            m = next;
-        }
-
-        assert_eq!(m.anthropic_base_url, "https://opencode.ai/zen/go");
-        assert_eq!(m.openai_base_url, "https://opencode.ai/zen/go/v1");
-        assert_eq!(
-            m.model_formats,
-            "minimax-*=anthropic,qwen3.*=anthropic,grok-4.5=responses,gpt-5.6-luna=responses"
-        );
-    }
-
-    #[test]
-    fn provider_form_kind_change_does_not_overwrite_typed_model_formats() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let mut m = ProviderFormModal::new_for_add();
-        m.focused = FormField::Kind;
-
-        // Cycle to OpencodeGo so the rules field is prefilled with its preset.
-        while m.kind != ProviderKind::OpencodeGo {
-            let modal = handle_form_key(key(KeyCode::Right), &client, &mut state, m);
-            let Modal::ProviderForm(next) = modal else {
-                panic!("expected provider form modal");
-            };
-            m = next;
-        }
-        // User overwrites the prefilled preset with their own rules.
-        m.model_formats = "custom-*=openai".into();
-
-        let modal = handle_form_key(key(KeyCode::Right), &client, &mut state, m);
-        let Modal::ProviderForm(m) = modal else {
-            panic!("expected provider form modal");
-        };
-
-        assert_eq!(m.kind, ProviderKind::Muse);
-        // The genuine user-typed rules survive the kind change untouched,
-        // even though Muse has no preset rules to prefill.
-        assert_eq!(m.model_formats, "custom-*=openai");
-    }
-
-    #[test]
-    fn routing_form_enter_on_non_save_does_not_submit() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let mut form = RoutingFormModal::new_for_add(vec!["anthropic".to_string()]);
-        form.match_model = "claude-*".into();
-        form.focused = RoutingField::Provider;
-
-        let modal = handle_routing_form_key(key(KeyCode::Enter), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.focused, RoutingField::Provider);
-        assert_eq!(m.provider_index, 0); // Enter cycles, but with 1 provider it stays at 0
-        assert!(
-            state
-                .config
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .routing
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn routing_form_down_can_focus_save() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let mut form = RoutingFormModal::new_for_add(vec!["anthropic".to_string()]);
-        form.focused = RoutingField::Priority;
-
-        let modal = handle_routing_form_key(key(KeyCode::Down), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.focused, RoutingField::Save);
-    }
-
-    #[test]
-    fn routing_form_s_no_longer_submits() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let mut form = RoutingFormModal::new_for_add(vec!["anthropic".to_string()]);
-        form.match_model = "claude-*".into();
-        form.focused = RoutingField::Save;
-
-        let modal = handle_routing_form_key(key(KeyCode::Char('s')), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.available_providers[m.provider_index], "anthropic");
-        assert!(
-            state
-                .config
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .routing
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn routing_provider_cycles_with_left_right() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let providers = vec![
-            "anthropic".to_string(),
-            "zai".to_string(),
-            "openai".to_string(),
-        ];
-        let mut form = RoutingFormModal::new_for_add(providers);
-        form.focused = RoutingField::Provider;
-        assert_eq!(form.provider_index, 0);
-
-        // Right cycles forward
-        let modal = handle_routing_form_key(key(KeyCode::Right), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.provider_index, 1);
-
-        // Right again
-        let modal = handle_routing_form_key(key(KeyCode::Right), &client, &mut state, m);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.provider_index, 2);
-
-        // Right wraps to 0
-        let modal = handle_routing_form_key(key(KeyCode::Right), &client, &mut state, m);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.provider_index, 0);
-
-        // Left wraps to last (2)
-        let modal = handle_routing_form_key(key(KeyCode::Left), &client, &mut state, m);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.provider_index, 2);
-    }
-
-    #[test]
-    fn routing_provider_enter_cycles_forward() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let providers = vec![
-            "anthropic".to_string(),
-            "zai".to_string(),
-            "openai".to_string(),
-        ];
-        let mut form = RoutingFormModal::new_for_add(providers);
-        form.focused = RoutingField::Provider;
-
-        let modal = handle_routing_form_key(key(KeyCode::Enter), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.provider_index, 1);
-    }
-
-    #[test]
-    fn routing_provider_no_providers_configured_blocks_save() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let mut form = RoutingFormModal::new_for_add(vec![]);
-        form.match_model = "claude-*".into();
-        form.focused = RoutingField::Save;
-
-        let modal = handle_routing_form_key(key(KeyCode::Enter), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(
-            m.error.as_deref(),
-            Some("no providers configured; add a provider first")
-        );
-    }
-
-    #[test]
-    fn routing_fallback_enter_toggles_add_then_remove() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let providers = vec!["anthropic".to_string(), "zai".to_string()];
-        let mut form = RoutingFormModal::new_for_add(providers);
-        form.focused = RoutingField::Fallback;
-        form.fallback_cursor = 1; // points at "zai"
-
-        // First Enter: add "zai"
-        let modal = handle_routing_form_key(key(KeyCode::Enter), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.fallback, vec!["zai".to_string()]);
-
-        // Second Enter: remove "zai"
-        let modal = handle_routing_form_key(key(KeyCode::Enter), &client, &mut state, m);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert!(m.fallback.is_empty());
-    }
-
-    #[test]
-    fn routing_fallback_appends_in_order() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let providers = vec![
-            "anthropic".to_string(),
-            "zai".to_string(),
-            "openai".to_string(),
-        ];
-        let mut form = RoutingFormModal::new_for_add(providers);
-        form.focused = RoutingField::Fallback;
-        form.fallback_cursor = 2; // openai first
-
-        let modal = handle_routing_form_key(key(KeyCode::Enter), &client, &mut state, form);
-        let Modal::RoutingForm(mut m) = modal else {
-            panic!("expected routing form modal");
-        };
-        m.fallback_cursor = 0; // anthropic second
-        let modal = handle_routing_form_key(key(KeyCode::Enter), &client, &mut state, m);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(
-            m.fallback,
-            vec!["openai".to_string(), "anthropic".to_string()]
-        );
-    }
-
-    #[test]
-    fn routing_fallback_backspace_removes_last() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let providers = vec!["anthropic".to_string(), "zai".to_string()];
-        let mut form = RoutingFormModal::new_for_add(providers);
-        form.focused = RoutingField::Fallback;
-        form.fallback = vec!["anthropic".to_string(), "zai".to_string()];
-
-        let modal = handle_routing_form_key(key(KeyCode::Backspace), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.fallback, vec!["anthropic".to_string()]);
-    }
-
-    #[test]
-    fn routing_fallback_cycles_cursor_independently_of_selection() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let providers = vec![
-            "anthropic".to_string(),
-            "zai".to_string(),
-            "openai".to_string(),
-        ];
-        let mut form = RoutingFormModal::new_for_add(providers);
-        form.focused = RoutingField::Fallback;
-        form.fallback = vec!["zai".to_string()];
-        form.fallback_cursor = 1;
-
-        // Right moves cursor to 2 but leaves selection alone
-        let modal = handle_routing_form_key(key(KeyCode::Right), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(m.fallback_cursor, 2);
-        assert_eq!(m.fallback, vec!["zai".to_string()]);
-    }
-
-    #[test]
-    fn routing_save_blocks_when_fallback_contains_primary() {
-        let client = client();
-        let mut state = app_state_with_config();
-        let providers = vec!["anthropic".to_string(), "zai".to_string()];
-        let mut form = RoutingFormModal::new_for_add(providers);
-        form.match_model = "claude-*".into();
-        form.focused = RoutingField::Save;
-        // provider_index = 0 → "anthropic"
-        form.fallback = vec!["anthropic".to_string()];
-
-        let modal = handle_routing_form_key(key(KeyCode::Enter), &client, &mut state, form);
-        let Modal::RoutingForm(m) = modal else {
-            panic!("expected routing form modal");
-        };
-        assert_eq!(
-            m.error.as_deref(),
-            Some("fallback must not contain the primary provider")
-        );
-    }
-
-    #[test]
-    fn routing_from_rule_filters_stale_fallback() {
-        let rule = proxy_admin_api::RoutingRulePayload {
-            r#match: proxy_admin_api::MatchPayload {
-                model: Some("claude-*".into()),
-            },
-            provider: "anthropic".to_string(),
-            fallback: vec!["gone".to_string(), "kept".to_string()],
-            strategy: proxy_admin_api::RoutingStrategyPayload::Failover,
-            priority: None,
-        };
-        let m = RoutingFormModal::from_rule(0, &rule, vec!["anthropic".into(), "kept".into()]);
-        assert_eq!(m.fallback, vec!["kept".to_string()]);
-    }
-
-    #[test]
-    fn routing_from_rule_provider_not_in_snapshot_defaults_to_zero() {
-        let rule = proxy_admin_api::RoutingRulePayload {
-            r#match: proxy_admin_api::MatchPayload {
-                model: Some("claude-*".into()),
-            },
-            provider: "ghost".to_string(),
-            fallback: vec![],
-            strategy: proxy_admin_api::RoutingStrategyPayload::Failover,
-            priority: None,
-        };
-        let m =
-            RoutingFormModal::from_rule(0, &rule, vec!["anthropic".to_string(), "zai".to_string()]);
-        assert_eq!(m.provider_index, 0);
-        assert_eq!(m.available_providers[0], "anthropic");
-    }
-
-    #[test]
-    fn open_routing_edit_modal_flashes_when_provider_stale() {
-        let mut state = AppState::new();
-        let rule = proxy_admin_api::RoutingRulePayload {
-            r#match: proxy_admin_api::MatchPayload {
-                model: Some("claude-*".into()),
-            },
-            provider: "ghost".to_string(),
-            fallback: vec!["also-gone".to_string(), "anthropic".to_string()],
-            strategy: proxy_admin_api::RoutingStrategyPayload::Failover,
-            priority: None,
-        };
-        state.set_config(Ok(ConfigPayload {
-            port: 3456,
-            providers: vec![proxy_admin_api::ProviderPayload {
-                name: "anthropic".into(),
-                kind: "anthropic".into(),
-                mode: None,
-                enabled: true,
-                auth: proxy_admin_api::AuthPayload::Passthrough,
-                anthropic_base_url: None,
-                openai_base_url: None,
-                thinking_mode: None,
-                thinking_level: None,
-                thinking_force: None,
-                format_mode: None,
-                max_concurrent: None,
-                sanitize_empty_tools: None,
-                model_formats: None,
-            }],
-            routing: vec![rule],
-            quota: vec![],
-            affinity: AffinityPayload::default(),
-            proxy_db: None,
-            pricing_db: None,
-            models: None,
-            router: None,
-        }));
-        state.routing_selected = 0;
-
-        open_routing_edit_modal(&mut state);
-
-        match &state.modal {
-            Modal::RoutingForm(m) => {
-                assert_eq!(m.provider_index, 0); // defaulted
-                assert_eq!(m.available_providers, vec!["anthropic".to_string()]);
-                assert_eq!(m.fallback, vec!["anthropic".to_string()]); // "also-gone" filtered out
-            }
-            other => panic!("expected RoutingForm modal, got {other:?}"),
-        }
-        assert!(
-            state.flash.as_ref().is_some_and(|f| f.contains("ghost")),
-            "expected flash to mention stale provider, got: {:?}",
-            state.flash
-        );
     }
 
     #[test]
@@ -2911,7 +2136,7 @@ mod mouse_hittest_tests {
         let chunks = main_layout(term());
         let tabs_area = chunks[0];
         // First label " 1 Status " starts at x=1 (past left border) on row 1.
-        // Confirm we land on Status near its midpoint and Providers further right.
+        // Confirm we land on Status near its midpoint and Config further right.
         let status_x = tabs_area.x + 5; // mid of " 1 Status "
         assert_eq!(
             tab_hit(status_x, tabs_area.y + 1, tabs_area),
@@ -2922,10 +2147,10 @@ mod mouse_hittest_tests {
         //   left_pad(1) + title + right_pad(1) + divider(1)
         let labels = [
             " 1 Status ",
-            " 2 Providers ",
-            " 3 Routing ",
-            " 4 Requests ",
-            " 5 Usage ",
+            " 2 Config ",
+            " 3 Requests ",
+            " 4 Usage ",
+            " 5 Account ",
         ];
         let mut col = tabs_area.x + 1;
         let mut expected_views = ALL_VIEWS.iter();
@@ -2975,7 +2200,7 @@ mod mouse_hittest_tests {
 
     #[test]
     fn table_row_hit_with_top_pad() {
-        // Providers view: toolbar at inner_y, gap at inner_y+1, header at
+        // Credentials section: toolbar at inner_y, gap at inner_y+1, header at
         // inner_y+2, row 0 at inner_y+3.
         let body = Rect::new(0, 3, 80, 20);
         assert_eq!(table_row_hit(10, 4, body, 3, 2), None); // toolbar row

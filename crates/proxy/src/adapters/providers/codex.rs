@@ -125,6 +125,18 @@ impl Provider for CodexProvider {
         ))
     }
 
+    /// Codex only speaks the Responses API, so a target forced to
+    /// `format: responses` takes the same path as every OpenAI-format request.
+    async fn forward_responses(
+        &self,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        self.forward_openai("/chat/completions", headers, body, streaming)
+            .await
+    }
+
     async fn forward_openai(
         &self,
         _path: &str,
@@ -187,7 +199,7 @@ impl Provider for CodexProvider {
         }
         req = req.header("content-type", "application/json");
 
-        let resp = req.send().await?;
+        let resp = messages_protocol::send_bounded(req).await?;
         let status = resp.status().as_u16();
         let mut headers_out = HeaderMap::new();
         for (k, v) in resp.headers() {

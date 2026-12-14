@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelEntry {
     pub id: String,
-    /// Alias → `"cli-router"`; literal routing rule → its primary provider.
+    /// Always `"cli-router"`: a model entry may span several credentials.
     pub owned_by: String,
 }
 
@@ -20,26 +20,16 @@ impl ListModels {
         Self { config }
     }
 
-    /// Aliases in config order, then routing rules whose pattern is a literal
-    /// model name (no glob metacharacters), without duplicates.
+    /// Every model entry name in list order — exact names and wildcard
+    /// patterns alike, so a client sees the globs it can match.
     pub fn execute(&self) -> Vec<ModelEntry> {
         let cfg = self.config.read().expect("config rwlock poisoned");
-        let mut seen = std::collections::HashSet::new();
-        let aliases = cfg.models.iter().map(|m| ModelEntry {
-            id: m.name.clone(),
-            owned_by: "cli-router".into(),
-        });
-        let literals = cfg.routing.iter().filter_map(|r| {
-            let pattern = r.match_spec.model.as_deref()?;
-            let literal = !pattern.is_empty() && !pattern.contains(['*', '?', '[', '{']);
-            literal.then(|| ModelEntry {
-                id: pattern.to_string(),
-                owned_by: r.provider.clone(),
+        cfg.models
+            .iter()
+            .map(|m| ModelEntry {
+                id: m.name.clone(),
+                owned_by: "cli-router".into(),
             })
-        });
-        aliases
-            .chain(literals)
-            .filter(|e| seen.insert(e.id.clone()))
             .collect()
     }
 }
@@ -47,38 +37,28 @@ impl ListModels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{MatchSpec, ModelAlias, ModelTarget, RoutingRule, RoutingStrategy};
+    use crate::config::{ModelTarget, RoutingStrategy, ThinkingLevel};
 
-    fn rule(pattern: Option<&str>, provider: &str) -> RoutingRule {
-        RoutingRule {
-            match_spec: MatchSpec {
-                model: pattern.map(str::to_string),
-            },
-            provider: provider.into(),
-            fallback: vec![],
-            strategy: RoutingStrategy::Failover,
-            priority: None,
-        }
-    }
-
-    fn alias(name: &str) -> ModelAlias {
-        ModelAlias {
+    fn model(name: &str) -> crate::config::ModelEntry {
+        crate::config::ModelEntry {
             name: name.into(),
             strategy: RoutingStrategy::Failover,
             targets: vec![ModelTarget {
-                provider: "zai".into(),
+                credential: "zai".into(),
                 model: "glm-5".into(),
+                thinking_level: ThinkingLevel::Unset,
+                thinking_force: false,
+                format: None,
             }],
         }
     }
 
-    fn list(routing: Vec<RoutingRule>, models: Vec<ModelAlias>) -> Vec<ModelEntry> {
+    fn list(models: Vec<crate::config::ModelEntry>) -> Vec<ModelEntry> {
         let cfg = Config {
             port: 0,
             proxy_db: Default::default(),
             pricing_db: Default::default(),
-            providers: vec![],
-            routing,
+            credentials: vec![],
             affinity: Default::default(),
             quota: vec![],
             models,
@@ -87,62 +67,21 @@ mod tests {
         ListModels::new(Arc::new(RwLock::new(cfg))).execute()
     }
 
-    fn entry(id: &str, owned_by: &str) -> ModelEntry {
-        ModelEntry {
-            id: id.into(),
-            owned_by: owned_by.into(),
-        }
+    #[test]
+    fn lists_every_model_entry_name_in_order_including_wildcards() {
+        let ids: Vec<String> = list(vec![model("smart"), model("minimax-*"), model("*")])
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, ["smart", "minimax-*", "*"]);
     }
 
     #[test]
-    fn aliases_come_first_then_literal_rules() {
-        let out = list(
-            vec![
-                rule(Some("deepseek-chat"), "deepseek"),
-                rule(Some("glm-5"), "zai"),
-            ],
-            vec![alias("smart"), alias("fast")],
-        );
-        assert_eq!(
-            out,
-            vec![
-                entry("smart", "cli-router"),
-                entry("fast", "cli-router"),
-                entry("deepseek-chat", "deepseek"),
-                entry("glm-5", "zai"),
-            ]
-        );
-    }
-
-    #[test]
-    fn glob_rules_are_not_listed() {
-        let out = list(
-            vec![
-                rule(None, "a"),
-                rule(Some("*"), "a"),
-                rule(Some("claude-*"), "a"),
-                rule(Some("gpt-?"), "a"),
-                rule(Some("[ab]x"), "a"),
-                rule(Some("{a,b}"), "a"),
-            ],
-            vec![],
-        );
-        assert!(out.is_empty(), "{out:?}");
-    }
-
-    #[test]
-    fn duplicates_keep_the_first_entry() {
-        let out = list(
-            vec![
-                rule(Some("smart"), "zai"),
-                rule(Some("glm-5"), "zai"),
-                rule(Some("glm-5"), "b"),
-            ],
-            vec![alias("smart")],
-        );
-        assert_eq!(
-            out,
-            vec![entry("smart", "cli-router"), entry("glm-5", "zai")]
+    fn every_entry_is_owned_by_the_router() {
+        assert!(
+            list(vec![model("a"), model("b")])
+                .iter()
+                .all(|e| e.owned_by == "cli-router")
         );
     }
 }

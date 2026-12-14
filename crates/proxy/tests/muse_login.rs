@@ -1,5 +1,5 @@
 //! Muse Code device login, end to end against a mocked Meta: start → pending
-//! → approved → minted key stored on the provider as `bearer` and persisted.
+//! → approved → minted key stored on the credential as `bearer` and persisted.
 
 use std::sync::{Arc, RwLock};
 
@@ -32,7 +32,7 @@ fn harness(server: &MockServer) -> Harness {
         key: format!("{}/muse-code/key", server.uri()),
     };
     let config: Config = serde_json::from_value(json!({
-        "providers": [{
+        "credentials": [{
             "name": "muse",
             "kind": "muse",
             "anthropic_base_url": "https://api.meta.ai",
@@ -88,11 +88,11 @@ async fn mount_device_authorization(server: &MockServer) {
         .await;
 }
 
-fn complete_req(state_id: &str, provider: &str) -> CompleteOAuthRequest {
+fn complete_req(state_id: &str, credential: &str) -> CompleteOAuthRequest {
     CompleteOAuthRequest {
         state_id: state_id.into(),
         code: String::new(),
-        provider_name: provider.into(),
+        credential_name: credential.into(),
     }
 }
 
@@ -145,15 +145,15 @@ async fn pending_then_approved_stores_minted_key_as_bearer() {
     assert!(!second.pending);
     let payload = second.config.expect("config snapshot");
     assert!(matches!(
-        &payload.providers[0].auth,
+        &payload.credentials[0].auth,
         AuthPayload::Bearer { value } if value == KEY
     ));
 
-    let live_auth = h.config.read().unwrap().providers[0].auth.clone();
+    let live_auth = h.config.read().unwrap().credentials[0].auth.clone();
     assert!(matches!(&live_auth, AuthConfig::Bearer { value } if value == KEY));
     let saved = h.repo.load().unwrap();
-    assert_eq!(saved.providers[0].kind, ProviderKind::Muse);
-    assert!(matches!(&saved.providers[0].auth, AuthConfig::Bearer { value } if value == KEY));
+    assert_eq!(saved.credentials[0].kind, ProviderKind::Muse);
+    assert!(matches!(&saved.credentials[0].auth, AuthConfig::Bearer { value } if value == KEY));
 
     // The session is spent: a third call cannot mint again.
     let third = h
@@ -188,13 +188,13 @@ async fn denied_login_fails_and_forgets_the_session() {
         .await;
     assert!(again.error.unwrap().contains("start a new one"));
     assert!(matches!(
-        h.config.read().unwrap().providers[0].auth,
+        h.config.read().unwrap().credentials[0].auth,
         AuthConfig::Passthrough
     ));
 }
 
 #[tokio::test]
-async fn unknown_provider_is_rejected_before_polling() {
+async fn unknown_credential_is_rejected_before_polling() {
     let server = MockServer::start().await;
     mount_device_authorization(&server).await;
     Mock::given(method("POST"))

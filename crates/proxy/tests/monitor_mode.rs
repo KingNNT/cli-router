@@ -1,4 +1,4 @@
-//! Routing behavior for providers parked in `ProviderMode::Monitor`: their
+//! Routing behavior for credentials parked in `ProviderMode::Monitor`: their
 //! account usage keeps being polled, but no request may reach them.
 
 use std::sync::Arc;
@@ -9,8 +9,8 @@ use proxy::adapters::providers::build_from_config;
 use proxy::adapters::quota::InMemoryQuota;
 use proxy::application::ports::QuotaPort;
 use proxy::config::{
-    AuthConfig, Config, MatchSpec, ProviderConfig, ProviderKind, ProviderMode, RoutingRule,
-    RoutingStrategy,
+    AuthConfig, Config, CredentialConfig, ModelEntry, ModelTarget, ProviderKind, ProviderMode,
+    RoutingStrategy, ThinkingLevel,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
 
@@ -29,8 +29,8 @@ async fn upstream(id: &str) -> MockServer {
     server
 }
 
-fn provider(name: &str, url: String, mode: ProviderMode) -> ProviderConfig {
-    ProviderConfig {
+fn credential(name: &str, url: String, mode: ProviderMode) -> CredentialConfig {
+    CredentialConfig {
         name: name.into(),
         mode,
         kind: ProviderKind::Anthropic,
@@ -38,37 +38,40 @@ fn provider(name: &str, url: String, mode: ProviderMode) -> ProviderConfig {
         anthropic_base_url: Some(url),
         openai_base_url: None,
         format_mode: proxy::config::FormatMode::Both,
-        thinking_level: proxy::config::ThinkingLevel::Unset,
-        thinking_force: false,
         thinking_mode: proxy::config::ThinkingMode::SplitOnly,
         max_concurrent: None,
         sanitize_empty_tools: false,
-        model_formats: None,
     }
 }
 
-fn rule(model: &str, primary: &str, fallback: Vec<String>) -> RoutingRule {
-    RoutingRule {
-        match_spec: MatchSpec {
-            model: Some(model.into()),
-        },
-        provider: primary.into(),
-        fallback,
+/// Failover entry `name` passing the requested model through to each
+/// credential in order.
+fn model(name: &str, credentials: &[&str]) -> ModelEntry {
+    ModelEntry {
+        name: name.into(),
         strategy: RoutingStrategy::Failover,
-        priority: None,
+        targets: credentials
+            .iter()
+            .map(|c| ModelTarget {
+                credential: (*c).into(),
+                model: "*".into(),
+                thinking_level: ThinkingLevel::Unset,
+                thinking_force: false,
+                format: None,
+            })
+            .collect(),
     }
 }
 
-fn config(providers: Vec<ProviderConfig>, routing: Vec<RoutingRule>) -> Config {
+fn config(credentials: Vec<CredentialConfig>, models: Vec<ModelEntry>) -> Config {
     Config {
         port: 0,
         proxy_db: std::path::PathBuf::new(),
         pricing_db: std::path::PathBuf::new(),
-        providers,
-        routing,
+        credentials,
+        models,
         affinity: Default::default(),
         quota: Vec::new(),
-        models: vec![],
         router: Default::default(),
     }
 }
@@ -86,15 +89,15 @@ async fn forward(cfg: &Config, model: &str) -> Result<(), String> {
 }
 
 #[tokio::test]
-async fn monitor_primary_hands_the_request_to_its_fallback() {
+async fn monitor_first_target_hands_the_request_to_the_next_target() {
     let parked = upstream("parked").await;
     let live = upstream("live").await;
     let cfg = config(
         vec![
-            provider("parked", parked.uri(), ProviderMode::Monitor),
-            provider("live", live.uri(), ProviderMode::Enabled),
+            credential("parked", parked.uri(), ProviderMode::Monitor),
+            credential("live", live.uri(), ProviderMode::Enabled),
         ],
-        vec![rule("*", "parked", vec!["live".into()])],
+        vec![model("*", &["parked", "live"])],
     );
 
     forward(&cfg, "claude-3-5-sonnet-20241022").await.unwrap();
@@ -103,20 +106,20 @@ async fn monitor_primary_hands_the_request_to_its_fallback() {
     assert_eq!(
         parked.received_requests().await.unwrap().len(),
         0,
-        "a parked provider must never be called"
+        "a parked credential must never be called"
     );
 }
 
 #[tokio::test]
-async fn rule_with_no_routable_provider_falls_through_to_the_next_rule() {
+async fn entry_with_no_routable_target_falls_through_to_the_next_entry() {
     let parked = upstream("parked").await;
     let live = upstream("live").await;
     let cfg = config(
         vec![
-            provider("parked", parked.uri(), ProviderMode::Monitor),
-            provider("live", live.uri(), ProviderMode::Enabled),
+            credential("parked", parked.uri(), ProviderMode::Monitor),
+            credential("live", live.uri(), ProviderMode::Enabled),
         ],
-        vec![rule("*", "parked", vec![]), rule("*", "live", vec![])],
+        vec![model("claude-*", &["parked"]), model("*", &["live"])],
     );
 
     forward(&cfg, "claude-3-5-sonnet-20241022").await.unwrap();
@@ -131,10 +134,10 @@ async fn namespace_override_cannot_reach_a_monitor_provider() {
     let live = upstream("live").await;
     let cfg = config(
         vec![
-            provider("parked", parked.uri(), ProviderMode::Monitor),
-            provider("live", live.uri(), ProviderMode::Enabled),
+            credential("parked", parked.uri(), ProviderMode::Monitor),
+            credential("live", live.uri(), ProviderMode::Enabled),
         ],
-        vec![rule("*", "live", vec![])],
+        vec![model("*", &["live"])],
     );
 
     let err = forward(&cfg, "parked/claude-3-5-sonnet-20241022")
@@ -143,17 +146,17 @@ async fn namespace_override_cannot_reach_a_monitor_provider() {
 
     assert!(
         err.contains("parked"),
-        "error should name the unreachable provider, got: {err}"
+        "error should name the unreachable credential, got: {err}"
     );
     assert_eq!(parked.received_requests().await.unwrap().len(), 0);
 }
 
 #[tokio::test]
-async fn a_rule_naming_an_unknown_provider_still_fails_the_build() {
+async fn an_entry_naming_an_unknown_credential_still_fails_the_build() {
     let live = upstream("live").await;
     let cfg = config(
-        vec![provider("live", live.uri(), ProviderMode::Enabled)],
-        vec![rule("*", "typo", vec![])],
+        vec![credential("live", live.uri(), ProviderMode::Enabled)],
+        vec![model("*", &["typo"])],
     );
 
     let err = forward(&cfg, "claude-3-5-sonnet-20241022")
@@ -162,6 +165,6 @@ async fn a_rule_naming_an_unknown_provider_still_fails_the_build() {
 
     assert!(
         err.contains("typo"),
-        "a misspelled provider must not be silently skipped, got: {err}"
+        "a misspelled credential must not be silently skipped, got: {err}"
     );
 }

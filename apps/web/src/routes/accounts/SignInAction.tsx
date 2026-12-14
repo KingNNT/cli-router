@@ -1,21 +1,21 @@
 import { LogIn } from "lucide-react";
 import { type ComponentType, useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { CredentialPayload } from "./accountModel";
 import { MuseLoginDialog } from "./MuseLoginDialog";
 import {
   AnthropicOAuthDialog,
   type LoginDialogProps,
   OpenAiOAuthDialog,
 } from "./OAuthDialog";
-import type { ProviderPayload } from "./providerModel";
 
 type SignInActionProps = {
-  provider: ProviderPayload;
-  /** `ProviderKindInfo.login_flow`: `anthropic_oauth`, `openai_oauth` or `muse_device`. */
+  credential: CredentialPayload;
+  /** `CredentialKindInfo.login_flow`: `anthropic_oauth`, `openai_oauth` or `muse_device`. */
   loginFlow: string;
 };
 
-/** The auth type each flow stores on the provider when it succeeds. */
+/** The auth type each flow stores on the credential when it succeeds. */
 const STORED_AUTH: Record<string, string> = {
   anthropic_oauth: "anthropic_oauth",
   openai_oauth: "openai_oauth",
@@ -31,11 +31,11 @@ const AUTH_NAMES: Record<string, string> = {
 };
 
 /**
- * Name of the credentials a successful sign-in overwrites, or undefined when
- * it stores the same type or the provider holds none (passthrough).
+ * Name of the auth a successful sign-in overwrites, or undefined when
+ * it stores the same type or the credential holds none (passthrough).
  */
-function replacedAuth(provider: ProviderPayload, loginFlow: string) {
-  const current = provider.auth?.type ?? "passthrough";
+function replacedAuth(credential: CredentialPayload, loginFlow: string) {
+  const current = credential.auth?.type ?? "passthrough";
   if (current === "passthrough" || current === STORED_AUTH[loginFlow]) {
     return undefined;
   }
@@ -49,7 +49,7 @@ const dialogs: Record<string, ComponentType<LoginDialogProps>> = {
 };
 
 /** "Sign in" row action; opens the dialog for the kind's `login_flow`. */
-export function SignInAction({ provider, loginFlow }: SignInActionProps) {
+export function SignInAction({ credential, loginFlow }: SignInActionProps) {
   const [open, setOpen] = useState(false);
   const LoginDialog = dialogs[loginFlow];
   if (!LoginDialog) return null;
@@ -57,12 +57,12 @@ export function SignInAction({ provider, loginFlow }: SignInActionProps) {
     <>
       <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
         <LogIn aria-hidden />
-        <span className="sr-only">Sign in {provider.name}</span>
+        <span className="sr-only">Sign in {credential.name}</span>
       </Button>
       {open && (
         <LoginDialog
-          providerName={provider.name}
-          replacesAuth={replacedAuth(provider, loginFlow)}
+          credentialName={credential.name}
+          replacesAuth={replacedAuth(credential, loginFlow)}
           onClose={() => setOpen(false)}
         />
       )}

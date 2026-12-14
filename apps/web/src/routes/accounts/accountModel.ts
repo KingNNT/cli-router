@@ -2,47 +2,44 @@ import { z } from "zod";
 import type { components } from "@/api/schema";
 
 type Schemas = components["schemas"];
-export type ProviderPayload = Schemas["ProviderPayload"];
-export type ProviderKindInfo = Schemas["ProviderKindInfo"];
+export type CredentialPayload = Schemas["CredentialPayload"];
+export type CredentialKindInfo = Schemas["CredentialKindInfo"];
 export type AuthPayload = Schemas["AuthPayload"];
 
-export const PROVIDER_MODES = ["enabled", "monitor", "disabled"] as const;
-export type ProviderMode = (typeof PROVIDER_MODES)[number];
+export const CREDENTIAL_MODES = ["enabled", "monitor", "disabled"] as const;
+export type CredentialMode = (typeof CREDENTIAL_MODES)[number];
 
 export const FORMAT_MODES = ["both", "anthropic", "openai"] as const;
 export const THINKING_MODES = ["split_only", "strip_all"] as const;
 export const SECRET_AUTH_TYPES = ["api_key", "bearer"];
 export const OAUTH_AUTH_TYPES = ["anthropic_oauth", "openai_oauth"];
 
-export type ProviderFormValues = {
+export type AccountFormValues = {
   name: string;
   kind: string;
-  mode: ProviderMode;
+  mode: CredentialMode;
   authType: string;
   /** A newly typed secret. Empty means "keep the stored one" when editing. */
   secret: string;
   anthropicBaseUrl: string;
   openaiBaseUrl: string;
   formatMode: string;
-  thinkingLevel: string;
-  thinkingForce: boolean;
   thinkingMode: string;
   sanitizeEmptyTools: boolean;
-  modelFormats: string;
 };
 
-export type ProviderFormErrors = Partial<
-  Record<keyof ProviderFormValues, string>
+export type AccountFormErrors = Partial<
+  Record<keyof AccountFormValues, string>
 >;
 
 /** `mode` wins; the legacy `enabled` flag only matters when `mode` is absent. */
-export function providerMode(p: ProviderPayload): ProviderMode {
-  const mode = PROVIDER_MODES.find((m) => m === p.mode);
+export function credentialMode(p: CredentialPayload): CredentialMode {
+  const mode = CREDENTIAL_MODES.find((m) => m === p.mode);
   if (mode) return mode;
   return p.enabled === false ? "disabled" : "enabled";
 }
 
-export function emptyFormValues(kind: ProviderKindInfo): ProviderFormValues {
+export function emptyFormValues(kind: CredentialKindInfo): AccountFormValues {
   return {
     name: "",
     kind: kind.kind,
@@ -52,45 +49,39 @@ export function emptyFormValues(kind: ProviderKindInfo): ProviderFormValues {
     anthropicBaseUrl: kind.default_anthropic_base_url ?? "",
     openaiBaseUrl: kind.default_openai_base_url ?? "",
     formatMode: "both",
-    thinkingLevel: "unset",
-    thinkingForce: false,
     thinkingMode: "split_only",
     sanitizeEmptyTools: false,
-    modelFormats: kind.preset_model_formats ?? "",
   };
 }
 
-export function formValuesFromProvider(
-  p: ProviderPayload,
-  kind: ProviderKindInfo | undefined,
-): ProviderFormValues {
+export function formValuesFromCredential(
+  p: CredentialPayload,
+  kind: CredentialKindInfo | undefined,
+): AccountFormValues {
   return {
     name: p.name,
     kind: p.kind,
-    mode: providerMode(p),
+    mode: credentialMode(p),
     authType: p.auth?.type ?? kind?.auth_types[0] ?? "passthrough",
     secret: "",
     anthropicBaseUrl: p.anthropic_base_url ?? "",
     openaiBaseUrl: p.openai_base_url ?? "",
     formatMode: p.format_mode || "both",
-    thinkingLevel: p.thinking_level || "unset",
-    thinkingForce: p.thinking_force ?? false,
     thinkingMode: p.thinking_mode || "split_only",
     sanitizeEmptyTools: p.sanitize_empty_tools ?? false,
-    modelFormats: p.model_formats ?? "",
   };
 }
 
 /**
- * Values after switching to `next` kind: options the new kind doesn't offer
- * fall back to defaults, and URL / model-format fields still holding the old
+ * Values after switching to `next` kind: an auth type the new kind doesn't
+ * offer falls back to its default, and URL fields still holding the old
  * kind's prefill (or nothing) take the new kind's prefill.
  */
 export function switchKind(
-  values: ProviderFormValues,
-  prev: ProviderKindInfo | undefined,
-  next: ProviderKindInfo,
-): ProviderFormValues {
+  values: AccountFormValues,
+  prev: CredentialKindInfo | undefined,
+  next: CredentialKindInfo,
+): AccountFormValues {
   const reprefill = (current: string, oldDefault?: string | null) =>
     current.trim() === "" || current === (oldDefault ?? "");
   return {
@@ -99,9 +90,6 @@ export function switchKind(
     authType: next.auth_types.includes(values.authType)
       ? values.authType
       : (next.auth_types[0] ?? "passthrough"),
-    thinkingLevel: next.thinking_levels.includes(values.thinkingLevel)
-      ? values.thinkingLevel
-      : "unset",
     anthropicBaseUrl: reprefill(
       values.anthropicBaseUrl,
       prev?.default_anthropic_base_url,
@@ -114,39 +102,17 @@ export function switchKind(
     )
       ? (next.default_openai_base_url ?? "")
       : values.openaiBaseUrl,
-    modelFormats: reprefill(values.modelFormats, prev?.preset_model_formats)
-      ? (next.preset_model_formats ?? "")
-      : values.modelFormats,
   };
 }
 
-/** Same shape pre-check as `proxy-tui`'s `check_model_formats`; the daemon validates globs. */
-function badModelFormatsSegment(rules: string): string | undefined {
-  for (const raw of rules.split(",")) {
-    const segment = raw.trim();
-    if (!segment) continue;
-    const eq = segment.indexOf("=");
-    if (eq < 0) return segment;
-    const glob = segment.slice(0, eq).trim();
-    const format = segment
-      .slice(eq + 1)
-      .trim()
-      .toLowerCase();
-    if (!glob || !["anthropic", "openai", "responses"].includes(format)) {
-      return segment;
-    }
-  }
-  return undefined;
-}
-
 type ValidationContext = {
-  /** Names already taken (exclude the provider being edited). */
+  /** Names already taken (exclude the credential being edited). */
   existingNames: string[];
   /** Type of the stored auth the form may keep (see `keepableStoredAuth`). */
   storedAuthType: string | undefined;
 };
 
-function providerFormSchema({
+function accountFormSchema({
   existingNames,
   storedAuthType,
 }: ValidationContext) {
@@ -162,11 +128,10 @@ function providerFormSchema({
         )
         .refine(
           (name) => !existingNames.includes(name),
-          "a provider with this name already exists",
+          "a credential with this name already exists",
         ),
       authType: z.string(),
       secret: z.string(),
-      modelFormats: z.string(),
     })
     .superRefine((v, ctx) => {
       const keepsStored = v.authType === storedAuthType && v.secret === "";
@@ -181,27 +146,19 @@ function providerFormSchema({
           message: "auth value is required for api_key and bearer",
         });
       }
-      const bad = badModelFormatsSegment(v.modelFormats);
-      if (bad !== undefined) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["modelFormats"],
-          message: `invalid model_formats entry '${bad}': expected <glob>=anthropic|openai|responses`,
-        });
-      }
     });
 }
 
 /** Client-side mirror of `proxy-tui`'s `validate_provider_form`. Empty means valid. */
-export function validateProviderForm(
-  values: ProviderFormValues,
+export function validateAccountForm(
+  values: AccountFormValues,
   context: ValidationContext,
-): ProviderFormErrors {
-  const result = providerFormSchema(context).safeParse(values);
+): AccountFormErrors {
+  const result = accountFormSchema(context).safeParse(values);
   if (result.success) return {};
-  const errors: ProviderFormErrors = {};
+  const errors: AccountFormErrors = {};
   for (const issue of result.error.issues) {
-    const field = issue.path[0] as keyof ProviderFormValues;
+    const field = issue.path[0] as keyof AccountFormValues;
     errors[field] ??= issue.message;
   }
   return errors;
@@ -214,7 +171,7 @@ function buildAuth(authType: string, secret: string): AuthPayload {
       return { type: authType, value: secret.trim() };
     case "anthropic_oauth":
     case "openai_oauth":
-      // Tokens arrive through "Sign in"; until then the provider has none.
+      // Tokens arrive through "Sign in"; until then the credential has none.
       return {
         type: authType,
         access_token: "",
@@ -244,8 +201,8 @@ const orNull = (s: string) => s.trim() || null;
  * credentials for one upstream are never sent to another.
  */
 export function keepableStoredAuth(
-  values: ProviderFormValues,
-  stored: ProviderPayload | undefined,
+  values: AccountFormValues,
+  stored: CredentialPayload | undefined,
 ): AuthPayload | undefined {
   return stored && stored.kind === values.kind ? stored.auth : undefined;
 }
@@ -255,15 +212,15 @@ export function keepableStoredAuth(
  * and auth type and no new secret, a blank auth of the stored type is sent
  * with `keepStoredAuth` and the daemon keeps the stored one.
  */
-export function toProviderPayload(
-  values: ProviderFormValues,
-  kind: ProviderKindInfo,
-  stored?: ProviderPayload,
-): { provider: ProviderPayload; keepStoredAuth: boolean } {
+export function toCredentialPayload(
+  values: AccountFormValues,
+  kind: CredentialKindInfo,
+  stored?: CredentialPayload,
+): { credential: CredentialPayload; keepStoredAuth: boolean } {
   const keepStoredAuth =
     keepableStoredAuth(values, stored)?.type === values.authType &&
     values.secret === "";
-  const provider: ProviderPayload = {
+  const credential: CredentialPayload = {
     name: values.name.trim(),
     kind: values.kind,
     mode: values.mode,
@@ -275,15 +232,11 @@ export function toProviderPayload(
       kind.supports_format_mode && values.formatMode !== "both"
         ? values.formatMode
         : null,
-    thinking_level:
-      values.thinkingLevel === "unset" ? null : values.thinkingLevel,
-    thinking_force: values.thinkingForce,
     thinking_mode: kind.supports_thinking_mode ? values.thinkingMode : null,
     sanitize_empty_tools: kind.supports_sanitize_empty_tools
       ? values.sanitizeEmptyTools
       : null,
-    model_formats: orNull(values.modelFormats),
     max_concurrent: stored?.max_concurrent ?? null,
   };
-  return { provider, keepStoredAuth };
+  return { credential, keepStoredAuth };
 }

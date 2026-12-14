@@ -100,13 +100,6 @@ pub trait Provider: Send + Sync {
     /// and OpenAI shapes.
     fn supported_formats(&self) -> FormatSupport;
 
-    /// Which formats this provider can serve for one specific model. Providers
-    /// whose capability doesn't vary by model inherit the default.
-    fn supported_formats_for(&self, model: &str) -> FormatSupport {
-        let _ = model;
-        self.supported_formats()
-    }
-
     fn parse_model(&self, body: &[u8]) -> Result<String, String>;
 
     /// Parse model and stream flag in a single JSON pass. Default implementation
@@ -159,6 +152,22 @@ pub trait Provider: Send + Sync {
         let _ = (path, headers, body, streaming);
         Err(ProxyError::BadRequest(format!(
             "provider '{}' does not support OpenAI chat completions format",
+            self.name()
+        )))
+    }
+
+    /// Forward a Chat Completions body through the upstream's Responses API,
+    /// translating the request out and the response back. Default returns an
+    /// error — only providers with a `/responses` endpoint override this.
+    async fn forward_responses(
+        &self,
+        headers: &HeaderMap,
+        body: Bytes,
+        streaming: bool,
+    ) -> Result<UpstreamResponse, ProxyError> {
+        let _ = (headers, body, streaming);
+        Err(ProxyError::BadRequest(format!(
+            "provider '{}' has no Responses endpoint",
             self.name()
         )))
     }

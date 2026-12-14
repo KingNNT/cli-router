@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use chrono::NaiveDate;
+use proxy::adapters::providers::routing::TargetSpec;
 use proxy::adapters::providers::{AuthHeader, CodexProvider, RoutingProvider};
 use proxy::adapters::storage::{SqliteRequestLogRepository, ensure_current};
 use proxy::application::ports::{Provider, RequestLogPort};
@@ -70,7 +71,16 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteReque
 
     let provider: Arc<dyn Provider> = Arc::new(
         RoutingProvider::builder()
-            .rule("*", RoutingStrategy::Failover, leaf, vec![])
+            .wildcard_model(
+                "*",
+                RoutingStrategy::Failover,
+                vec![TargetSpec {
+                    id: leaf.name().to_string(),
+                    leaf,
+                    model: None,
+                    settings: Default::default(),
+                }],
+            )
             .unwrap()
             .build(),
     );
@@ -107,7 +117,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
     use proxy::application::ports::{ConfigRepository, Provider, RequestLogReadPort};
     use proxy::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
-        GetStatus, GetUsageSummary, StartAnthropicOAuth, StartOpenAiOAuth, TestProvider,
+        GetStatus, GetUsageSummary, StartAnthropicOAuth, StartOpenAiOAuth, TestCredential,
         UpdateConfig,
     };
     use proxy::config::Config;
@@ -119,8 +129,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
         port: 0,
         proxy_db: PathBuf::new(),
         pricing_db: PathBuf::new(),
-        providers: vec![],
-        routing: vec![],
+        credentials: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
         models: vec![],
@@ -153,14 +162,14 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> proxy::frameworks
             live.clone(),
             http.clone(),
         )),
-        get_provider_kinds: Arc::new(proxy::application::use_cases::GetProviderKinds::new()),
+        get_credential_kinds: Arc::new(proxy::application::use_cases::GetCredentialKinds::new()),
         patch_config: Arc::new(proxy::application::use_cases::PatchConfig::new(
             cfg.clone(),
             config_repo.clone(),
             live.clone(),
             http.clone(),
         )),
-        test_provider: Arc::new(TestProvider::new(cfg.clone(), http.clone())),
+        test_credential: Arc::new(TestCredential::new(cfg.clone(), http.clone())),
         start_oauth: Arc::new(StartAnthropicOAuth::new(oauth_sessions.clone())),
         complete_oauth: Arc::new(CompleteAnthropicOAuth::new(
             oauth_sessions,

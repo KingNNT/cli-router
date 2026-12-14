@@ -18,6 +18,10 @@ pub enum ProxyError {
     UpstreamTransport(#[from] reqwest::Error),
     #[error("bad request: {0}")]
     BadRequest(String),
+    /// The change conflicts with config that depends on it, e.g. deleting a
+    /// credential a model target still names.
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("rate limited: {message}")]

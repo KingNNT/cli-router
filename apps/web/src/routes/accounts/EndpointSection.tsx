@@ -1,6 +1,6 @@
 import { Input } from "@/components/ui/input";
+import { FORMAT_MODES, THINKING_MODES } from "./accountModel";
 import { CheckboxField, Field, type SectionProps, SelectField } from "./fields";
-import { FORMAT_MODES } from "./providerModel";
 
 const FORMAT_MODE_LABELS: Record<(typeof FORMAT_MODES)[number], string> = {
   both: "Both (follow the client's format)",
@@ -8,12 +8,12 @@ const FORMAT_MODE_LABELS: Record<(typeof FORMAT_MODES)[number], string> = {
   openai: "OpenAI only (translate Anthropic clients)",
 };
 
-export function EndpointSection({
-  values,
-  kind,
-  errors,
-  onChange,
-}: SectionProps) {
+const THINKING_MODE_LABELS: Record<(typeof THINKING_MODES)[number], string> = {
+  split_only: "Split only (keep reasoning for the client)",
+  strip_all: "Strip all thinking",
+};
+
+export function EndpointSection({ values, kind, onChange }: SectionProps) {
   return (
     <fieldset className="grid gap-3">
       <legend className="mb-1 font-medium">Endpoints</legend>
@@ -48,23 +48,17 @@ export function EndpointSection({
           onChange={(formatMode) => onChange({ formatMode })}
         />
       )}
-      <Field
-        label="Model formats"
-        error={errors.modelFormats}
-        hint="glob=format pairs, comma-separated; format is anthropic, openai or responses. First match wins."
-      >
-        {(id, describedBy) => (
-          <Input
-            id={id}
-            className="font-mono"
-            value={values.modelFormats}
-            placeholder="claude-*=anthropic,gpt-*=responses"
-            aria-describedby={describedBy}
-            aria-invalid={errors.modelFormats ? true : undefined}
-            onChange={(e) => onChange({ modelFormats: e.target.value })}
-          />
-        )}
-      </Field>
+      {kind.supports_thinking_mode && (
+        <SelectField
+          label="Thinking mode"
+          value={values.thinkingMode}
+          options={THINKING_MODES.map((m) => ({
+            value: m,
+            label: THINKING_MODE_LABELS[m],
+          }))}
+          onChange={(thinkingMode) => onChange({ thinkingMode })}
+        />
+      )}
       {kind.supports_sanitize_empty_tools && (
         <CheckboxField
           label="Drop empty tools arrays"

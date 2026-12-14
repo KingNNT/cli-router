@@ -89,7 +89,7 @@ const whole = (s: string) => s.trim() === "" || /^\d+$/.test(s.trim());
 
 /** Convenience checks only; the daemon stays the authority. */
 export function validateQuota(d: QuotaDraft): string | undefined {
-  if (d.provider === "") return "Choose a provider";
+  if (d.provider === "") return "Choose a credential";
   if (d.windowKind === "rolling" && !ROLLING_RE.test(d.rolling.trim()))
     return "Rolling window must be a number and a unit, e.g. 5h or 7d";
   if (![d.maxRequests, d.maxInputTokens, d.maxOutputTokens].every(whole))

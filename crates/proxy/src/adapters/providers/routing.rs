@@ -1,8 +1,9 @@
-//! Routing provider — selects an upstream provider per-request based on glob
-//! matching on the body's `model` field. First match wins across rules.
+//! Routing provider — selects an upstream credential per request from the
+//! body's `model` field: exact model name, then `credential/model` namespace,
+//! then wildcard model names in list order (first match wins).
 //!
-//! Two strategies per rule:
-//! - **failover** (default) — always try `provider` first, then `fallback`
+//! Two strategies per model:
+//! - **failover** (default) — always try the first target, then the rest
 //!   in order on transport error or buffered 5xx.
 //! - **round_robin** — rotate across all providers in the pool. On 429 or
 //!   5xx, mark that provider as cooling down and try next.
@@ -20,7 +21,7 @@ use crate::application::errors::ProxyError;
 use crate::application::ports::{
     ApiFormat, Direction, FormatSupport, Provider, QuotaPort, UpstreamResponse, UsageParser,
 };
-use crate::config::RoutingStrategy;
+use crate::config::{RoutingStrategy, WireFormat};
 use crate::domain::UsageRecord;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -68,7 +69,7 @@ fn annotate(mut resp: UpstreamResponse, provider: &str, model: &str) -> Upstream
 struct Route {
     matcher: GlobMatcher,
     strategy: RoutingStrategy,
-    /// Ordered pool of providers: index 0 is `provider`, rest are `fallback`.
+    /// Ordered pool of targets: index 0 is tried first under failover.
     pool: Vec<PoolEntry>,
 }
 
@@ -79,6 +80,34 @@ struct Route {
 /// or looser bound.
 const DEFAULT_MAX_CONCURRENT: usize = 64;
 
+/// How one model target drives its credential: the thinking patch to inject
+/// per wire format and an optional forced wire format. The default changes
+/// nothing, which is what a bare namespace target uses.
+#[derive(Clone, Default)]
+pub struct TargetSettings {
+    pub thinking_anthropic: Option<super::thinking::ThinkingInjection>,
+    pub thinking_openai: Option<super::thinking::ThinkingInjection>,
+    pub format: Option<WireFormat>,
+}
+
+/// One pool member to register with the builder.
+pub struct TargetSpec {
+    /// Credential name from config. Keys quota, concurrency and attribution.
+    pub id: String,
+    pub leaf: Arc<dyn Provider>,
+    /// Upstream model override. `None` sends the client's model.
+    pub model: Option<String>,
+    pub settings: TargetSettings,
+}
+
+/// What a `credential/model` request inherits when the model list already says
+/// how `credential` serves models matching `matcher`.
+struct InheritedSettings {
+    credential: String,
+    matcher: GlobMatcher,
+    settings: TargetSettings,
+}
+
 struct PoolEntry {
     provider: Arc<dyn Provider>,
     /// Provider name from config. Keys quota, concurrency and attribution.
@@ -88,6 +117,8 @@ struct PoolEntry {
     /// Affinity identity: `id`, or `id/model` for alias targets so two targets
     /// on one provider score independently.
     affinity_id: String,
+    /// Per-target thinking patch and forced wire format.
+    settings: TargetSettings,
     /// Epoch millis when cooldown expires. 0 = healthy.
     cooldown_until: AtomicU64,
     /// Limits in-flight upstream requests. Prevents thundering herd and helps
@@ -116,9 +147,15 @@ impl PoolEntry {
             id,
             model,
             affinity_id,
+            settings: TargetSettings::default(),
             cooldown_until: AtomicU64::new(0),
             semaphore,
         }
+    }
+
+    fn with_settings(mut self, settings: TargetSettings) -> Self {
+        self.settings = settings;
+        self
     }
 
     fn is_cooling_down(&self) -> bool {
@@ -173,6 +210,35 @@ impl super::affinity::PoolMember for PoolEntry {
     }
 }
 
+impl TargetSettings {
+    /// Narrow the formats a leaf offers to the forced wire format. A format
+    /// the leaf has no endpoint for is ignored rather than black-holing the
+    /// model. `Responses` is an OpenAI-path detail: routing only needs OpenAI.
+    fn narrow(&self, base: FormatSupport) -> FormatSupport {
+        match self.format {
+            Some(WireFormat::Anthropic) if base.anthropic => FormatSupport {
+                anthropic: true,
+                openai: false,
+            },
+            Some(WireFormat::OpenAi | WireFormat::Responses) if base.openai => FormatSupport {
+                anthropic: false,
+                openai: true,
+            },
+            _ => base,
+        }
+    }
+}
+
+/// A request ready to send to one leaf.
+struct Prepared<'p> {
+    direction: Direction,
+    format: ApiFormat,
+    path: &'p str,
+    body: Bytes,
+    /// Send through the leaf's Responses endpoint instead of Chat Completions.
+    responses: bool,
+}
+
 // ── RoutingProvider ────────────────────────────────────────────────────────────
 
 /// Split `model` on the first `/`. Returns `Some((namespace, bare_model))`
@@ -192,13 +258,16 @@ fn rewrite_model_in_body(body: &[u8], new_model: &str) -> Result<Vec<u8>, String
 }
 
 pub struct RoutingProvider {
-    rules: Vec<Route>,
-    /// Model aliases by exact name; checked before namespaces and rules.
-    aliases: std::collections::HashMap<String, Route>,
+    /// Wildcard model names, in list order.
+    wildcards: Vec<Route>,
+    /// Exact model names; checked before namespaces and wildcards.
+    exact: std::collections::HashMap<String, Route>,
     /// Counter for round-robin rotation. Incremented per request.
     rr_counter: AtomicUsize,
     /// Name → provider map for namespace routing (e.g. "zai" → its `UpstreamProvider`).
     leaves: std::collections::HashMap<String, Arc<dyn Provider>>,
+    /// Settings a namespace request inherits, in model-list order.
+    inherited: Vec<InheritedSettings>,
     /// Conversation-affinity config. Controls sticky rendezvous hashing.
     affinity: crate::config::AffinityConfig,
     /// Quota enforcement — checked per leaf provider before forwarding.
@@ -213,7 +282,7 @@ impl RoutingProvider {
     }
 
     fn select(&self, model: &str) -> Option<&Route> {
-        self.rules.iter().find(|r| r.matcher.is_match(model))
+        self.wildcards.iter().find(|r| r.matcher.is_match(model))
     }
 
     /// If `model` contains a namespace prefix (e.g. "zai/glm-5"), look up
@@ -226,31 +295,44 @@ impl RoutingProvider {
         let provider = self.leaves.get(namespace)?;
         Some((namespace, provider, bare_model))
     }
+
+    /// The settings `credential/bare_model` inherits: those of the first
+    /// model-list target (list order) on `credential` whose model name matches
+    /// `bare_model`. Defaults when no entry says how to serve it.
+    fn inherited_settings(&self, credential: &str, bare_model: &str) -> TargetSettings {
+        self.inherited
+            .iter()
+            .find(|i| i.credential == credential && i.matcher.is_match(bare_model))
+            .map(|i| i.settings.clone())
+            .unwrap_or_default()
+    }
 }
 
 pub struct RoutingProviderBuilder {
-    rules: Vec<Route>,
-    aliases: std::collections::HashMap<String, Route>,
+    wildcards: Vec<Route>,
+    exact: std::collections::HashMap<String, Route>,
     /// One semaphore per provider name, shared by every pool entry for it, so
     /// `max_concurrent` caps the provider as a whole.
     semaphores: std::collections::HashMap<String, Arc<Semaphore>>,
     leaves: std::collections::HashMap<String, Arc<dyn Provider>>,
+    inherited: Vec<InheritedSettings>,
     affinity: crate::config::AffinityConfig,
     quota: Arc<dyn QuotaPort>,
     settings: crate::config::RouterSettings,
     /// Per-provider concurrency overrides, keyed by provider name. Providers
     /// absent from the map fall back to `DEFAULT_MAX_CONCURRENT`. Must be set
-    /// via `.concurrency(...)` *before* any `.rule(...)` call to take effect.
+    /// via `.concurrency(...)` *before* any model is added to take effect.
     concurrency: std::collections::HashMap<String, usize>,
 }
 
 impl Default for RoutingProviderBuilder {
     fn default() -> Self {
         Self {
-            rules: Vec::new(),
-            aliases: std::collections::HashMap::new(),
+            wildcards: Vec::new(),
+            exact: std::collections::HashMap::new(),
             semaphores: std::collections::HashMap::new(),
             leaves: std::collections::HashMap::new(),
+            inherited: Vec::new(),
             affinity: Default::default(),
             quota: Arc::new(crate::adapters::quota::NoopQuota),
             settings: Default::default(),
@@ -283,7 +365,7 @@ impl RoutingProviderBuilder {
     }
 
     /// Set per-provider concurrency overrides (provider name → max in-flight).
-    /// Call this *before* `.rule(...)` so each pool entry picks up its limit.
+    /// Call this *before* adding models so each pool entry picks up its limit.
     pub fn concurrency(mut self, map: std::collections::HashMap<String, usize>) -> Self {
         self.concurrency = map;
         self
@@ -299,66 +381,19 @@ impl RoutingProviderBuilder {
         }
     }
 
-    pub fn rule(
-        self,
-        pattern: &str,
-        strategy: RoutingStrategy,
-        primary: Arc<dyn Provider>,
-        fallback: Vec<Arc<dyn Provider>>,
-    ) -> Result<Self, globset::Error> {
-        let chain = std::iter::once(primary)
-            .chain(fallback)
-            .map(|p| (p.name().to_string(), p))
-            .collect();
-        self.rule_named(pattern, strategy, chain)
-    }
-
-    /// Add a rule whose pool members are identified by their config names
-    /// (the first entry is the primary). The name — not the leaf's `name()`,
-    /// which is a kind label for some providers — keys quota, concurrency,
-    /// affinity and request attribution.
-    pub fn rule_named(
-        mut self,
-        pattern: &str,
-        strategy: RoutingStrategy,
-        chain: Vec<(String, Arc<dyn Provider>)>,
-    ) -> Result<Self, globset::Error> {
-        let matcher = Glob::new(pattern)?.compile_matcher();
-        let pool = chain
-            .into_iter()
-            .map(|(id, provider)| {
-                let sem = self.semaphore_for(&id);
-                PoolEntry::targeting(provider, id, None, sem)
-            })
-            .collect();
-        self.rules.push(Route {
-            matcher,
-            strategy,
-            pool,
-        });
-        Ok(self)
-    }
-
-    /// Add a model alias served by `targets` — `(provider config name, leaf,
-    /// upstream model)` in order. A later alias with the same name replaces
-    /// an earlier one.
-    pub fn alias(
+    /// Add a model matched by its exact name, checked before namespaces and
+    /// wildcards. A later model with the same name replaces an earlier one.
+    pub fn exact_model(
         mut self,
         name: &str,
         strategy: RoutingStrategy,
-        targets: Vec<(String, Arc<dyn Provider>, String)>,
+        targets: Vec<TargetSpec>,
     ) -> Self {
-        let pool = targets
-            .into_iter()
-            .map(|(id, provider, model)| {
-                let sem = self.semaphore_for(&id);
-                PoolEntry::targeting(provider, id, Some(model), sem)
-            })
-            .collect();
+        let pool = self.pool(targets);
         let matcher = Glob::new(&globset::escape(name))
             .expect("an escaped literal is a valid glob")
             .compile_matcher();
-        self.aliases.insert(
+        self.exact.insert(
             name.to_string(),
             Route {
                 matcher,
@@ -367,6 +402,51 @@ impl RoutingProviderBuilder {
             },
         );
         self
+    }
+
+    /// Add a model matched by glob `pattern`. Wildcards are tried in the order
+    /// they are added; the first match wins.
+    pub fn wildcard_model(
+        mut self,
+        pattern: &str,
+        strategy: RoutingStrategy,
+        targets: Vec<TargetSpec>,
+    ) -> Result<Self, globset::Error> {
+        let matcher = Glob::new(pattern)?.compile_matcher();
+        let pool = self.pool(targets);
+        self.wildcards.push(Route {
+            matcher,
+            strategy,
+            pool,
+        });
+        Ok(self)
+    }
+
+    /// Record that `credential/<model>` requests for models matching
+    /// `model_glob` inherit `settings`. The first registration for a given
+    /// credential and model wins, so register in model-list order.
+    pub fn inherit_for_namespace(
+        mut self,
+        credential: &str,
+        model_glob: &str,
+        settings: TargetSettings,
+    ) -> Result<Self, globset::Error> {
+        self.inherited.push(InheritedSettings {
+            credential: credential.to_string(),
+            matcher: Glob::new(model_glob)?.compile_matcher(),
+            settings,
+        });
+        Ok(self)
+    }
+
+    fn pool(&mut self, targets: Vec<TargetSpec>) -> Vec<PoolEntry> {
+        targets
+            .into_iter()
+            .map(|t| {
+                let sem = self.semaphore_for(&t.id);
+                PoolEntry::targeting(t.leaf, t.id, t.model, sem).with_settings(t.settings)
+            })
+            .collect()
     }
 
     fn semaphore_for(&mut self, name: &str) -> Arc<Semaphore> {
@@ -379,10 +459,11 @@ impl RoutingProviderBuilder {
 
     pub fn build(self) -> RoutingProvider {
         RoutingProvider {
-            rules: self.rules,
-            aliases: self.aliases,
+            wildcards: self.wildcards,
+            exact: self.exact,
             rr_counter: AtomicUsize::new(0),
             leaves: self.leaves,
+            inherited: self.inherited,
             affinity: self.affinity,
             quota: self.quota,
             settings: self.settings,
@@ -466,7 +547,9 @@ impl RoutingProvider {
             let result = self
                 .route_once(client_format, path, headers, body.clone(), streaming)
                 .await;
-            if attempt >= self.settings.num_retries {
+            // `count_tokens` has a local-estimate fallback; backing off there
+            // only delays the client's pre-flight.
+            if attempt >= self.settings.num_retries || path.ends_with("/count_tokens") {
                 return result;
             }
             let Some(delay) = retry_delay(&result, attempt) else {
@@ -484,8 +567,8 @@ impl RoutingProvider {
         }
     }
 
-    /// Resolve the request's model to a provider (alias, namespace, then glob
-    /// rule) and forward it once, translating between the client's and the
+    /// Resolve the request's model to a target (exact name, namespace, then
+    /// wildcard) and forward it once, translating between the client's and the
     /// leaf's wire formats as needed.
     async fn route_once(
         &self,
@@ -497,9 +580,9 @@ impl RoutingProvider {
     ) -> Result<UpstreamResponse, ProxyError> {
         let model = messages_protocol::parse_model(&body).map_err(ProxyError::BadRequest)?;
 
-        // Aliases match the exact name first, so an alias may contain `/` or
-        // shadow a glob rule.
-        if let Some(route) = self.aliases.get(&model) {
+        // Exact names match first, so a model name may contain `/` or shadow
+        // a wildcard.
+        if let Some(route) = self.exact.get(&model) {
             return self
                 .dispatch(route, &model, path, headers, body, streaming, client_format)
                 .await;
@@ -516,39 +599,33 @@ impl RoutingProvider {
             let rewritten = Bytes::from(
                 rewrite_model_in_body(&body, bare_model).map_err(ProxyError::BadRequest)?,
             );
-            let (direction, format, native_path, send_body) = Self::prepare(
+            let settings = self.inherited_settings(namespace, bare_model);
+            let plan = Self::prepare(
                 provider.as_ref(),
+                &settings,
                 client_format,
-                bare_model,
                 path,
                 &rewritten,
             )?;
+            let direction = plan.direction;
             tracing::debug!(
                 target: "routing",
                 model = %model,
                 provider = namespace,
                 bare_model = %bare_model,
                 direction = direction.as_label().unwrap_or("passthrough"),
-                native_path = native_path,
+                native_path = plan.path,
                 "namespace route"
             );
             let raw = self
-                .send(
-                    namespace,
-                    provider.as_ref(),
-                    format,
-                    native_path,
-                    headers,
-                    send_body,
-                    streaming,
-                )
+                .send(namespace, provider.as_ref(), plan, headers, streaming)
                 .await?;
             let resp = Self::translate_upstream_response(raw, direction)?;
             return Ok(annotate(resp, namespace, bare_model));
         }
 
         let route = self.select(&model).ok_or_else(|| {
-            ProxyError::BadRequest(format!("no routing rule matches model '{model}'"))
+            ProxyError::BadRequest(format!("no model entry matches model '{model}'"))
         })?;
         self.dispatch(route, &model, path, headers, body, streaming, client_format)
             .await
@@ -603,39 +680,67 @@ impl RoutingProvider {
         }
     }
 
-    /// Pick the translation direction and upstream format for `model` on
-    /// `provider`, and translate the path and body accordingly.
+    /// Pick the translation direction and upstream format on `provider` for
+    /// this target, translate the path and body accordingly, and inject the
+    /// target's thinking patch for the format actually sent.
     fn prepare<'p>(
         provider: &dyn Provider,
+        settings: &TargetSettings,
         client_format: ApiFormat,
-        model: &str,
         path: &'p str,
         body: &Bytes,
-    ) -> Result<(Direction, ApiFormat, &'p str, Bytes), ProxyError> {
+    ) -> Result<Prepared<'p>, ProxyError> {
         let (direction, format) =
-            Self::select_direction(client_format, provider.supported_formats_for(model));
+            Self::select_direction(client_format, settings.narrow(provider.supported_formats()));
         let native_path = Self::translate_path(path, direction);
-        let send_body = Self::translate_request(body, direction)?;
-        Ok((direction, format, native_path, send_body))
+        let mut send_body = Self::translate_request(body, direction)?;
+        let thinking = match format {
+            ApiFormat::Anthropic => &settings.thinking_anthropic,
+            ApiFormat::OpenAI => &settings.thinking_openai,
+        };
+        if let Some(injection) = thinking {
+            send_body = injection.apply(send_body);
+        }
+        // `/chat/completions` is the only path a chat request arrives on;
+        // sibling endpoints (e.g. `count_tokens`) must never become a billed
+        // `/responses` generation.
+        let responses = settings.format == Some(WireFormat::Responses)
+            && format == ApiFormat::OpenAI
+            && native_path == "/chat/completions";
+        Ok(Prepared {
+            direction,
+            format,
+            path: native_path,
+            body: send_body,
+            responses,
+        })
     }
 
     /// Call the leaf through the method matching its native `format`,
-    /// bounded by `settings.request_timeout_secs` (until response headers; a
-    /// stream that has started is governed by the stream idle timeout).
-    #[allow(clippy::too_many_arguments)]
+    /// bounded by `settings.request_timeout_secs` until response headers
+    /// arrive (see `messages_protocol::send_bounded`); reading a buffered body
+    /// and a started stream are not bounded by it.
     async fn send(
         &self,
         name: &str,
         provider: &dyn Provider,
-        format: ApiFormat,
-        path: &str,
+        plan: Prepared<'_>,
         headers: &HeaderMap,
-        body: Bytes,
         streaming: bool,
     ) -> Result<UpstreamResponse, ProxyError> {
+        let Prepared {
+            format,
+            path,
+            body,
+            responses,
+            ..
+        } = plan;
         let call = async {
             match format {
                 ApiFormat::Anthropic => provider.forward(path, headers, body, streaming).await,
+                ApiFormat::OpenAI if responses => {
+                    provider.forward_responses(headers, body, streaming).await
+                }
                 ApiFormat::OpenAI => {
                     provider
                         .forward_openai(path, headers, body, streaming)
@@ -646,14 +751,9 @@ impl RoutingProvider {
         let Some(secs) = self.settings.request_timeout_secs else {
             return call.await;
         };
-        tokio::time::timeout(std::time::Duration::from_secs(secs), call)
+        super::messages_protocol::HEADERS_TIMEOUT
+            .scope((name.to_string(), secs), call)
             .await
-            .unwrap_or_else(|_| {
-                Err(ProxyError::UpstreamTimeout {
-                    provider: name.to_string(),
-                    secs,
-                })
-            })
     }
 
     /// Translate a request body from `client_format` to the provider's native format.
@@ -906,18 +1006,16 @@ impl RoutingProvider {
             };
 
             let (model, body) = Self::target(entry, model, &body)?;
-            let (direction, upstream_format, native_path, send_body) =
-                Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
+            let plan = Self::prepare(
+                entry.provider.as_ref(),
+                &entry.settings,
+                client_format,
+                path,
+                &body,
+            )?;
+            let direction = plan.direction;
             let raw_resp = self
-                .send(
-                    &entry.id,
-                    entry.provider.as_ref(),
-                    upstream_format,
-                    native_path,
-                    headers,
-                    send_body,
-                    streaming,
-                )
+                .send(&entry.id, entry.provider.as_ref(), plan, headers, streaming)
                 .await;
 
             match raw_resp {
@@ -1042,18 +1140,16 @@ impl RoutingProvider {
             };
 
             let (model, body) = Self::target(entry, model, &body)?;
-            let (direction, upstream_format, native_path, send_body) =
-                Self::prepare(entry.provider.as_ref(), client_format, model, path, &body)?;
+            let plan = Self::prepare(
+                entry.provider.as_ref(),
+                &entry.settings,
+                client_format,
+                path,
+                &body,
+            )?;
+            let direction = plan.direction;
             let raw_resp = self
-                .send(
-                    &entry.id,
-                    entry.provider.as_ref(),
-                    upstream_format,
-                    native_path,
-                    headers,
-                    send_body,
-                    streaming,
-                )
+                .send(&entry.id, entry.provider.as_ref(), plan, headers, streaming)
                 .await;
 
             match raw_resp {
@@ -1207,14 +1303,45 @@ mod tests {
         named_provider("anthropic")
     }
 
+    /// Pool targets named after each leaf's `name()`, sending the client's model.
+    fn targets(leaves: Vec<Arc<dyn Provider>>) -> Vec<TargetSpec> {
+        leaves
+            .into_iter()
+            .map(|leaf| TargetSpec {
+                id: leaf.name().to_string(),
+                leaf,
+                model: None,
+                settings: TargetSettings::default(),
+            })
+            .collect()
+    }
+
+    /// Builder with one wildcard model served by `leaves` in order.
+    fn wildcard(
+        builder: RoutingProviderBuilder,
+        pattern: &str,
+        strategy: RoutingStrategy,
+        leaves: Vec<Arc<dyn Provider>>,
+    ) -> RoutingProviderBuilder {
+        builder
+            .wildcard_model(pattern, strategy, targets(leaves))
+            .unwrap()
+    }
+
     #[test]
     fn select_matches_glob_prefix() {
-        let p = RoutingProvider::builder()
-            .rule("glm-*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .build();
+        let p = wildcard(
+            wildcard(
+                RoutingProvider::builder(),
+                "glm-*",
+                RoutingStrategy::Failover,
+                vec![dummy()],
+            ),
+            "*",
+            RoutingStrategy::Failover,
+            vec![dummy()],
+        )
+        .build();
         assert_eq!(p.select("glm-4.6").unwrap().matcher.glob().glob(), "glm-*");
         assert_eq!(
             p.select("claude-3-5-sonnet").unwrap().matcher.glob().glob(),
@@ -1224,12 +1351,18 @@ mod tests {
 
     #[test]
     fn select_first_match_wins() {
-        let p = RoutingProvider::builder()
-            .rule("claude-*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .build();
+        let p = wildcard(
+            wildcard(
+                RoutingProvider::builder(),
+                "claude-*",
+                RoutingStrategy::Failover,
+                vec![dummy()],
+            ),
+            "*",
+            RoutingStrategy::Failover,
+            vec![dummy()],
+        )
+        .build();
         assert_eq!(
             p.select("claude-3-5-sonnet").unwrap().matcher.glob().glob(),
             "claude-*"
@@ -1238,10 +1371,13 @@ mod tests {
 
     #[test]
     fn select_returns_none_when_no_rule_matches() {
-        let p = RoutingProvider::builder()
-            .rule("glm-*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .build();
+        let p = wildcard(
+            RoutingProvider::builder(),
+            "glm-*",
+            RoutingStrategy::Failover,
+            vec![dummy()],
+        )
+        .build();
         assert!(p.select("claude-x").is_none());
     }
 
@@ -1259,23 +1395,24 @@ mod tests {
     }
 
     #[test]
-    fn rule_rejects_invalid_glob() {
-        let res =
-            RoutingProvider::builder().rule("[invalid", RoutingStrategy::Failover, dummy(), vec![]);
+    fn wildcard_model_rejects_invalid_glob() {
+        let res = RoutingProvider::builder().wildcard_model(
+            "[invalid",
+            RoutingStrategy::Failover,
+            targets(vec![dummy()]),
+        );
         assert!(res.is_err());
     }
 
     #[test]
     fn round_robin_pool_has_all_providers() {
-        let p = RoutingProvider::builder()
-            .rule(
-                "*",
-                RoutingStrategy::RoundRobin,
-                dummy(),
-                vec![dummy(), dummy()],
-            )
-            .unwrap()
-            .build();
+        let p = wildcard(
+            RoutingProvider::builder(),
+            "*",
+            RoutingStrategy::RoundRobin,
+            vec![dummy(), dummy(), dummy()],
+        )
+        .build();
         let route = p.select("anything").unwrap();
         assert_eq!(route.pool.len(), 3);
         assert!(matches!(route.strategy, RoutingStrategy::RoundRobin));
@@ -1283,10 +1420,13 @@ mod tests {
 
     #[test]
     fn pool_entry_defaults_to_default_concurrency() {
-        let p = RoutingProvider::builder()
-            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .build();
+        let p = wildcard(
+            RoutingProvider::builder(),
+            "*",
+            RoutingStrategy::Failover,
+            vec![dummy()],
+        )
+        .build();
         let route = p.select("anything").unwrap();
         assert_eq!(
             route.pool[0].semaphore.available_permits(),
@@ -1299,31 +1439,40 @@ mod tests {
         let mut map = std::collections::HashMap::new();
         // dummy() is an UpstreamProvider whose name() is "anthropic".
         map.insert("anthropic".to_string(), 3usize);
-        let p = RoutingProvider::builder()
-            .concurrency(map)
-            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .build();
+        let p = wildcard(
+            RoutingProvider::builder().concurrency(map),
+            "*",
+            RoutingStrategy::Failover,
+            vec![dummy()],
+        )
+        .build();
         let route = p.select("anything").unwrap();
         assert_eq!(route.pool[0].semaphore.available_permits(), 3);
     }
 
     #[test]
-    fn rules_and_aliases_share_one_semaphore_per_provider() {
+    fn exact_and_wildcard_models_share_one_semaphore_per_credential() {
         let mut map = std::collections::HashMap::new();
         map.insert("anthropic".to_string(), 2usize);
-        let p = RoutingProvider::builder()
-            .concurrency(map)
-            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .alias(
-                "smart",
-                RoutingStrategy::Failover,
-                vec![("anthropic".into(), dummy(), "m".into())],
-            )
-            .build();
+        let p = wildcard(
+            RoutingProvider::builder().concurrency(map),
+            "*",
+            RoutingStrategy::Failover,
+            vec![dummy()],
+        )
+        .exact_model(
+            "smart",
+            RoutingStrategy::Failover,
+            vec![TargetSpec {
+                id: "anthropic".into(),
+                leaf: dummy(),
+                model: Some("m".into()),
+                settings: TargetSettings::default(),
+            }],
+        )
+        .build();
         let rule_sem = &p.select("x").unwrap().pool[0].semaphore;
-        let alias_entry = &p.aliases["smart"].pool[0];
+        let alias_entry = &p.exact["smart"].pool[0];
         assert!(Arc::ptr_eq(rule_sem, &alias_entry.semaphore));
         assert_eq!(alias_entry.semaphore.available_permits(), 2);
         assert_eq!(alias_entry.affinity_id, "anthropic/m");
@@ -1396,11 +1545,14 @@ mod tests {
         leaves.insert("zai".to_string(), zai);
         leaves.insert("anthropic".to_string(), anthropic);
 
-        let router = RoutingProvider::builder()
-            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .leaves(leaves)
-            .build();
+        let router = wildcard(
+            RoutingProvider::builder(),
+            "*",
+            RoutingStrategy::Failover,
+            vec![dummy()],
+        )
+        .leaves(leaves)
+        .build();
 
         let resolved = router.resolve_provider("zai/glm-5");
         assert!(resolved.is_some(), "namespace should resolve provider");
@@ -1428,10 +1580,13 @@ mod tests {
 
     #[tokio::test]
     async fn forward_with_unknown_namespace_returns_400() {
-        let router = RoutingProvider::builder()
-            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
-            .unwrap()
-            .build();
+        let router = wildcard(
+            RoutingProvider::builder(),
+            "*",
+            RoutingStrategy::Failover,
+            vec![dummy()],
+        )
+        .build();
 
         let body = Bytes::from_static(br#"{"model":"nonexistent/glm-5","messages":[]}"#);
         let result = router
@@ -1448,27 +1603,13 @@ mod tests {
         }
     }
 
-    /// Leaf that records which forward method the router entered, and can
-    /// declare one model as Anthropic-only — the OpenCode Go shape.
+    /// Leaf serving both formats that records which forward method the router
+    /// entered.
     struct RecordingProvider {
-        formats: FormatSupport,
-        anthropic_only_model: Option<String>,
-        openai_only_model: Option<String>,
         calls: Arc<std::sync::Mutex<Vec<&'static str>>>,
     }
 
     impl RecordingProvider {
-        fn with_anthropic_only_model(mut self, model: &str) -> Self {
-            self.anthropic_only_model = Some(model.to_string());
-            self
-        }
-
-        /// The `responses` shape: routing sees OpenAI-only.
-        fn with_openai_only_model(mut self, model: &str) -> Self {
-            self.openai_only_model = Some(model.to_string());
-            self
-        }
-
         fn calls(&self) -> Arc<std::sync::Mutex<Vec<&'static str>>> {
             Arc::clone(&self.calls)
         }
@@ -1480,22 +1621,7 @@ mod tests {
             "recorder"
         }
         fn supported_formats(&self) -> FormatSupport {
-            self.formats
-        }
-        fn supported_formats_for(&self, model: &str) -> FormatSupport {
-            if self.anthropic_only_model.as_deref() == Some(model) {
-                return FormatSupport {
-                    anthropic: true,
-                    openai: false,
-                };
-            }
-            if self.openai_only_model.as_deref() == Some(model) {
-                return FormatSupport {
-                    anthropic: false,
-                    openai: true,
-                };
-            }
-            self.supported_formats()
+            FormatSupport::both()
         }
         fn parse_model(&self, body: &[u8]) -> Result<String, String> {
             messages_protocol::parse_model(body)
@@ -1546,39 +1672,54 @@ mod tests {
 
     fn fake_provider_supporting_both() -> RecordingProvider {
         RecordingProvider {
-            formats: FormatSupport::both(),
-            anthropic_only_model: None,
-            openai_only_model: None,
             calls: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 
-    fn router_with_single_rule(pattern: &str, leaf: RecordingProvider) -> RoutingProvider {
+    /// One wildcard model `pattern` served by `leaf` under `settings`.
+    fn router_with_wildcard(
+        pattern: &str,
+        leaf: RecordingProvider,
+        settings: TargetSettings,
+    ) -> RoutingProvider {
         RoutingProvider::builder()
-            .rule(pattern, RoutingStrategy::Failover, Arc::new(leaf), vec![])
+            .wildcard_model(
+                pattern,
+                RoutingStrategy::Failover,
+                vec![TargetSpec {
+                    id: "recorder".into(),
+                    leaf: Arc::new(leaf),
+                    model: None,
+                    settings,
+                }],
+            )
             .unwrap()
             .build()
     }
 
-    /// Register the leaf under a namespace so `provider/model` resolves to it.
-    fn router_with_namespaced_leaf(namespace: &str, leaf: RecordingProvider) -> RoutingProvider {
+    /// Register the leaf under a namespace so `credential/model` resolves to
+    /// it, inheriting `settings` for models matching `model_glob`.
+    fn router_with_namespaced_leaf(
+        namespace: &str,
+        leaf: RecordingProvider,
+        model_glob: &str,
+        settings: TargetSettings,
+    ) -> RoutingProvider {
         let mut leaves: std::collections::HashMap<String, Arc<dyn Provider>> =
             std::collections::HashMap::new();
         leaves.insert(namespace.to_string(), Arc::new(leaf));
         RoutingProvider::builder()
-            .rule("*", RoutingStrategy::Failover, dummy(), vec![])
+            .inherit_for_namespace(namespace, model_glob, settings)
             .unwrap()
             .leaves(leaves)
             .build()
     }
 
     #[tokio::test]
-    async fn openai_client_asking_for_an_anthropic_only_model_is_translated() {
-        // The provider serves both formats in general, but qwen3.7-max only on
-        // its Anthropic endpoint — the OpenCode Go shape.
-        let leaf = fake_provider_supporting_both().with_anthropic_only_model("qwen3.7-max");
+    async fn openai_client_on_a_target_forced_to_anthropic_is_translated() {
+        let leaf = fake_provider_supporting_both();
         let calls = leaf.calls();
-        let router = router_with_single_rule("*", leaf);
+        let router = router_with_wildcard("*", leaf, forced(Some(WireFormat::Anthropic)));
 
         let body = Bytes::from(r#"{"model":"qwen3.7-max","messages":[]}"#);
         router
@@ -1591,10 +1732,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn openai_client_asking_for_an_unruled_model_still_passes_through() {
+    async fn openai_client_on_an_unforced_target_passes_through() {
         let leaf = fake_provider_supporting_both();
         let calls = leaf.calls();
-        let router = router_with_single_rule("*", leaf);
+        let router = router_with_wildcard("*", leaf, TargetSettings::default());
 
         let body = Bytes::from(r#"{"model":"kimi-k3","messages":[]}"#);
         router
@@ -1605,14 +1746,15 @@ mod tests {
         assert_eq!(calls.lock().unwrap().as_slice(), &["forward_openai"]);
     }
 
-    /// Namespace path, OpenAI client. The rule must be looked up with the
-    /// **bare** model — `go/qwen3.7-max` matches nothing, so passing the
-    /// namespaced string would leave the request untranslated.
+    /// Namespace path, OpenAI client. The inherited settings must be looked
+    /// up with the **bare** model — `go/qwen3.7-max` matches nothing, so
+    /// passing the namespaced string would leave the request untranslated.
     #[tokio::test]
-    async fn namespaced_openai_client_looks_the_rule_up_by_bare_model() {
-        let leaf = fake_provider_supporting_both().with_anthropic_only_model("qwen3.7-max");
+    async fn namespaced_openai_client_inherits_by_bare_model() {
+        let leaf = fake_provider_supporting_both();
         let calls = leaf.calls();
-        let router = router_with_namespaced_leaf("go", leaf);
+        let router =
+            router_with_namespaced_leaf("go", leaf, "qwen3.*", forced(Some(WireFormat::Anthropic)));
 
         let body = Bytes::from(r#"{"model":"go/qwen3.7-max","messages":[]}"#);
         router
@@ -1624,13 +1766,13 @@ mod tests {
     }
 
     /// Namespace path, Anthropic client — the mirror of the test above, with
-    /// an OpenAI-only (i.e. `responses`) model so a namespaced lookup would
-    /// fall back to "both" and pass through to `forward` instead.
+    /// an OpenAI-forced model.
     #[tokio::test]
-    async fn namespaced_anthropic_client_looks_the_rule_up_by_bare_model() {
-        let leaf = fake_provider_supporting_both().with_openai_only_model("grok-4.5");
+    async fn namespaced_anthropic_client_inherits_by_bare_model() {
+        let leaf = fake_provider_supporting_both();
         let calls = leaf.calls();
-        let router = router_with_namespaced_leaf("go", leaf);
+        let router =
+            router_with_namespaced_leaf("go", leaf, "grok-4.5", forced(Some(WireFormat::OpenAi)));
 
         let body = Bytes::from(r#"{"model":"go/grok-4.5","messages":[]}"#);
         router
@@ -1658,7 +1800,11 @@ mod tests {
 
     #[tokio::test]
     async fn glob_route_sets_attribution_headers() {
-        let router = router_with_single_rule("*", fake_provider_supporting_both());
+        let router = router_with_wildcard(
+            "*",
+            fake_provider_supporting_both(),
+            TargetSettings::default(),
+        );
         let body = Bytes::from(r#"{"model":"kimi-k3","messages":[]}"#);
         let resp = router
             .forward_openai("/chat/completions", &HeaderMap::new(), body, false)
@@ -1671,7 +1817,12 @@ mod tests {
 
     #[tokio::test]
     async fn namespace_route_sets_attribution_headers() {
-        let router = router_with_namespaced_leaf("go", fake_provider_supporting_both());
+        let router = router_with_namespaced_leaf(
+            "go",
+            fake_provider_supporting_both(),
+            "*",
+            TargetSettings::default(),
+        );
         let body = Bytes::from(r#"{"model":"go/qwen3.7-max","messages":[]}"#);
         let resp = router
             .forward("/v1/messages", &HeaderMap::new(), body, false)
@@ -1684,13 +1835,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn named_rule_attributes_to_the_config_name() {
+    async fn target_attributes_to_the_credential_name() {
         let leaf: Arc<dyn Provider> = Arc::new(fake_provider_supporting_both());
         let router = RoutingProvider::builder()
-            .rule_named(
+            .wildcard_model(
                 "*",
                 RoutingStrategy::Failover,
-                vec![("my-codex".to_string(), leaf)],
+                vec![TargetSpec {
+                    id: "my-codex".to_string(),
+                    leaf,
+                    model: None,
+                    settings: TargetSettings::default(),
+                }],
             )
             .unwrap()
             .build();
@@ -1701,6 +1857,62 @@ mod tests {
             .unwrap();
         assert_eq!(header(&resp, PROVIDER_HEADER), Some("my-codex"));
         assert_eq!(provider_id(&resp), "my-codex");
+    }
+
+    fn forced(format: Option<WireFormat>) -> TargetSettings {
+        TargetSettings {
+            format,
+            ..TargetSettings::default()
+        }
+    }
+
+    #[test]
+    fn narrow_forces_the_wire_format_the_leaf_offers() {
+        let both = FormatSupport::both();
+        let anthropic = forced(Some(WireFormat::Anthropic)).narrow(both);
+        assert!(anthropic.anthropic && !anthropic.openai);
+        for f in [WireFormat::OpenAi, WireFormat::Responses] {
+            let openai = forced(Some(f)).narrow(both);
+            assert!(!openai.anthropic && openai.openai, "{f:?}");
+        }
+        let unforced = forced(None).narrow(both);
+        assert!(unforced.anthropic && unforced.openai);
+    }
+
+    #[test]
+    fn narrow_ignores_a_format_the_leaf_has_no_endpoint_for() {
+        let openai_only = FormatSupport {
+            anthropic: false,
+            openai: true,
+        };
+        let s = forced(Some(WireFormat::Anthropic)).narrow(openai_only);
+        assert!(!s.anthropic && s.openai);
+    }
+
+    #[test]
+    fn namespace_inherits_the_first_matching_entry_for_its_credential() {
+        let anthropic = TargetSettings {
+            format: Some(WireFormat::Anthropic),
+            ..TargetSettings::default()
+        };
+        let responses = TargetSettings {
+            format: Some(WireFormat::Responses),
+            ..TargetSettings::default()
+        };
+        let router = RoutingProvider::builder()
+            .inherit_for_namespace("og", "minimax-*", anthropic)
+            .unwrap()
+            .inherit_for_namespace("og", "minimax-*", responses)
+            .unwrap()
+            .inherit_for_namespace("other", "glm-5", TargetSettings::default())
+            .unwrap()
+            .build();
+        assert_eq!(
+            router.inherited_settings("og", "minimax-m2").format,
+            Some(WireFormat::Anthropic)
+        );
+        assert_eq!(router.inherited_settings("og", "glm-5").format, None);
+        assert_eq!(router.inherited_settings("nope", "minimax-m2").format, None);
     }
 
     #[test]

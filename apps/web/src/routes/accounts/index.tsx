@@ -2,10 +2,10 @@ import { FlaskConical, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useState } from "react";
 import {
   useConfig,
-  useCreateProvider,
-  useDeleteProvider,
-  useProviderKinds,
-  useUpdateProvider,
+  useCreateCredential,
+  useCredentialKinds,
+  useDeleteCredential,
+  useUpdateCredential,
 } from "@/api/queries";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ErrorBanner } from "@/components/ErrorBanner";
@@ -32,45 +32,45 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { ProviderForm, type ProviderFormResult } from "./ProviderForm";
+import { AccountForm, type AccountFormResult } from "./AccountForm";
 import {
   blankAuth,
-  PROVIDER_MODES,
-  type ProviderKindInfo,
-  type ProviderMode,
-  type ProviderPayload,
-  providerMode,
-} from "./providerModel";
+  CREDENTIAL_MODES,
+  type CredentialKindInfo,
+  type CredentialMode,
+  type CredentialPayload,
+  credentialMode,
+} from "./accountModel";
 import { SignInAction } from "./SignInAction";
 import {
-  TestProviderDialog,
-  type TestProviderResponse,
+  TestAccountDialog,
+  type TestAccountResponse,
   testSummary,
-} from "./TestProviderDialog";
+} from "./TestAccountDialog";
 
 type FormTarget = { mode: "create" } | { mode: "edit"; name: string } | null;
 
-export function ProvidersScreen() {
+export function AccountsScreen() {
   const config = useConfig();
-  const kindsQuery = useProviderKinds();
-  const create = useCreateProvider();
-  const update = useUpdateProvider();
-  const setMode = useUpdateProvider();
-  const remove = useDeleteProvider();
+  const kindsQuery = useCredentialKinds();
+  const create = useCreateCredential();
+  const update = useUpdateCredential();
+  const setMode = useUpdateCredential();
+  const remove = useDeleteCredential();
 
   const [formTarget, setFormTarget] = useState<FormTarget>(null);
   const [testTarget, setTestTarget] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [lastTests, setLastTests] = useState<
-    Record<string, TestProviderResponse>
+    Record<string, TestAccountResponse>
   >({});
 
-  const providers = config.data?.providers ?? [];
+  const credentials = config.data?.credentials ?? [];
   const kinds = kindsQuery.data?.kinds ?? [];
-  const kindOf = (p: ProviderPayload) => kinds.find((k) => k.kind === p.kind);
+  const kindOf = (p: CredentialPayload) => kinds.find((k) => k.kind === p.kind);
   const editing =
     formTarget?.mode === "edit"
-      ? providers.find((p) => p.name === formTarget.name)
+      ? credentials.find((p) => p.name === formTarget.name)
       : undefined;
   const formMutation = formTarget?.mode === "edit" ? update : create;
 
@@ -80,26 +80,26 @@ export function ProvidersScreen() {
     setFormTarget(target);
   };
 
-  const save = ({ provider, keepStoredAuth }: ProviderFormResult) => {
+  const save = ({ credential, keepStoredAuth }: AccountFormResult) => {
     const close = { onSuccess: () => setFormTarget(null) };
     if (formTarget?.mode === "edit") {
       update.mutate(
         {
           name: formTarget.name,
-          body: { provider, keep_stored_auth: keepStoredAuth },
+          body: { credential, keep_stored_auth: keepStoredAuth },
         },
         close,
       );
     } else {
-      create.mutate(provider, close);
+      create.mutate(credential, close);
     }
   };
 
-  const changeMode = (p: ProviderPayload, mode: ProviderMode) =>
+  const changeMode = (p: CredentialPayload, mode: CredentialMode) =>
     setMode.mutate({
       name: p.name,
       body: {
-        provider: {
+        credential: {
           ...p,
           auth: p.auth && blankAuth(p.auth),
           mode,
@@ -115,20 +115,20 @@ export function ProvidersScreen() {
   };
 
   const loadError = config.error ?? kindsQuery.error;
-  const testing = providers.find((p) => p.name === testTarget);
+  const testing = credentials.find((p) => p.name === testTarget);
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Providers"
-        description="Upstream accounts the proxy can send requests to. Mode controls whether a provider takes traffic, is only monitored, or is off."
+        title="Credentials"
+        description="Upstream accounts the proxy can send requests to. Mode controls whether a credential takes traffic, is only monitored, or is off."
         actions={
           <Button
             disabled={kinds.length === 0}
             onClick={() => openForm({ mode: "create" })}
           >
             <Plus aria-hidden />
-            Add provider
+            Add credential
           </Button>
         }
       />
@@ -148,15 +148,15 @@ export function ProvidersScreen() {
 
       {config.isPending && !loadError && <PageSkeleton rows={2} />}
 
-      {config.data && providers.length === 0 && (
+      {config.data && credentials.length === 0 && (
         <ListEmpty
           icon={Server}
-          title="No providers yet"
-          description="Add one to start routing requests."
+          title="No credentials yet"
+          description="Add one, then list it as a target of a model."
         />
       )}
 
-      {providers.length > 0 && (
+      {credentials.length > 0 && (
         <Card className="py-0">
           <Table>
             <TableHeader>
@@ -170,10 +170,10 @@ export function ProvidersScreen() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {providers.map((p) => (
-                <ProviderRow
+              {credentials.map((p) => (
+                <AccountRow
                   key={p.name}
-                  provider={p}
+                  credential={p}
                   kind={kindOf(p)}
                   lastTest={lastTests[p.name]}
                   modeBusy={setMode.isPending}
@@ -199,16 +199,16 @@ export function ProvidersScreen() {
           <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
             <DialogHeader>
               <DialogTitle>
-                {editing ? `Edit ${editing.name}` : "Add provider"}
+                {editing ? `Edit ${editing.name}` : "Add credential"}
               </DialogTitle>
               <DialogDescription>
                 Fields follow the selected kind. Changes apply on save.
               </DialogDescription>
             </DialogHeader>
-            <ProviderForm
+            <AccountForm
               key={formTarget.mode === "edit" ? formTarget.name : "new"}
               kinds={kinds}
-              providerNames={providers.map((p) => p.name)}
+              credentialNames={credentials.map((p) => p.name)}
               stored={editing}
               pending={formMutation.isPending}
               error={formMutation.error}
@@ -220,8 +220,8 @@ export function ProvidersScreen() {
       </Dialog>
 
       {testing && (
-        <TestProviderDialog
-          providerName={testing.name}
+        <TestAccountDialog
+          credentialName={testing.name}
           suggestedModel={kindOf(testing)?.suggested_test_model}
           onOpenChange={(open) => !open && setTestTarget(null)}
           onResult={(result) =>
@@ -233,37 +233,38 @@ export function ProvidersScreen() {
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={`Delete provider ${deleteTarget ?? ""}?`}
+        title={`Delete credential ${deleteTarget ?? ""}?`}
         description="The proxy stops using it immediately. This can't be undone."
         confirmLabel="Delete"
         destructive
         pending={remove.isPending}
         error={remove.error}
+        errorTitle="Couldn't delete"
         onConfirm={confirmDelete}
       />
     </div>
   );
 }
 
-const MODE_LABELS: Record<ProviderMode, string> = {
+const MODE_LABELS: Record<CredentialMode, string> = {
   enabled: "Enabled",
   monitor: "Monitor",
   disabled: "Disabled",
 };
 
-type ProviderRowProps = {
-  provider: ProviderPayload;
-  kind: ProviderKindInfo | undefined;
-  lastTest: TestProviderResponse | undefined;
+type AccountRowProps = {
+  credential: CredentialPayload;
+  kind: CredentialKindInfo | undefined;
+  lastTest: TestAccountResponse | undefined;
   modeBusy: boolean;
-  onMode: (mode: ProviderMode) => void;
+  onMode: (mode: CredentialMode) => void;
   onEdit: () => void;
   onTest: () => void;
   onDelete: () => void;
 };
 
-function ProviderRow({
-  provider: p,
+function AccountRow({
+  credential: p,
   kind,
   lastTest,
   modeBusy,
@@ -271,7 +272,7 @@ function ProviderRow({
   onEdit,
   onTest,
   onDelete,
-}: ProviderRowProps) {
+}: AccountRowProps) {
   return (
     <TableRow>
       <TableCell className="font-medium">{p.name}</TableCell>
@@ -281,17 +282,17 @@ function ProviderRow({
           size="sm"
           className="w-32"
           label={`Mode for ${p.name}`}
-          value={providerMode(p)}
+          value={credentialMode(p)}
           disabled={modeBusy}
-          options={PROVIDER_MODES.map((m) => ({
+          options={CREDENTIAL_MODES.map((m) => ({
             value: m,
             label: MODE_LABELS[m],
           }))}
-          onChange={(m) => onMode(m as ProviderMode)}
+          onChange={(m) => onMode(m as CredentialMode)}
         />
       </TableCell>
       <TableCell>
-        <AuthSummary provider={p} />
+        <AuthSummary credential={p} />
       </TableCell>
       <TableCell>
         {lastTest ? (
@@ -309,7 +310,7 @@ function ProviderRow({
             <span className="sr-only">Test {p.name}</span>
           </Button>
           {kind?.login_flow && (
-            <SignInAction provider={p} loginFlow={kind.login_flow} />
+            <SignInAction credential={p} loginFlow={kind.login_flow} />
           )}
           <Button size="sm" variant="ghost" onClick={onEdit}>
             <Pencil aria-hidden />
@@ -325,8 +326,8 @@ function ProviderRow({
   );
 }
 
-function AuthSummary({ provider }: { provider: ProviderPayload }) {
-  const auth = provider.auth ?? { type: "passthrough" as const };
+function AuthSummary({ credential }: { credential: CredentialPayload }) {
+  const auth = credential.auth ?? { type: "passthrough" as const };
   switch (auth.type) {
     case "api_key":
     case "bearer":
@@ -335,7 +336,7 @@ function AuthSummary({ provider }: { provider: ProviderPayload }) {
           <Badge variant="outline">{auth.type}</Badge>
           <SecretField
             value={auth.value}
-            label={`secret for ${provider.name}`}
+            label={`secret for ${credential.name}`}
           />
         </span>
       );

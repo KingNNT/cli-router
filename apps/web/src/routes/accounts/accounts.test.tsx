@@ -7,7 +7,7 @@ import { renderApp } from "@/test/renderApp";
 import { chooseOption, optionTexts } from "@/test/select";
 import {
   ANTHROPIC_STORED_VALUE,
-  anthropicProvider,
+  anthropicCredential,
   config,
   kinds,
   ZAI_STORED_VALUE,
@@ -18,13 +18,13 @@ type ConfigPayload = Schemas["ConfigPayload"];
 
 const baseRoutes: FakeRoutes = {
   "GET /admin/config": () => json<ConfigPayload>(config),
-  "GET /admin/provider-kinds": () =>
-    json<Schemas["ProviderKindsResponse"]>(kinds),
+  "GET /admin/credential-kinds": () =>
+    json<Schemas["CredentialKindsResponse"]>(kinds),
 };
 
-function renderProviders(extra: FakeRoutes = {}) {
+function renderAccounts(extra: FakeRoutes = {}) {
   const user = userEvent.setup();
-  const view = renderApp("/ui/providers", { ...baseRoutes, ...extra });
+  const view = renderApp("/ui/credentials", { ...baseRoutes, ...extra });
   return { user, ...view };
 }
 
@@ -45,9 +45,9 @@ function capture<T>(response: () => Response) {
   return { bodies, handler };
 }
 
-describe("Providers screen", () => {
-  it("lists providers with kind and mode and masks secrets until revealed", async () => {
-    const { user } = renderProviders();
+describe("Credentials screen", () => {
+  it("lists credentials with kind and mode and masks secrets until revealed", async () => {
+    const { user } = renderAccounts();
 
     const anthropic = await rowFor("main-anthropic");
     expect(anthropic.getByText("Anthropic")).toBeInTheDocument();
@@ -73,7 +73,7 @@ describe("Providers screen", () => {
   });
 
   it("does not put the stored secret in the edit form", async () => {
-    const { user } = renderProviders();
+    const { user } = renderAccounts();
     const row = await rowFor("main-anthropic");
     await user.click(row.getByRole("button", { name: "Edit main-anthropic" }));
 
@@ -84,38 +84,43 @@ describe("Providers screen", () => {
   });
 
   it("edit without touching secret sends keep_stored_auth true", async () => {
-    const put = capture<Schemas["ProviderUpdateRequest"]>(() =>
+    const put = capture<Schemas["CredentialUpdateRequest"]>(() =>
       json<ConfigPayload>(config),
     );
-    const { user } = renderProviders({
-      "PUT /admin/providers/main-anthropic": put.handler,
+    const { user } = renderAccounts({
+      "PUT /admin/credentials/main-anthropic": put.handler,
     });
     const row = await rowFor("main-anthropic");
     await user.click(row.getByRole("button", { name: "Edit main-anthropic" }));
     const dialog = within(await screen.findByRole("dialog"));
 
-    await chooseOption(user, dialog.getByLabelText("Thinking level"), "max");
+    await user.type(
+      dialog.getByLabelText("Anthropic base URL"),
+      "https://proxy.example",
+    );
     await user.click(dialog.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(put.bodies).toHaveLength(1));
     const body = put.bodies[0];
     expect(body.keep_stored_auth).toBe(true);
-    expect(body.provider.name).toBe("main-anthropic");
-    expect(body.provider.thinking_level).toBe("max");
-    expect(body.provider.auth).toEqual({ type: "api_key", value: "" });
+    expect(body.credential.name).toBe("main-anthropic");
+    expect(body.credential.anthropic_base_url).toBe("https://proxy.example");
+    expect(body.credential).not.toHaveProperty("thinking_level");
+    expect(body.credential).not.toHaveProperty("model_formats");
+    expect(body.credential.auth).toEqual({ type: "api_key", value: "" });
     expect(JSON.stringify(body)).not.toContain(ANTHROPIC_STORED_VALUE);
-    expect(body.provider.max_concurrent).toBe(4);
+    expect(body.credential.max_concurrent).toBe(4);
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
   });
 
   it("typing a new secret sends keep_stored_auth false with the new value", async () => {
-    const put = capture<Schemas["ProviderUpdateRequest"]>(() =>
+    const put = capture<Schemas["CredentialUpdateRequest"]>(() =>
       json<ConfigPayload>(config),
     );
-    const { user } = renderProviders({
-      "PUT /admin/providers/main-anthropic": put.handler,
+    const { user } = renderAccounts({
+      "PUT /admin/credentials/main-anthropic": put.handler,
     });
     const row = await rowFor("main-anthropic");
     await user.click(row.getByRole("button", { name: "Edit main-anthropic" }));
@@ -126,16 +131,16 @@ describe("Providers screen", () => {
 
     await waitFor(() => expect(put.bodies).toHaveLength(1));
     expect(put.bodies[0].keep_stored_auth).toBe(false);
-    expect(put.bodies[0].provider.auth).toEqual({
+    expect(put.bodies[0].credential.auth).toEqual({
       type: "api_key",
       value: "sk-new-key",
     });
   });
 
   it("switching kind to codex shows only that kind's auth types", async () => {
-    const { user } = renderProviders();
+    const { user } = renderAccounts();
     await user.click(
-      await screen.findByRole("button", { name: "Add provider" }),
+      await screen.findByRole("button", { name: "Add credential" }),
     );
     const dialog = within(await screen.findByRole("dialog"));
 
@@ -156,33 +161,34 @@ describe("Providers screen", () => {
     );
   });
 
-  it("shows kind-specific fields and prefills model formats", async () => {
-    const { user } = renderProviders();
+  it("shows kind-specific fields and no thinking or model-format fields", async () => {
+    const { user } = renderAccounts();
     await user.click(
-      await screen.findByRole("button", { name: "Add provider" }),
+      await screen.findByRole("button", { name: "Add credential" }),
     );
     const dialog = within(await screen.findByRole("dialog"));
 
     await chooseOption(user, dialog.getByLabelText("Kind"), "MiniMax");
     expect(dialog.getByLabelText("Thinking mode")).toBeInTheDocument();
-    expect(
-      await optionTexts(user, dialog.getByLabelText("Thinking level")),
-    ).toEqual(["unset", "off", "adaptive"]);
+    expect(dialog.queryByLabelText("Thinking level")).not.toBeInTheDocument();
 
     await chooseOption(user, dialog.getByLabelText("Kind"), "OpenCode Go");
     expect(dialog.queryByLabelText("Thinking mode")).not.toBeInTheDocument();
-    expect(dialog.getByLabelText("Model formats")).toHaveValue(
-      "minimax-*=anthropic,gpt-*=responses",
+    expect(dialog.queryByLabelText("Model formats")).not.toBeInTheDocument();
+    expect(dialog.getByLabelText("Anthropic base URL")).toHaveValue(
+      "https://opencode.ai/zen/go",
     );
   });
 
-  it("creates a provider with POST after client-side validation", async () => {
-    const post = capture<Schemas["ProviderPayload"]>(() =>
+  it("creates a credential with POST after client-side validation", async () => {
+    const post = capture<Schemas["CredentialPayload"]>(() =>
       json<ConfigPayload>(config),
     );
-    const { user } = renderProviders({ "POST /admin/providers": post.handler });
+    const { user } = renderAccounts({
+      "POST /admin/credentials": post.handler,
+    });
     await user.click(
-      await screen.findByRole("button", { name: "Add provider" }),
+      await screen.findByRole("button", { name: "Add credential" }),
     );
     const dialog = within(await screen.findByRole("dialog"));
 
@@ -221,29 +227,29 @@ describe("Providers screen", () => {
   });
 
   it("server 400 keeps edits and shows message", async () => {
-    const { user } = renderProviders({
-      "PUT /admin/providers/main-anthropic": () =>
-        json<Schemas["ApiError"]>({ error: "bad glob" }, { status: 400 }),
+    const { user } = renderAccounts({
+      "PUT /admin/credentials/main-anthropic": () =>
+        json<Schemas["ApiError"]>({ error: "bad url" }, { status: 400 }),
     });
     const row = await rowFor("main-anthropic");
     await user.click(row.getByRole("button", { name: "Edit main-anthropic" }));
     const dialog = within(await screen.findByRole("dialog"));
 
-    await user.type(dialog.getByLabelText("Model formats"), "[[a=openai");
+    await user.type(dialog.getByLabelText("Anthropic base URL"), "nope");
     await user.click(dialog.getByRole("button", { name: "Save" }));
 
-    expect(await dialog.findByRole("alert")).toHaveTextContent("bad glob");
-    expect(dialog.getByLabelText("Model formats")).toHaveValue("[a=openai");
+    expect(await dialog.findByRole("alert")).toHaveTextContent("bad url");
+    expect(dialog.getByLabelText("Anthropic base URL")).toHaveValue("nope");
   });
 
   it("delete requires confirmation", async () => {
     let deletes = 0;
-    const { user } = renderProviders({
-      "DELETE /admin/providers/zai-coder": () => {
+    const { user } = renderAccounts({
+      "DELETE /admin/credentials/zai-coder": () => {
         deletes += 1;
         return json<ConfigPayload>({
           ...config,
-          providers: [anthropicProvider],
+          credentials: [anthropicCredential],
         });
       },
     });
@@ -251,7 +257,9 @@ describe("Providers screen", () => {
     await user.click(row.getByRole("button", { name: "Delete zai-coder" }));
 
     const confirm = within(await screen.findByRole("alertdialog"));
-    expect(confirm.getByText("Delete provider zai-coder?")).toBeInTheDocument();
+    expect(
+      confirm.getByText("Delete credential zai-coder?"),
+    ).toBeInTheDocument();
     expect(deletes).toBe(0);
     await user.click(confirm.getByRole("button", { name: "Cancel" }));
     expect(deletes).toBe(0);
@@ -266,16 +274,17 @@ describe("Providers screen", () => {
   });
 
   it("shows the server message when a delete is rejected", async () => {
-    const { user } = renderProviders({
-      "DELETE /admin/providers/main-anthropic": () =>
+    const { user } = renderAccounts({
+      "DELETE /admin/credentials/main-anthropic": () =>
         json<Schemas["ErrorEnvelope"]>(
           {
             error: {
-              type: "bad_request",
-              message: "provider 'main-anthropic' is used by routing rule #1",
+              type: "conflict",
+              message:
+                "credential 'main-anthropic' is used by model 'claude-*' target #1, quota rule #1",
             },
           },
-          { status: 400 },
+          { status: 409 },
         ),
     });
     const row = await rowFor("main-anthropic");
@@ -285,17 +294,19 @@ describe("Providers screen", () => {
     const confirm = within(await screen.findByRole("alertdialog"));
     await user.click(confirm.getByRole("button", { name: "Delete" }));
 
-    expect(await confirm.findByRole("alert")).toHaveTextContent(
-      "used by routing rule #1",
+    const alert = await confirm.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't delete");
+    expect(alert).toHaveTextContent(
+      "used by model 'claude-*' target #1, quota rule #1",
     );
   });
 
   it("mode toggle sends PUT with mode", async () => {
-    const put = capture<Schemas["ProviderUpdateRequest"]>(() =>
+    const put = capture<Schemas["CredentialUpdateRequest"]>(() =>
       json<ConfigPayload>(config),
     );
-    const { user } = renderProviders({
-      "PUT /admin/providers/main-anthropic": put.handler,
+    const { user } = renderAccounts({
+      "PUT /admin/credentials/main-anthropic": put.handler,
     });
     const row = await rowFor("main-anthropic");
 
@@ -307,12 +318,15 @@ describe("Providers screen", () => {
 
     await waitFor(() => expect(put.bodies).toHaveLength(1));
     expect(put.bodies[0].keep_stored_auth).toBe(true);
-    expect(put.bodies[0].provider).toMatchObject({
+    expect(put.bodies[0].credential).toMatchObject({
       name: "main-anthropic",
       mode: "disabled",
       enabled: false,
     });
-    expect(put.bodies[0].provider.auth).toEqual({ type: "api_key", value: "" });
+    expect(put.bodies[0].credential.auth).toEqual({
+      type: "api_key",
+      value: "",
+    });
     expect(JSON.stringify(put.bodies[0])).not.toContain(ANTHROPIC_STORED_VALUE);
   });
 
@@ -325,8 +339,8 @@ describe("Providers screen", () => {
         error: '{"type":"error","error":{"message":"invalid x-api-key"}}',
       }),
     );
-    const { user } = renderProviders({
-      "POST /admin/providers/main-anthropic/test": post.handler,
+    const { user } = renderAccounts({
+      "POST /admin/credentials/main-anthropic/test": post.handler,
     });
     const row = await rowFor("main-anthropic");
     await user.click(row.getByRole("button", { name: "Test main-anthropic" }));
@@ -345,11 +359,11 @@ describe("Providers screen", () => {
   });
 
   it("kind change while editing requires a new secret and sends keep_stored_auth false", async () => {
-    const put = capture<Schemas["ProviderUpdateRequest"]>(() =>
+    const put = capture<Schemas["CredentialUpdateRequest"]>(() =>
       json<ConfigPayload>(config),
     );
-    const { user } = renderProviders({
-      "PUT /admin/providers/zai-coder": put.handler,
+    const { user } = renderAccounts({
+      "PUT /admin/credentials/zai-coder": put.handler,
     });
     const row = await rowFor("zai-coder");
     await user.click(row.getByRole("button", { name: "Edit zai-coder" }));
@@ -377,22 +391,22 @@ describe("Providers screen", () => {
 
     await waitFor(() => expect(put.bodies).toHaveLength(1));
     expect(put.bodies[0].keep_stored_auth).toBe(false);
-    expect(put.bodies[0].provider).toMatchObject({
+    expect(put.bodies[0].credential).toMatchObject({
       kind: "minimax",
       auth: { type: "bearer", value: "mm-token" },
     });
   });
 
   it("flags a stored kind this proxy doesn't know and blocks saving", async () => {
-    const legacy: Schemas["ProviderPayload"] = {
+    const legacy: Schemas["CredentialPayload"] = {
       name: "old-one",
       kind: "retired_kind",
       mode: "enabled",
       auth: { type: "passthrough" },
     };
-    const { user } = renderProviders({
+    const { user } = renderAccounts({
       "GET /admin/config": () =>
-        json<ConfigPayload>({ ...config, providers: [legacy] }),
+        json<ConfigPayload>({ ...config, credentials: [legacy] }),
     });
     const row = await rowFor("old-one");
     await user.click(row.getByRole("button", { name: "Edit old-one" }));

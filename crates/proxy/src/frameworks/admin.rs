@@ -9,18 +9,18 @@ use crate::application::errors::ProxyError;
 use crate::application::use_cases::admin::ConfigPatch;
 use crate::application::use_cases::{
     CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetAccountUsage, GetConfig,
-    GetProviderKinds, GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, PatchConfig,
-    StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestProvider, UpdateConfig,
+    GetCredentialKinds, GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, PatchConfig,
+    StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestCredential, UpdateConfig,
 };
 use axum::extract::{FromRef, Path, Query, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use proxy_admin_api::{
     AccountUsageResponse, ApiError, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload,
-    ErrorEnvelope, ModelsSectionPayload, ProviderKindsResponse, ProviderPayload,
-    ProviderUpdateRequest, QuotaSectionPayload, QuotaStatusListDto, RecentRequestsResponse,
-    RoutingSectionPayload, SettingsPayload, StartOAuthRequest, StartOAuthResponse, StatusResponse,
-    TestProviderRequest, TestProviderResponse, UsageSummaryResponse,
+    CredentialKindsResponse, CredentialPayload, CredentialUpdateRequest, ErrorEnvelope,
+    ModelsSectionPayload, QuotaSectionPayload, QuotaStatusListDto, RecentRequestsResponse,
+    SettingsPayload, StartOAuthRequest, StartOAuthResponse, StatusResponse, TestProviderRequest,
+    TestProviderResponse, UsageSummaryResponse,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -32,8 +32,8 @@ pub struct AdminState {
     pub get_recent: Arc<GetRecentRequests>,
     pub update_config: Arc<UpdateConfig>,
     pub patch_config: Arc<PatchConfig>,
-    pub get_provider_kinds: Arc<GetProviderKinds>,
-    pub test_provider: Arc<TestProvider>,
+    pub get_credential_kinds: Arc<GetCredentialKinds>,
+    pub test_credential: Arc<TestCredential>,
     pub start_oauth: Arc<StartAnthropicOAuth>,
     pub complete_oauth: Arc<CompleteAnthropicOAuth>,
     pub start_openai_oauth: Arc<StartOpenAiOAuth>,
@@ -67,13 +67,12 @@ pub fn build_admin_router(state: AdminState) -> Router {
             "/admin/config",
             get(get_config_handler).put(update_config_handler),
         )
-        .route("/admin/provider-kinds", get(provider_kinds_handler))
-        .route("/admin/providers", post(create_provider_handler))
+        .route("/admin/credential-kinds", get(credential_kinds_handler))
+        .route("/admin/credentials", post(create_credential_handler))
         .route(
-            "/admin/providers/:name",
-            put(update_provider_handler).delete(delete_provider_handler),
+            "/admin/credentials/:name",
+            put(update_credential_handler).delete(delete_credential_handler),
         )
-        .route("/admin/routing", put(update_routing_handler))
         .route("/admin/quota", put(update_quota_handler))
         .route("/admin/models", put(update_models_handler))
         .route("/admin/settings", put(update_settings_handler))
@@ -81,7 +80,10 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/admin/usage/summary", get(usage_summary_handler))
         .route("/admin/account/usage", get(account_usage_handler))
         .route("/admin/quota/status", get(quota_status_handler))
-        .route("/admin/providers/:name/test", post(test_provider_handler))
+        .route(
+            "/admin/credentials/:name/test",
+            post(test_credential_handler),
+        )
         .route("/admin/oauth/anthropic/start", post(oauth_start_handler))
         .route(
             "/admin/oauth/anthropic/complete",
@@ -121,14 +123,14 @@ async fn status_handler(State(s): State<AdminState>) -> Result<Json<StatusRespon
 
 #[utoipa::path(
     get,
-    path = "/admin/provider-kinds",
+    path = "/admin/credential-kinds",
     responses(
-        (status = 200, description = "Per-kind metadata for building provider forms", body = ProviderKindsResponse),
+        (status = 200, description = "Per-kind metadata for building credential forms", body = CredentialKindsResponse),
     ),
     tag = "Admin"
 )]
-async fn provider_kinds_handler(State(s): State<AdminState>) -> Json<ProviderKindsResponse> {
-    Json(s.get_provider_kinds.execute())
+async fn credential_kinds_handler(State(s): State<AdminState>) -> Json<CredentialKindsResponse> {
+    Json(s.get_credential_kinds.execute())
 }
 
 #[utoipa::path(
@@ -167,79 +169,66 @@ async fn update_config_handler(
 
 #[utoipa::path(
     post,
-    path = "/admin/providers",
-    request_body = ProviderPayload,
+    path = "/admin/credentials",
+    request_body = CredentialPayload,
     responses(
-        (status = 200, description = "Provider created, returns new config", body = ConfigPayload),
+        (status = 200, description = "Credential created, returns new config", body = ConfigPayload),
         (status = 400, description = "Rejected change", body = ErrorEnvelope),
+        (status = 409, description = "A credential with this name already exists", body = ErrorEnvelope),
     ),
-    tag = "Admin"
+    tag = "Credentials"
 )]
-async fn create_provider_handler(
+async fn create_credential_handler(
     State(s): State<AdminState>,
-    Json(req): Json<ProviderPayload>,
+    Json(req): Json<CredentialPayload>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
     Ok(Json(
-        s.patch_config.execute(ConfigPatch::CreateProvider(req))?,
+        s.patch_config.execute(ConfigPatch::CreateCredential(req))?,
     ))
 }
 
 #[utoipa::path(
     put,
-    path = "/admin/providers/{name}",
-    params(("name" = String, Path, description = "Provider name")),
-    request_body = ProviderUpdateRequest,
+    path = "/admin/credentials/{name}",
+    params(("name" = String, Path, description = "Credential name")),
+    request_body = CredentialUpdateRequest,
     responses(
-        (status = 200, description = "Provider updated, returns new config", body = ConfigPayload),
+        (status = 200, description = "Credential updated, returns new config", body = ConfigPayload),
         (status = 400, description = "Rejected change", body = ErrorEnvelope),
+        (status = 409, description = "Rename onto an existing name, or of a credential that model targets or quota rules name", body = ErrorEnvelope),
     ),
-    tag = "Admin"
+    tag = "Credentials"
 )]
-async fn update_provider_handler(
+async fn update_credential_handler(
     State(s): State<AdminState>,
     Path(name): Path<String>,
-    Json(req): Json<ProviderUpdateRequest>,
+    Json(req): Json<CredentialUpdateRequest>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
     Ok(Json(
         s.patch_config
-            .execute(ConfigPatch::UpdateProvider { name, req })?,
+            .execute(ConfigPatch::UpdateCredential { name, req })?,
     ))
 }
 
 #[utoipa::path(
     delete,
-    path = "/admin/providers/{name}",
-    params(("name" = String, Path, description = "Provider name")),
+    path = "/admin/credentials/{name}",
+    params(("name" = String, Path, description = "Credential name")),
     responses(
-        (status = 200, description = "Provider deleted, returns new config", body = ConfigPayload),
+        (status = 200, description = "Credential deleted, returns new config", body = ConfigPayload),
         (status = 400, description = "Rejected change", body = ErrorEnvelope),
+        (status = 409, description = "Credential still named by model targets or quota rules", body = ErrorEnvelope),
     ),
-    tag = "Admin"
+    tag = "Credentials"
 )]
-async fn delete_provider_handler(
+async fn delete_credential_handler(
     State(s): State<AdminState>,
     Path(name): Path<String>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
     Ok(Json(
-        s.patch_config.execute(ConfigPatch::DeleteProvider(name))?,
+        s.patch_config
+            .execute(ConfigPatch::DeleteCredential(name))?,
     ))
-}
-
-#[utoipa::path(
-    put,
-    path = "/admin/routing",
-    request_body = RoutingSectionPayload,
-    responses(
-        (status = 200, description = "Routing updated, returns new config", body = ConfigPayload),
-        (status = 400, description = "Rejected change", body = ErrorEnvelope),
-    ),
-    tag = "Admin"
-)]
-async fn update_routing_handler(
-    State(s): State<AdminState>,
-    Json(req): Json<RoutingSectionPayload>,
-) -> Result<Json<ConfigPayload>, ProxyError> {
-    Ok(Json(s.patch_config.execute(ConfigPatch::Routing(req))?))
 }
 
 #[utoipa::path(
@@ -285,7 +274,7 @@ async fn metrics_handler(State(s): State<AdminState>) -> axum::response::Respons
     path = "/admin/models",
     request_body = ModelsSectionPayload,
     responses(
-        (status = 200, description = "Model aliases updated, returns new config", body = ConfigPayload),
+        (status = 200, description = "Model list replaced, returns new config", body = ConfigPayload),
         (status = 400, description = "Rejected change", body = ErrorEnvelope),
     ),
     tag = "Admin"
@@ -368,22 +357,22 @@ async fn usage_summary_handler(
 
 #[utoipa::path(
     post,
-    path = "/admin/providers/{name}/test",
+    path = "/admin/credentials/{name}/test",
     params(
-        ("name" = String, Path, description = "Provider name"),
+        ("name" = String, Path, description = "Credential name"),
     ),
     request_body = TestProviderRequest,
     responses(
-        (status = 200, description = "Provider test result", body = TestProviderResponse),
+        (status = 200, description = "Credential test result", body = TestProviderResponse),
     ),
-    tag = "Providers"
+    tag = "Credentials"
 )]
-async fn test_provider_handler(
+async fn test_credential_handler(
     State(s): State<AdminState>,
     Path(name): Path<String>,
     Json(req): Json<TestProviderRequest>,
 ) -> Json<TestProviderResponse> {
-    Json(s.test_provider.execute(&name, &req.model).await)
+    Json(s.test_credential.execute(&name, &req.model).await)
 }
 
 #[utoipa::path(

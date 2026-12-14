@@ -3,12 +3,12 @@ import { useState } from "react";
 import { SecretField } from "@/components/SecretField";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Field, type SectionProps, SelectField } from "./fields";
 import {
   type AuthPayload,
   OAUTH_AUTH_TYPES,
   SECRET_AUTH_TYPES,
-} from "./providerModel";
+} from "./accountModel";
+import { Field, type SectionProps, SelectField } from "./fields";
 
 const AUTH_LABELS: Record<string, string> = {
   passthrough: "Passthrough (client's own credentials)",
@@ -20,7 +20,7 @@ const AUTH_LABELS: Record<string, string> = {
 };
 
 type AuthSectionProps = SectionProps & {
-  /** Auth currently stored on the provider being edited. */
+  /** Auth currently stored on the credential being edited. */
   storedAuth?: AuthPayload;
 };
 

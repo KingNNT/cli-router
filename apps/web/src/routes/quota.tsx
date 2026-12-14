@@ -1,13 +1,13 @@
 import { Gauge, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useConfig, useUpdateQuota } from "@/api/queries";
+import { CredentialPicker } from "@/components/CredentialPicker";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { ListEmpty } from "@/components/ListEmpty";
 import { notifySaved, notifySaveFailed } from "@/components/notify";
 import { OptionSelect } from "@/components/OptionSelect";
 import { PageHeader } from "@/components/PageHeader";
 import { PageSkeleton } from "@/components/PageSkeleton";
-import { ProviderSelect } from "@/components/ProviderSelect";
 import { SaveBar } from "@/components/SaveBar";
 import { UnsavedGuard } from "@/components/UnsavedGuard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -42,7 +42,7 @@ export function QuotaScreen() {
     revealErrors,
     saved,
   } = useSectionDraft(server, (d) => JSON.stringify(section(d)), update);
-  const providers = (config.data?.providers ?? []).map((p) => p.name);
+  const credentials = (config.data?.credentials ?? []).map((p) => p.name);
   const errors = rules?.map(validateQuota) ?? [];
 
   const editRule = (index: number, patch: Partial<QuotaDraft>) =>
@@ -70,11 +70,11 @@ export function QuotaScreen() {
       <UnsavedGuard dirty={dirty} />
       <PageHeader
         title="Quota"
-        description="Cap how much each provider is used per time window. Leave a limit empty for unlimited."
+        description="Cap how much each credential is used per time window. Leave a limit empty for unlimited."
         actions={
           rules && (
             <Button
-              onClick={() => edit([...rules, newQuota(providers[0] ?? "")])}
+              onClick={() => edit([...rules, newQuota(credentials[0] ?? "")])}
             >
               <Plus aria-hidden />
               Add quota rule
@@ -103,7 +103,7 @@ export function QuotaScreen() {
         <ListEmpty
           icon={Gauge}
           title="No quota rules yet"
-          description="Add one to cap a provider's usage."
+          description="Add one to cap a credential's usage."
         />
       )}
       {rules && rules.length > 0 && (
@@ -113,7 +113,7 @@ export function QuotaScreen() {
               key={rule.key}
               rule={rule}
               index={i}
-              providers={providers}
+              credentials={credentials}
               error={showErrors ? errors[i] : undefined}
               onChange={(patch) => editRule(i, patch)}
               onDelete={() => edit(rules.filter((_, j) => j !== i))}
@@ -135,7 +135,7 @@ export function QuotaScreen() {
 type QuotaRowProps = {
   rule: QuotaDraft;
   index: number;
-  providers: readonly string[];
+  credentials: readonly string[];
   error: string | undefined;
   onChange: (patch: Partial<QuotaDraft>) => void;
   onDelete: () => void;
@@ -144,7 +144,7 @@ type QuotaRowProps = {
 function QuotaRow({
   rule,
   index,
-  providers,
+  credentials,
   error,
   onChange,
   onDelete,
@@ -165,10 +165,10 @@ function QuotaRow({
   return (
     <li className="space-y-3 rounded-xl border bg-card p-4 text-card-foreground">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto_auto_auto]">
-        <ProviderSelect
-          label={`Provider, rule ${n}`}
+        <CredentialPicker
+          label={`Credential, rule ${n}`}
           value={rule.provider}
-          providers={providers}
+          credentials={credentials}
           onChange={(provider) => onChange({ provider })}
         />
         <OptionSelect

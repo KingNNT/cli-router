@@ -100,46 +100,33 @@ fn default_warn_pct() -> u8 {
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ConfigPayload {
     pub port: u16,
+    /// Upstream accounts and keys, in list order.
     #[serde(default)]
-    pub providers: Vec<ProviderPayload>,
+    pub credentials: Vec<CredentialPayload>,
+    /// Model names clients can request, in resolution order for wildcards.
     #[serde(default)]
-    pub routing: Vec<RoutingRulePayload>,
+    pub models: Vec<ModelEntryPayload>,
     #[serde(default)]
     pub quota: Vec<QuotaPayload>,
     #[serde(default)]
     pub affinity: AffinityPayload,
+    /// Retries and per-attempt timeout for upstream calls.
+    #[serde(default)]
+    pub router: RouterSettingsPayload,
     #[serde(default)]
     pub proxy_db: Option<String>,
     #[serde(default)]
     pub pricing_db: Option<String>,
-    /// Model aliases, in lookup order. Absent (`null`) on a write keeps the
-    /// current aliases, so a client that predates the field cannot wipe them.
-    #[serde(default)]
-    pub models: Option<Vec<ModelAliasPayload>>,
-    /// Retry/timeout settings. Absent on a write keeps the current ones.
-    #[serde(default)]
-    pub router: Option<RouterSettingsPayload>,
 }
 
-/// Body of a single-provider update. With `keep_stored_auth`, the server keeps
-/// the auth it currently holds and ignores `provider.auth`, so a stale client
-/// copy can't overwrite tokens refreshed in the background.
+/// Body of a single-credential update. With `keep_stored_auth`, the server
+/// keeps the auth it currently holds and ignores `credential.auth`, so a stale
+/// client copy can't overwrite tokens refreshed in the background.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct ProviderUpdateRequest {
-    pub provider: ProviderPayload,
+pub struct CredentialUpdateRequest {
+    pub credential: CredentialPayload,
     #[serde(default)]
     pub keep_stored_auth: bool,
-}
-
-/// Routing section of the config: rules, affinity and router settings.
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct RoutingSectionPayload {
-    pub routing: Vec<RoutingRulePayload>,
-    #[serde(default)]
-    pub affinity: AffinityPayload,
-    /// Retry/timeout settings; absent keeps the current ones.
-    #[serde(default)]
-    pub router: Option<RouterSettingsPayload>,
 }
 
 /// Retries for transient upstream failures and a per-attempt timeout.
@@ -160,7 +147,8 @@ pub struct QuotaSectionPayload {
     pub quota: Vec<QuotaPayload>,
 }
 
-/// Daemon-level settings. A `None` path keeps the current value.
+/// Daemon-level settings (`PUT /admin/settings`). A `None` path, affinity or
+/// router keeps the current value.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SettingsPayload {
     pub port: u16,
@@ -168,21 +156,25 @@ pub struct SettingsPayload {
     pub proxy_db: Option<String>,
     #[serde(default)]
     pub pricing_db: Option<String>,
+    #[serde(default)]
+    pub affinity: Option<AffinityPayload>,
+    #[serde(default)]
+    pub router: Option<RouterSettingsPayload>,
 }
 
-// ---- Provider kinds ----
+// ---- Credential kinds ----
 
-/// `GET /admin/provider-kinds` — one entry per provider kind, in the proxy's
-/// declaration order. Clients render the provider form from this instead of
-/// keeping their own per-kind rules.
+/// `GET /admin/credential-kinds` — one entry per credential kind, in the
+/// proxy's declaration order. Clients render the credential form from this
+/// instead of keeping their own per-kind rules.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct ProviderKindsResponse {
-    pub kinds: Vec<ProviderKindInfo>,
+pub struct CredentialKindsResponse {
+    pub kinds: Vec<CredentialKindInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct ProviderKindInfo {
-    /// Wire value for `ProviderPayload.kind`.
+pub struct CredentialKindInfo {
+    /// Wire value for `CredentialPayload.kind`.
     pub kind: String,
     /// Human-readable name.
     pub label: String,
@@ -190,15 +182,16 @@ pub struct ProviderKindInfo {
     pub default_openai_base_url: Option<String>,
     /// `AuthPayload` `type` tags this kind accepts.
     pub auth_types: Vec<String>,
-    /// `ProviderPayload.thinking_level` values this kind offers, besides
-    /// `unset` (always valid).
+    /// `ModelTargetPayload.thinking_level` values a target on this kind may
+    /// use, besides `unset` (always valid).
     pub thinking_levels: Vec<String>,
     pub supports_thinking_mode: bool,
     pub supports_format_mode: bool,
     pub supports_sanitize_empty_tools: bool,
-    /// Prefill for `ProviderPayload.model_formats` on a new provider.
-    pub preset_model_formats: Option<String>,
-    /// Default model for the provider connectivity test.
+    /// Model entries a client may offer when adding models for a credential
+    /// of this kind. Seeds only; the stored model list is what routes.
+    pub suggested_models: Vec<SuggestedModel>,
+    /// Default model for the credential connectivity test.
     pub suggested_test_model: Option<String>,
     /// Interactive sign-in flow the admin API offers for this kind:
     /// `anthropic_oauth` (`/admin/oauth/anthropic/*`), `openai_oauth`
@@ -206,18 +199,26 @@ pub struct ProviderKindInfo {
     pub login_flow: Option<String>,
 }
 
+/// A model name (exact or wildcard) and the wire format its target forces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SuggestedModel {
+    pub name: String,
+    /// `anthropic` | `openai` | `responses`.
+    pub format: String,
+}
+
+/// One upstream account or key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct ProviderPayload {
+pub struct CredentialPayload {
     pub name: String,
     pub kind: String,
-    /// How far this provider participates: `enabled` | `monitor` | `disabled`.
-    /// `monitor` keeps reporting account usage while never being routed to.
-    /// Absent means the daemon falls back to `enabled` below, so a client that
-    /// predates this field still turns providers off the way it always did.
+    /// How far this credential participates: `enabled` | `monitor` |
+    /// `disabled`. `monitor` keeps reporting account usage while never being
+    /// routed to. Absent means the daemon falls back to `enabled` below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// Legacy two-state flag, kept for clients that predate `mode`. The daemon
-    /// writes it as `mode != disabled` and only reads it when `mode` is absent.
+    /// Two-state flag. The daemon writes it as `mode == enabled` and only
+    /// reads it when `mode` is absent.
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -226,30 +227,20 @@ pub struct ProviderPayload {
     pub anthropic_base_url: Option<String>,
     #[serde(default)]
     pub openai_base_url: Option<String>,
+    /// MiniMax: `split_only` (default) or `strip_all`.
     #[serde(default)]
     pub thinking_mode: Option<String>,
-    /// Thinking level for this provider, from the kind's offered list:
-    /// `unset` | `off` | `minimal` | `low` | `medium` | `high` | `xhigh` |
-    /// `max` | `adaptive`. Absent or empty means `unset`.
-    #[serde(default)]
-    pub thinking_level: Option<String>,
-    /// When true the level overrides a value the client sent; when false it
-    /// only fills in what the client omitted.
-    #[serde(default)]
-    pub thinking_force: Option<bool>,
     /// Which configured endpoint(s) the proxy may use: `both` (default),
     /// `anthropic`, or `openai`. Pinning one format makes the proxy translate
     /// clients that speak the other.
     #[serde(default)]
     pub format_mode: Option<String>,
+    /// Max in-flight requests through this credential, shared by every model
+    /// target naming it.
     #[serde(default)]
     pub max_concurrent: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sanitize_empty_tools: Option<bool>,
-    /// Per-model wire-format overrides, `glob=format` pairs joined by commas
-    /// (`format` is `anthropic`, `openai` or `responses`). First match wins.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_formats: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, utoipa::ToSchema)]
@@ -287,45 +278,41 @@ pub enum RoutingStrategyPayload {
     RoundRobin,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct RoutingRulePayload {
-    pub r#match: MatchPayload,
-    pub provider: String,
-    #[serde(default)]
-    pub fallback: Vec<String>,
-    #[serde(default)]
-    pub strategy: RoutingStrategyPayload,
-    #[serde(default)]
-    pub priority: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct MatchPayload {
-    #[serde(default)]
-    pub model: Option<String>,
-}
-
-/// A model alias: clients request `name`, the router serves it from
-/// `targets` using `strategy` (failover in order, or round-robin).
+/// A model name clients can request (exact, or a glob such as `minimax-*`),
+/// served from `targets` using `strategy` (failover in order, or round-robin).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
-pub struct ModelAliasPayload {
+pub struct ModelEntryPayload {
     pub name: String,
     #[serde(default)]
     pub strategy: RoutingStrategyPayload,
     pub targets: Vec<ModelTargetPayload>,
 }
 
-/// One target of a model alias: the provider and the model sent to it.
+/// One target of a model entry: the credential, the upstream model sent to
+/// it, and how that model is driven.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub struct ModelTargetPayload {
-    pub provider: String,
+    pub credential: String,
+    /// Upstream model name. `*` passes the client's requested name through.
     pub model: String,
+    /// One of the credential kind's `thinking_levels`, or `unset`. Absent or
+    /// empty means `unset`.
+    #[serde(default)]
+    pub thinking_level: Option<String>,
+    /// When true the level overrides a value the client sent; when false it
+    /// only fills in what the client omitted.
+    #[serde(default)]
+    pub thinking_force: bool,
+    /// Forces the wire format: `anthropic` | `openai` | `responses`. Absent
+    /// lets the credential's URLs and `format_mode` decide.
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
-/// Model aliases section of the config (`PUT /admin/models`).
+/// The model list (`PUT /admin/models` replaces it whole).
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ModelsSectionPayload {
-    pub models: Vec<ModelAliasPayload>,
+    pub models: Vec<ModelEntryPayload>,
 }
 
 /// `GET /admin/requests/recent?limit=N&offset=M`
@@ -353,23 +340,22 @@ pub struct RecentRequestItem {
     /// `None` when the request was a passthrough (no translation).
     #[serde(default)]
     pub translation_direction: Option<String>,
-    /// Model actually sent upstream when it differs from `model` (aliases,
-    /// `provider/model` namespaces). `None` for rows recorded before it was
+    /// Model actually sent upstream when it differs from `model` (virtual model names,
+    /// `credential/model` namespaces). `None` for rows recorded before it was
     /// tracked.
     #[serde(default)]
     pub upstream_model: Option<String>,
 }
 
-/// `POST /admin/providers/:name/test` request body.
+/// `POST /admin/credentials/:name/test` request body.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TestProviderRequest {
-    /// Model id to ping with. The TUI reads this from the provider config
-    /// (e.g. `"claude-3-5-haiku-latest"` for an Anthropic provider, `"glm-4.5-air"`
-    /// for Z.ai). Server returns 400 if missing.
+    /// Upstream model id to ping with (e.g. `"claude-3-5-haiku-latest"` for an
+    /// Anthropic credential, `"glm-4.5-air"` for Z.ai).
     pub model: String,
 }
 
-/// `POST /admin/providers/:name/test`
+/// `POST /admin/credentials/:name/test`
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct TestProviderResponse {
     pub success: bool,
@@ -401,11 +387,11 @@ pub struct ApiError {
 
 // ---- OAuth (Anthropic, paste flow) ----
 
-/// `POST /admin/oauth/anthropic/start` request body — names the provider
+/// `POST /admin/oauth/anthropic/start` request body — names the credential
 /// whose auth will be replaced once the flow completes.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct StartOAuthRequest {
-    pub provider_name: String,
+    pub credential_name: String,
 }
 
 /// `POST /admin/oauth/anthropic/start` response.
@@ -429,7 +415,7 @@ pub struct CompleteOAuthRequest {
     pub state_id: String,
     /// The `code` value from the redirect URL (everything before `#`).
     pub code: String,
-    pub provider_name: String,
+    pub credential_name: String,
 }
 
 /// `POST /admin/oauth/anthropic/complete` response.
@@ -437,7 +423,7 @@ pub struct CompleteOAuthRequest {
 pub struct CompleteOAuthResponse {
     pub success: bool,
     pub error: Option<String>,
-    /// Updated config snapshot if `success` — the named provider now has
+    /// Updated config snapshot if `success` — the named credential now has
     /// `auth = bearer` with the access token from Anthropic.
     pub config: Option<ConfigPayload>,
     /// Device-code flow only: the user has not approved yet. The login is
@@ -749,7 +735,7 @@ mod config_payload_tests {
     fn config_payload_round_trips_through_json() {
         let payload = ConfigPayload {
             port: 8787,
-            providers: vec![ProviderPayload {
+            credentials: vec![CredentialPayload {
                 name: "anthropic".into(),
                 kind: "anthropic".into(),
                 mode: None,
@@ -758,14 +744,21 @@ mod config_payload_tests {
                 anthropic_base_url: None,
                 openai_base_url: None,
                 thinking_mode: None,
-                thinking_level: Some("high".into()),
-                thinking_force: Some(true),
                 format_mode: None,
                 max_concurrent: None,
                 sanitize_empty_tools: None,
-                model_formats: None,
             }],
-            routing: vec![],
+            models: vec![ModelEntryPayload {
+                name: "smart".into(),
+                strategy: RoutingStrategyPayload::RoundRobin,
+                targets: vec![ModelTargetPayload {
+                    credential: "anthropic".into(),
+                    model: "claude-sonnet-4".into(),
+                    thinking_level: Some("high".into()),
+                    thinking_force: true,
+                    format: Some("anthropic".into()),
+                }],
+            }],
             quota: vec![QuotaPayload {
                 provider: "zai".into(),
                 window: "rolling:1h".into(),
@@ -778,17 +771,19 @@ mod config_payload_tests {
                 enabled: true,
                 headers: vec!["x-session-id".into()],
             },
+            router: RouterSettingsPayload {
+                num_retries: 2,
+                request_timeout_secs: Some(30),
+            },
             proxy_db: None,
             pricing_db: None,
-            models: None,
-            router: None,
         };
         let json_str = serde_json::to_string(&payload).unwrap();
         let parsed: ConfigPayload = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed.port, 8787);
-        assert_eq!(parsed.providers.len(), 1);
-        assert_eq!(parsed.providers[0].thinking_level.as_deref(), Some("high"));
-        assert_eq!(parsed.providers[0].thinking_force, Some(true));
+        assert_eq!(parsed.credentials, payload.credentials);
+        assert_eq!(parsed.models, payload.models);
+        assert_eq!(parsed.router, payload.router);
         assert_eq!(parsed.quota.len(), 1);
         assert_eq!(parsed.quota[0].provider, "zai");
         assert!(parsed.affinity.enabled);
@@ -798,37 +793,42 @@ mod config_payload_tests {
     fn config_payload_defaults_when_empty_json() {
         let json_str = r#"{"port":8787}"#;
         let parsed: ConfigPayload = serde_json::from_str(json_str).unwrap();
-        assert!(parsed.providers.is_empty());
-        assert!(parsed.routing.is_empty());
+        assert!(parsed.credentials.is_empty());
+        assert!(parsed.models.is_empty());
         assert!(parsed.quota.is_empty());
         assert!(parsed.affinity.enabled);
+        assert_eq!(parsed.router, RouterSettingsPayload::default());
     }
 
     #[test]
-    fn provider_payload_defaults_enabled_to_true() {
+    fn model_target_payload_defaults_optional_fields() {
+        let json = r#"{"credential":"zai","model":"*"}"#;
+        let target: ModelTargetPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(target.thinking_level, None);
+        assert!(!target.thinking_force);
+        assert_eq!(target.format, None);
+    }
+
+    #[test]
+    fn credential_payload_defaults_enabled_to_true() {
         let json = r#"{"name":"anthropic","kind":"anthropic","auth":{"type":"passthrough"}}"#;
-        let payload: ProviderPayload = serde_json::from_str(json).unwrap();
+        let payload: CredentialPayload = serde_json::from_str(json).unwrap();
         assert!(payload.enabled);
     }
 
     #[test]
-    fn provider_payload_deserializes_enabled_false() {
-        let json = r#"{"name":"anthropic","kind":"anthropic","auth":{"type":"passthrough"},"enabled":false}"#;
-        let payload: ProviderPayload = serde_json::from_str(json).unwrap();
-        assert!(!payload.enabled);
-    }
-
-    #[test]
-    fn provider_payload_carries_mode() {
+    fn credential_payload_carries_mode() {
         let json = r#"{"name":"zai","kind":"zai","mode":"monitor"}"#;
-        let payload: ProviderPayload = serde_json::from_str(json).unwrap();
+        let payload: CredentialPayload = serde_json::from_str(json).unwrap();
         assert_eq!(payload.mode.as_deref(), Some("monitor"));
     }
 
     #[test]
-    fn provider_payload_without_mode_leaves_it_absent() {
-        let json = r#"{"name":"zai","kind":"zai"}"#;
-        let payload: ProviderPayload = serde_json::from_str(json).unwrap();
-        assert_eq!(payload.mode, None);
+    fn oauth_requests_name_the_credential() {
+        let json = serde_json::to_value(StartOAuthRequest {
+            credential_name: "claude".into(),
+        })
+        .unwrap();
+        assert_eq!(json, serde_json::json!({"credential_name": "claude"}));
     }
 }

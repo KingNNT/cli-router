@@ -40,6 +40,10 @@ if [ ! -f "$PROD_DB" ]; then
     echo "warning: no prod DB at $PROD_DB — a fresh one will be created." >&2
 fi
 
+# Create bind-mount sources first: Docker would create missing ones as root,
+# and the container (running as HOST_UID) could then not write them.
+mkdir -p "$HOME/.local/share/cli-router" "$HOME/.codex"
+
 docker compose up -d --build --wait
 
 if [ -n "${HOST_MACHINE_CADDY_PORT:-}" ] && [ "${HOST_MACHINE_CADDY_PORT:-}" != "false" ]; then
