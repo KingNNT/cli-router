@@ -95,19 +95,26 @@ export function AccountsScreen() {
     }
   };
 
-  const changeMode = (p: CredentialPayload, mode: CredentialMode) =>
+  // The toggle resends the whole credential, so base it on a fresh read:
+  // the copy on screen may predate edits made in another tab or the TUI.
+  const changeMode = async (p: CredentialPayload, mode: CredentialMode) => {
+    const latest =
+      (await config.refetch()).data?.credentials?.find(
+        (c) => c.name === p.name,
+      ) ?? p;
     setMode.mutate({
       name: p.name,
       body: {
         credential: {
-          ...p,
-          auth: p.auth && blankAuth(p.auth),
+          ...latest,
+          auth: latest.auth && blankAuth(latest.auth),
           mode,
           enabled: mode !== "disabled",
         },
         keep_stored_auth: true,
       },
     });
+  };
 
   const confirmDelete = () => {
     if (deleteTarget === null) return;
