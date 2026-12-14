@@ -108,7 +108,7 @@ fn migration_keeps_prod_shaped_config() {
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 19);
     for legacy in ["providers", "routing_rules", "model_aliases"] {
         assert!(!table_exists(&conn, legacy), "{legacy} dropped");
     }
@@ -248,7 +248,7 @@ fn v18_is_a_noop_once_the_legacy_tables_are_gone() {
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 19);
 }
 
 #[test]

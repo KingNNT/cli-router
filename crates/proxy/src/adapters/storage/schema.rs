@@ -23,6 +23,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (16, MIGRATION_V16),
     (17, MIGRATION_V17),
     (18, MIGRATION_V18),
+    (19, MIGRATION_V19),
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -310,6 +311,15 @@ const MIGRATION_V18: &str = r#"
 DROP TABLE IF EXISTS providers;
 DROP TABLE IF EXISTS routing_rules;
 DROP TABLE IF EXISTS model_aliases;
+"#;
+
+/// Settings for the muse.ai video bridge (tokens, job timeout). Kept out of
+/// `settings`, which `DbConfigRepository::save` rewrites wholesale.
+const MIGRATION_V19: &str = r#"
+CREATE TABLE IF NOT EXISTS muse_bridge (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 "#;
 
 pub fn ensure_current(conn: &Connection) -> Result<(), Error> {

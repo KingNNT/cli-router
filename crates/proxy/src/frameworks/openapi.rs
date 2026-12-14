@@ -122,6 +122,7 @@ pub struct CountTokensRequest {
         (name = "Usage", description = "Usage metrics and quotas"),
         (name = "Credentials", description = "Upstream account and key management"),
         (name = "OAuth", description = "OAuth authentication flows"),
+        (name = "Muse video", description = "muse.ai video bridge (Chrome extension + MCP tools)"),
     ),
     paths(
         crate::frameworks::handler::messages,
@@ -151,6 +152,9 @@ pub struct CountTokensRequest {
         crate::frameworks::admin::openai_oauth_complete_handler,
         crate::frameworks::admin::muse_login_start_handler,
         crate::frameworks::admin::muse_login_complete_handler,
+        crate::frameworks::muse_bridge::info_handler,
+        crate::frameworks::muse_bridge::rotate_tokens_handler,
+        crate::frameworks::muse_bridge::settings_handler,
     ),
     components(
         schemas(
@@ -198,6 +202,10 @@ pub struct CountTokensRequest {
             proxy_admin_api::RouterSettingsPayload,
             proxy_admin_api::QuotaSectionPayload,
             proxy_admin_api::ModelsSectionPayload,
+            proxy_admin_api::MuseBridgeInfo,
+            proxy_admin_api::MuseBridgeStatusDto,
+            proxy_admin_api::MuseVideoJobDto,
+            proxy_admin_api::MuseBridgeSettingsRequest,
             proxy_admin_api::ModelEntryPayload,
             proxy_admin_api::ModelTargetPayload,
             proxy_admin_api::SettingsPayload,
