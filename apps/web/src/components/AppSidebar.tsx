@@ -4,6 +4,8 @@ import {
   ArrowLeftRight,
   BarChart3,
   Boxes,
+  ChevronLeft,
+  ChevronRight,
   Gauge,
   KeyRound,
   type LucideIcon,
@@ -21,7 +23,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar";
 
 type NavItem = { to: string; label: string; icon: LucideIcon };
@@ -59,7 +61,7 @@ export function AppSidebar() {
                 <span className="flex size-8 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
                   <Route className="size-4" aria-hidden />
                 </span>
-                <span className="flex flex-col leading-tight">
+                <span className="flex flex-col leading-tight group-data-[collapsible=icon]:hidden">
                   <span className="font-semibold">cli-router</span>
                   <span className="text-muted-foreground text-xs">proxy</span>
                 </span>
@@ -90,7 +92,9 @@ export function AppSidebar() {
                       >
                         <Link to={to}>
                           <Icon aria-hidden />
-                          <span>{label}</span>
+                          <span className="group-data-[collapsible=icon]:hidden">
+                            {label}
+                          </span>
                         </Link>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -101,7 +105,30 @@ export function AppSidebar() {
           ))}
         </nav>
       </SidebarContent>
-      <SidebarRail />
+      <SidebarEdgeToggle />
     </Sidebar>
+  );
+}
+
+/**
+ * Desktop collapse/expand arrow: a tab on the sidebar's right edge, ~1/5
+ * down. It starts 1px inside the sidebar to cover its right border, so the
+ * tab reads as part of the sidebar.
+ */
+function SidebarEdgeToggle() {
+  const { state, toggleSidebar } = useSidebar();
+  const expanded = state === "expanded";
+  const Icon = expanded ? ChevronLeft : ChevronRight;
+  return (
+    <button
+      type="button"
+      onClick={toggleSidebar}
+      aria-label={expanded ? "Collapse sidebar" : "Expand sidebar"}
+      aria-expanded={expanded}
+      title={expanded ? "Collapse sidebar" : "Expand sidebar"}
+      className="absolute top-[20%] -right-[15px] z-30 hidden h-8 w-4 items-center justify-center rounded-r-md border border-sidebar-border border-l-0 bg-sidebar text-muted-foreground transition-colors hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring md:flex"
+    >
+      <Icon className="size-4" aria-hidden />
+    </button>
   );
 }
