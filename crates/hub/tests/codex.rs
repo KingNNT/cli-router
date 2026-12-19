@@ -56,7 +56,7 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<InMemoryReq
     let leaf: Arc<dyn Provider> = Arc::new(CodexProvider::configure(
         reqwest::Client::new(),
         Some(upstream_url),
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
     ));
 
     let provider: Arc<dyn Provider> = Arc::new(
@@ -126,7 +126,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
     let stub_provider: Arc<dyn Provider> = Arc::new(CodexProvider::configure(
         http.clone(),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
     ));
 
     let config_repo: Arc<dyn ConfigRepository> =

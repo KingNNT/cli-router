@@ -147,13 +147,7 @@ describe("Credentials screen", () => {
     await chooseOption(user, dialog.getByLabelText("Kind"), "Codex");
 
     expect(await optionTexts(user, dialog.getByLabelText("Auth type"))).toEqual(
-      [
-        "Passthrough (client's own credentials)",
-        "API key (x-api-key)",
-        "Bearer token",
-        "OpenAI OAuth",
-        "Codex CLI login (~/.codex/auth.json)",
-      ],
+      ["API key (x-api-key)", "Bearer token", "OpenAI OAuth"],
     );
     expect(dialog.queryByLabelText("Format mode")).not.toBeInTheDocument();
     expect(dialog.getByLabelText("OpenAI base URL")).toHaveValue(
@@ -438,7 +432,7 @@ describe("Credentials screen", () => {
       name: "old-one",
       kind: "retired_kind",
       mode: "enabled",
-      auth: { type: "passthrough" },
+      auth: { type: "api_key", value: "old-key" },
     };
     const { user } = renderAccounts({
       "GET /admin/config": () =>

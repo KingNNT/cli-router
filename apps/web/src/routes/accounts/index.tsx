@@ -334,7 +334,7 @@ function AccountRow({
 }
 
 function AuthSummary({ credential }: { credential: CredentialPayload }) {
-  const auth = credential.auth ?? { type: "passthrough" as const };
+  const auth = credential.auth;
   switch (auth.type) {
     case "api_key":
     case "bearer":
@@ -357,7 +357,5 @@ function AuthSummary({ credential }: { credential: CredentialPayload }) {
           </span>
         </span>
       );
-    default:
-      return <Badge variant="outline">{auth.type}</Badge>;
   }
 }

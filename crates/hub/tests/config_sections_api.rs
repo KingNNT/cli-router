@@ -30,7 +30,7 @@ async fn start() -> String {
         "anthropic".to_string(),
         Some("https://api.anthropic.com".to_string()),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));

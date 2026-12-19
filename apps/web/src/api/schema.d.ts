@@ -472,9 +472,6 @@ export interface components {
         };
         AuthPayload: {
             /** @enum {string} */
-            type: "passthrough";
-        } | {
-            /** @enum {string} */
             type: "api_key";
             value: string;
         } | {
@@ -495,9 +492,6 @@ export interface components {
             refresh_token: string;
             /** @enum {string} */
             type: "openai_oauth";
-        } | {
-            /** @enum {string} */
-            type: "codex_auto";
         };
         /** @description `POST /admin/oauth/anthropic/complete` request body. */
         CompleteOAuthRequest: {
@@ -590,7 +584,7 @@ export interface components {
         /** @description One upstream account or key. */
         CredentialPayload: {
             anthropic_base_url?: string | null;
-            auth?: components["schemas"]["AuthPayload"];
+            auth: components["schemas"]["AuthPayload"];
             /**
              * @description Two-state flag. The daemon writes it as `mode == enabled` and only
              *     reads it when `mode` is absent.

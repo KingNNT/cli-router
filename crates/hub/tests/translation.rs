@@ -123,7 +123,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         "anthropic".to_string(),
         Some("https://api.anthropic.com".to_string()),
         None,
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));
@@ -284,7 +284,7 @@ async fn anthropic_client_to_openai_upstream_translates_request() {
         "zai".to_string(),
         None,
         Some(upstream.uri()),
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -375,7 +375,7 @@ async fn openai_client_to_anthropic_upstream_translates_request() {
         "anthropic".to_string(),
         Some(upstream.uri()),
         None,
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -465,7 +465,7 @@ async fn passthrough_when_formats_match_no_translation() {
         "anthropic".to_string(),
         Some(upstream.uri()),
         None,
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -542,7 +542,7 @@ async fn translation_direction_persists_in_request_log() {
         "zai".to_string(),
         None,
         Some(upstream.uri()),
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));

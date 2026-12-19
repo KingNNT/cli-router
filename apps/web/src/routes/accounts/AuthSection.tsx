@@ -11,12 +11,10 @@ import {
 import { Field, type SectionProps, SelectField } from "./fields";
 
 const AUTH_LABELS: Record<string, string> = {
-  passthrough: "Passthrough (client's own credentials)",
   api_key: "API key (x-api-key)",
   bearer: "Bearer token",
   anthropic_oauth: "Anthropic OAuth",
   openai_oauth: "OpenAI OAuth",
-  codex_auto: "Codex CLI login (~/.codex/auth.json)",
 };
 
 type AuthSectionProps = SectionProps & {

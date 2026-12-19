@@ -1112,7 +1112,6 @@ fn submit_non_oauth_save(
 
     let auth_value = m.auth_value.clone();
     let auth = match m.auth_kind {
-        AuthInputKind::Passthrough => AuthPayload::Passthrough,
         AuthInputKind::ApiKey => AuthPayload::ApiKey { value: auth_value },
         AuthInputKind::Bearer => AuthPayload::Bearer { value: auth_value },
         AuthInputKind::OAuthAnthropic | AuthInputKind::OAuthOpenAi | AuthInputKind::LoginMuse => {
@@ -1251,9 +1250,7 @@ fn cycle_field_value(m: &mut ProviderFormModal, forward: bool) {
                 m.auth_kind.cycle_back()
             };
             // If switching to a kind without AuthValue, move focus off it.
-            if (m.auth_kind == AuthInputKind::Passthrough || m.auth_kind.is_browser_login())
-                && m.focused == FormField::AuthValue
-            {
+            if m.auth_kind.is_browser_login() && m.focused == FormField::AuthValue {
                 m.focused = FormField::AuthKind;
             }
         }
@@ -1272,6 +1269,29 @@ fn edit_focused_text(m: &mut ProviderFormModal, f: impl FnOnce(&mut String)) {
     };
     if let Some(s) = target {
         f(s);
+    }
+}
+
+/// The auth a credential holds while its browser login is still pending: the
+/// login's own type with no tokens yet, so it serves nothing until signed in.
+fn pending_login_auth(kind: AuthInputKind) -> hub_api::AuthPayload {
+    use hub_api::AuthPayload;
+    match kind {
+        AuthInputKind::OAuthAnthropic => AuthPayload::AnthropicOAuth {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            expires_at_ms: 0,
+        },
+        AuthInputKind::OAuthOpenAi => AuthPayload::OpenAiOAuth {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            expires_at_ms: 0,
+        },
+        AuthInputKind::ApiKey | AuthInputKind::Bearer | AuthInputKind::LoginMuse => {
+            AuthPayload::Bearer {
+                value: String::new(),
+            }
+        }
     }
 }
 
@@ -1295,7 +1315,13 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
         !m.name.trim().is_empty() && cfg.credentials.iter().any(|p| p.name == m.name.trim());
 
     if !already_added {
-        let placeholder_auth = AuthPayload::Passthrough;
+        // The login fills in the auth: validate everything else with a
+        // stand-in that has no value to check, then store the pending auth.
+        let stand_in = AuthPayload::AnthropicOAuth {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            expires_at_ms: 0,
+        };
         let input = FormInputs {
             name: &m.name,
             kind: m.kind.label(),
@@ -1307,17 +1333,18 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
             mode: m.provider_mode,
 
             max_concurrent: m.max_concurrent,
-            auth: &placeholder_auth,
+            auth: &stand_in,
             editing_index: None,
             original_name: None,
         };
-        let credential = match validate_provider_form(&input, &cfg) {
+        let mut credential = match validate_provider_form(&input, &cfg) {
             Ok(c) => c,
             Err(e) => {
                 m.error = Some(format!("{e}"));
                 return Modal::ProviderForm(m);
             }
         };
+        credential.auth = pending_login_auth(m.auth_kind);
 
         cfg.credentials.push(credential);
 
@@ -1559,7 +1586,6 @@ fn submit_oauth_edit(
     mut m: ProviderFormModal,
 ) -> Modal {
     use crate::validate::{FormInputs, validate_provider_form};
-    use hub_api::AuthPayload;
 
     let (original_index, original_name) = match &m.mode {
         FormMode::Edit {
@@ -1582,7 +1608,7 @@ fn submit_oauth_edit(
         .credentials
         .get(original_index)
         .map(|p| p.auth.clone())
-        .unwrap_or(AuthPayload::Passthrough);
+        .unwrap_or_else(|| pending_login_auth(m.auth_kind));
 
     let input = FormInputs {
         name: &m.name,
@@ -1781,7 +1807,7 @@ mod modal_key_tests {
             kind: "anthropic".into(),
             mode: Some("enabled".into()),
             enabled: true,
-            auth: AuthPayload::Passthrough,
+            auth: AuthPayload::ApiKey { value: "k".into() },
             anthropic_base_url: None,
             openai_base_url: None,
             thinking_mode: None,
@@ -1820,6 +1846,7 @@ mod modal_key_tests {
         };
         m.name = name.to_string();
         m.provider_mode = mode;
+        m.auth_value = "k".into();
         m
     }
 
@@ -1978,7 +2005,7 @@ mod modal_key_tests {
             kind: "anthropic".into(),
             mode: None,
             enabled: true,
-            auth: hub_api::AuthPayload::Passthrough,
+            auth: hub_api::AuthPayload::ApiKey { value: "k".into() },
             anthropic_base_url: None,
             openai_base_url: None,
             thinking_mode: None,

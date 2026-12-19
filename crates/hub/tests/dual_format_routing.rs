@@ -84,7 +84,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         "anthropic".to_string(),
         Some("https://api.anthropic.com".to_string()),
         None,
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));
@@ -275,7 +275,7 @@ async fn dual_provider_passes_through_both_client_formats() {
         "dual".to_string(),
         Some(anthropic_upstream.uri()),
         Some(openai_upstream.uri()),
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -429,7 +429,7 @@ async fn single_openai_provider_translates_anthropic_client() {
         "openai-only".to_string(),
         None,
         Some(openai_upstream.uri()),
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));

@@ -1078,20 +1078,6 @@
           {
             "type": "object",
             "required": [
-              "type"
-            ],
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": [
-                  "passthrough"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
               "value",
               "type"
             ],
@@ -1177,20 +1163,6 @@
                 "type": "string",
                 "enum": [
                   "openai_oauth"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "type"
-            ],
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": [
-                  "codex_auto"
                 ]
               }
             }
@@ -1419,7 +1391,8 @@
         "description": "One upstream account or key.",
         "required": [
           "name",
-          "kind"
+          "kind",
+          "auth"
         ],
         "properties": {
           "anthropic_base_url": {

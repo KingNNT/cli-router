@@ -18,7 +18,7 @@ const museKind: Schemas["CredentialKindInfo"] = {
   label: "Meta Muse Code",
   default_anthropic_base_url: "https://api.meta.ai",
   default_openai_base_url: "https://api.meta.ai/v1",
-  auth_types: ["passthrough", "api_key", "bearer"],
+  auth_types: ["api_key", "bearer"],
   thinking_levels: [],
   supports_thinking_mode: false,
   supports_format_mode: true,
@@ -46,7 +46,7 @@ const museCredential: Schemas["CredentialPayload"] = {
   kind: "muse",
   mode: "enabled",
   enabled: true,
-  auth: { type: "passthrough" },
+  auth: { type: "bearer", value: "" },
 };
 
 const signInConfig: ConfigPayload = {

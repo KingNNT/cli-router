@@ -357,16 +357,12 @@ fn credential_summary(cfg: &hub_api::ConfigPayload) -> String {
     let mut oauth = 0usize;
     let mut api_key = 0usize;
     let mut bearer = 0usize;
-    let mut passthrough = 0usize;
-    let mut codex_auto = 0usize;
 
     for credential in &cfg.credentials {
         match credential.auth {
             AuthPayload::AnthropicOAuth { .. } | AuthPayload::OpenAiOAuth { .. } => oauth += 1,
             AuthPayload::ApiKey { .. } => api_key += 1,
             AuthPayload::Bearer { .. } => bearer += 1,
-            AuthPayload::Passthrough => passthrough += 1,
-            AuthPayload::CodexAuto => codex_auto += 1,
         }
     }
 
@@ -379,12 +375,6 @@ fn credential_summary(cfg: &hub_api::ConfigPayload) -> String {
     }
     if bearer > 0 {
         parts.push(format!("{} Bearer", bearer));
-    }
-    if passthrough > 0 {
-        parts.push(format!("{} passthrough", passthrough));
-    }
-    if codex_auto > 0 {
-        parts.push(format!("{} Codex auto", codex_auto));
     }
     parts.join(" · ")
 }
@@ -1119,12 +1109,10 @@ fn draw_error(f: &mut Frame, area: Rect, err: &str) {
 
 fn auth_summary(a: &AuthPayload) -> String {
     match a {
-        AuthPayload::Passthrough => "passthrough".into(),
         AuthPayload::ApiKey { value } => format!("api_key: {}", redact(value)),
         AuthPayload::Bearer { value } => format!("bearer: {}", redact(value)),
         AuthPayload::AnthropicOAuth { .. } => "anthropic_oauth".into(),
         AuthPayload::OpenAiOAuth { .. } => "openai_oauth".into(),
-        AuthPayload::CodexAuto => "codex_auto".into(),
     }
 }
 
@@ -1753,7 +1741,7 @@ mod tests {
                 kind: "anthropic".into(),
                 mode: Some("monitor".into()),
                 enabled: false,
-                auth: AuthPayload::Passthrough,
+                auth: AuthPayload::ApiKey { value: "k".into() },
                 anthropic_base_url: Some("https://api.anthropic.com".into()),
                 openai_base_url: None,
                 thinking_mode: None,
@@ -1766,7 +1754,7 @@ mod tests {
                 kind: "zai".into(),
                 mode: Some("enabled".into()),
                 enabled: true,
-                auth: AuthPayload::Passthrough,
+                auth: AuthPayload::ApiKey { value: "k".into() },
                 anthropic_base_url: Some("https://api.z.ai/api/anthropic".into()),
                 openai_base_url: None,
                 thinking_mode: None,

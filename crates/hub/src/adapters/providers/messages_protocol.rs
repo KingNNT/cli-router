@@ -54,16 +54,13 @@ pub(super) const HOP_BY_HOP: &[&str] = &[
     "content-encoding",
 ];
 
-/// Headers the proxy may inject — stripped from the incoming request when the
-/// configured auth mode overrides them, so the client can't smuggle a stale
-/// or wrong credential through.
+/// Headers the proxy injects — always stripped from the incoming request so
+/// the client can't smuggle a stale or wrong credential through.
 const AUTH_HEADERS: &[&str] = &["x-api-key", "authorization"];
 
 /// How the proxy authenticates to the upstream when forwarding a request.
 #[derive(Debug, Clone)]
 pub enum AuthHeader {
-    /// Forward whatever auth headers the client sent (Phase 0 behaviour).
-    Passthrough,
     /// Strip incoming auth, inject `x-api-key: <value>`.
     ApiKey(String),
     /// Strip incoming auth, inject `authorization: Bearer <value>`.
@@ -289,18 +286,13 @@ async fn send_request(
         .post(&url)
         .body(body)
         .header("accept-encoding", "identity");
-    let strip_auth = !matches!(auth, AuthHeader::Passthrough);
     for (k, v) in headers {
-        if HOP_BY_HOP.contains(&k.as_str()) {
-            continue;
-        }
-        if strip_auth && AUTH_HEADERS.contains(&k.as_str()) {
+        if HOP_BY_HOP.contains(&k.as_str()) || AUTH_HEADERS.contains(&k.as_str()) {
             continue;
         }
         req = req.header(k, v);
     }
     match auth {
-        AuthHeader::Passthrough => {}
         AuthHeader::ApiKey(v) => {
             req = req.header("x-api-key", v);
         }
@@ -460,7 +452,6 @@ mod tests {
 
     #[test]
     fn non_oauth_auth_header_is_never_expired() {
-        assert!(!AuthHeader::Passthrough.is_expired(300));
         assert!(!AuthHeader::ApiKey("k".into()).is_expired(300));
         assert!(!AuthHeader::Bearer("b".into()).is_expired(300));
     }

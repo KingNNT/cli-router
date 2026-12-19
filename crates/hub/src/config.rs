@@ -66,7 +66,6 @@ pub struct CredentialConfig {
     #[serde(default)]
     pub mode: ProviderMode,
     pub kind: ProviderKind,
-    #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
     pub anthropic_base_url: Option<String>,
@@ -293,20 +292,14 @@ impl ProviderKind {
     }
 
     /// `AuthPayload` type tags that make sense for this kind, per
-    /// `docs/specs/provider-config.md` §4. `passthrough`, `api_key` and
-    /// `bearer` apply everywhere; the OAuth flavours only where the upstream
+    /// `docs/specs/provider-config.md` §4. `api_key` and `bearer` apply
+    /// everywhere; the OAuth flavours only where the upstream
     /// issues those tokens. Muse's device login mints a `bearer` key.
     pub fn auth_types(self) -> &'static [&'static str] {
-        const BASIC: &[&str] = &["passthrough", "api_key", "bearer"];
+        const BASIC: &[&str] = &["api_key", "bearer"];
         match self {
-            ProviderKind::Anthropic => &["passthrough", "api_key", "bearer", "anthropic_oauth"],
-            ProviderKind::OpenAi | ProviderKind::Codex => &[
-                "passthrough",
-                "api_key",
-                "bearer",
-                "openai_oauth",
-                "codex_auto",
-            ],
+            ProviderKind::Anthropic => &["api_key", "bearer", "anthropic_oauth"],
+            ProviderKind::OpenAi | ProviderKind::Codex => &["api_key", "bearer", "openai_oauth"],
             ProviderKind::Zai
             | ProviderKind::DeepSeek
             | ProviderKind::Minimax
@@ -477,14 +470,11 @@ pub enum ThinkingMode {
 
 /// How the proxy authenticates *to* the upstream when forwarding a request.
 ///
-/// `Passthrough` keeps the client's incoming auth headers intact — this is the
-/// default and matches the Phase 0 behaviour. The other variants strip
-/// incoming `x-api-key`/`authorization` and inject the configured value.
-#[derive(Clone, Serialize, Deserialize, Default)]
+/// Every variant strips the client's incoming `x-api-key`/`authorization`
+/// and injects the configured value.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AuthConfig {
-    #[default]
-    Passthrough,
     ApiKey {
         value: String,
     },
@@ -508,11 +498,6 @@ pub enum AuthConfig {
         /// Unix epoch millis when the access token expires.
         expires_at_ms: u64,
     },
-    /// Auto-read tokens from `~/.codex/auth.json` (Codex CLI cache).
-    /// The proxy reads the file at startup and during background refresh.
-    /// No tokens are stored in the config DB.
-    #[serde(rename = "codex_auto")]
-    CodexAuto,
 }
 
 // Manual Debug to keep secrets out of logs. The derived Debug would print
@@ -522,7 +507,6 @@ impl std::fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const REDACTED: &str = "<redacted>";
         match self {
-            AuthConfig::Passthrough => f.debug_tuple("Passthrough").finish(),
             AuthConfig::ApiKey { .. } => {
                 f.debug_struct("ApiKey").field("value", &REDACTED).finish()
             }
@@ -541,7 +525,6 @@ impl std::fmt::Debug for AuthConfig {
                 .field("refresh_token", &REDACTED)
                 .field("expires_at_ms", expires_at_ms)
                 .finish(),
-            AuthConfig::CodexAuto => f.debug_tuple("CodexAuto").finish(),
         }
     }
 }
@@ -684,7 +667,9 @@ mod tests {
             name: name.into(),
             mode,
             kind,
-            auth: AuthConfig::Passthrough,
+            auth: AuthConfig::ApiKey {
+                value: "test-key".into(),
+            },
             anthropic_base_url: None,
             openai_base_url: None,
             format_mode: FormatMode::Both,
@@ -870,8 +855,7 @@ mod tests {
             assert!(s.contains("redacted"), "debug should mark redaction: {s}");
         }
 
-        // Sanity: Passthrough has nothing to redact and non-secret fields stay visible.
-        assert_eq!(format!("{:?}", AuthConfig::Passthrough), "Passthrough");
+        // Sanity: non-secret fields stay visible.
         let oauth = AuthConfig::AnthropicOAuth {
             access_token: "x".into(),
             refresh_token: "y".into(),
@@ -985,15 +969,8 @@ mod tests {
     }
 
     #[test]
-    fn codex_auto_auth_debug_does_not_leak() {
-        let auth = AuthConfig::CodexAuto;
-        let s = format!("{auth:?}");
-        assert_eq!(s, "CodexAuto");
-    }
-
-    #[test]
     fn credential_config_defaults_optional_fields() {
-        let json = r#"{"name":"moonshot","kind":"kimi"}"#;
+        let json = r#"{"name":"moonshot","kind":"kimi","auth":{"type":"api_key","value":"k"}}"#;
         let c: CredentialConfig = serde_json::from_str(json).unwrap();
         assert_eq!(c.mode, ProviderMode::Enabled);
         assert_eq!(c.thinking_mode, ThinkingMode::SplitOnly);
@@ -1004,6 +981,7 @@ mod tests {
     #[test]
     fn credential_config_deserializes_every_field() {
         let json = r#"{"name":"m","kind":"minimax","mode":"monitor","thinking_mode":"strip_all",
+            "auth":{"type":"bearer","value":"k"},
             "max_concurrent":64,"sanitize_empty_tools":true}"#;
         let c: CredentialConfig = serde_json::from_str(json).unwrap();
         assert_eq!(c.mode, ProviderMode::Monitor);

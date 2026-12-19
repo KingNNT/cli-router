@@ -56,24 +56,10 @@ fn apply_refreshed_auth(
         | (OAuthKind::OpenAi, AuthConfig::OpenAiOAuth { refresh_token, .. }) => {
             refresh_token == old_rt
         }
-        (OAuthKind::CodexAuto, AuthConfig::CodexAuto) => true,
         _ => false,
     };
     if !still_matches {
         return false;
-    }
-    // CodexAuto keeps reading `~/.codex/auth.json`; the refreshed tokens go to
-    // a side cache the builder prefers, never into the (persisted) config.
-    if let OAuthKind::CodexAuto = kind {
-        super::codex_auto::store(
-            name,
-            super::codex_auto::CachedTokens {
-                access_token,
-                refresh_token: refresh_token.unwrap_or_default(),
-                expires_at_ms,
-            },
-        );
-        return true;
     }
     prov.auth = match kind {
         OAuthKind::Anthropic => AuthConfig::AnthropicOAuth {
@@ -86,7 +72,6 @@ fn apply_refreshed_auth(
             refresh_token: refresh_token.unwrap_or_else(|| old_rt.to_string()),
             expires_at_ms,
         },
-        OAuthKind::CodexAuto => unreachable!("handled above"),
     };
     true
 }
@@ -94,7 +79,6 @@ fn apply_refreshed_auth(
 enum OAuthKind {
     Anthropic,
     OpenAi,
-    CodexAuto,
 }
 
 /// Per-provider refresh health, carried across sweeps so a permanently broken
@@ -228,10 +212,6 @@ async fn refresh_expiring(
                 } if now_ms + 300_000 >= *expires_at_ms && !refresh_token.is_empty() => {
                     Some((p.name.clone(), refresh_token.clone(), OAuthKind::OpenAi))
                 }
-                AuthConfig::CodexAuto => {
-                    // Always re-read the file to check for fresh tokens.
-                    Some((p.name.clone(), String::new(), OAuthKind::CodexAuto))
-                }
                 _ => None,
             })
             .collect()
@@ -260,47 +240,6 @@ async fn refresh_expiring(
                     // The OpenAI/OAuth refresh path reads local state; treat
                     // failures as transient (file may briefly be missing).
                     Err(e) => Err(FailKind::Transient(e.to_string())),
-                }
-            }
-            OAuthKind::CodexAuto => {
-                // Tokens this proxy already refreshed are still good.
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                if super::codex_auto::fresh(&name, now_ms).is_some() {
-                    continue;
-                }
-                // Re-read ~/.codex/auth.json first — Codex CLI may have refreshed it.
-                match crate::adapters::oauth::openai::read_auth_json() {
-                    Ok(file_tokens) => {
-                        let file_expires_in = file_tokens.expires_in.unwrap_or(0);
-                        if file_expires_in > 300 {
-                            // File tokens are fresh — use them, skip OAuth refresh.
-                            tracing::info!(provider = %name, "CodexAuto: re-read fresh tokens from ~/.codex/auth.json");
-                            Ok((
-                                file_tokens.access_token,
-                                file_tokens.refresh_token,
-                                file_tokens.expires_in,
-                            ))
-                        } else {
-                            // File tokens also expired — refresh using the file's refresh_token.
-                            let rt = file_tokens.refresh_token.as_deref().unwrap_or("");
-                            if rt.is_empty() {
-                                tracing::warn!(provider = %name, "CodexAuto: ~/.codex/auth.json tokens expired and no refresh_token available");
-                                continue;
-                            }
-                            tracing::info!(provider = %name, "CodexAuto: ~/.codex/auth.json tokens expired, refreshing");
-                            match crate::adapters::oauth::openai::refresh_token(http, rt).await {
-                                Ok(t) => Ok((t.access_token, t.refresh_token, t.expires_in)),
-                                Err(e) => Err(FailKind::Transient(e.to_string())),
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(provider = %name, error = %e, "CodexAuto: failed to read ~/.codex/auth.json during refresh");
-                        continue;
-                    }
                 }
             }
         };
@@ -367,14 +306,7 @@ async fn refresh_expiring(
             cfg.clone()
         };
 
-        // Persist to DB — skip for CodexAuto (CodexAuto never writes
-        // tokens to config).
-        let saved = if matches!(kind, OAuthKind::CodexAuto) {
-            Ok(())
-        } else {
-            config_repo.save(&updated).await
-        };
-        let committed = if let Err(e) = saved {
+        let committed = if let Err(e) = config_repo.save(&updated).await {
             tracing::warn!(provider = %name, error = %e, "token refresh: save config failed");
             false
         } else if let Err(e) = live.reload(&updated, http.clone()) {
@@ -489,26 +421,6 @@ mod tests {
             &cfg.credentials[0].auth,
             AuthConfig::AnthropicOAuth { access_token, .. } if access_token == "old"
         ));
-    }
-
-    #[test]
-    fn codex_auto_refresh_keeps_codex_auto_and_caches_tokens() {
-        let mut cfg = cfg_with_auth(AuthConfig::CodexAuto);
-        cfg.credentials[0].name = "codex-auto-refresh-test".into();
-        assert!(apply_refreshed_auth(
-            &mut cfg,
-            "codex-auto-refresh-test",
-            &OAuthKind::CodexAuto,
-            "new".into(),
-            Some("rt-new".into()),
-            "",
-            u64::MAX / 2,
-        ));
-        // A later config save must still persist CodexAuto.
-        assert!(matches!(cfg.credentials[0].auth, AuthConfig::CodexAuto));
-        let cached = super::super::codex_auto::fresh("codex-auto-refresh-test", 0).unwrap();
-        assert_eq!(cached.access_token, "new");
-        assert_eq!(cached.refresh_token, "rt-new");
     }
 
     #[test]

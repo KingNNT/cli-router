@@ -64,7 +64,7 @@ async fn start() -> std::net::SocketAddr {
         "anthropic".to_string(),
         Some("http://127.0.0.1:1".to_string()),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));

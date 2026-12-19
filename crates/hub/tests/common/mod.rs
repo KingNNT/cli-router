@@ -56,7 +56,9 @@ pub fn credential(name: &str, base_url: &str) -> CredentialConfig {
         name: name.into(),
         mode: ProviderMode::Enabled,
         kind: ProviderKind::Anthropic,
-        auth: AuthConfig::Passthrough,
+        auth: AuthConfig::ApiKey {
+            value: "test-key".into(),
+        },
         anthropic_base_url: Some(base_url.into()),
         openai_base_url: Some(format!("{base_url}/v1")),
         format_mode: FormatMode::Both,

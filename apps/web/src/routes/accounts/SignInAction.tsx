@@ -27,16 +27,15 @@ const AUTH_NAMES: Record<string, string> = {
   bearer: "bearer token",
   anthropic_oauth: "Anthropic OAuth",
   openai_oauth: "OpenAI OAuth",
-  codex_auto: "Codex CLI login",
 };
 
 /**
  * Name of the auth a successful sign-in overwrites, or undefined when
- * it stores the same type or the credential holds none (passthrough).
+ * it stores the same type.
  */
 function replacedAuth(credential: CredentialPayload, loginFlow: string) {
-  const current = credential.auth?.type ?? "passthrough";
-  if (current === "passthrough" || current === STORED_AUTH[loginFlow]) {
+  const current = credential.auth.type;
+  if (current === STORED_AUTH[loginFlow]) {
     return undefined;
   }
   return AUTH_NAMES[current] ?? current;

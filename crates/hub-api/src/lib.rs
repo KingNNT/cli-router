@@ -213,7 +213,6 @@ pub struct CredentialPayload {
     /// reads it when `mode` is absent.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
     pub auth: AuthPayload,
     #[serde(default)]
     pub anthropic_base_url: Option<String>,
@@ -235,11 +234,9 @@ pub struct CredentialPayload {
     pub sanitize_empty_tools: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AuthPayload {
-    #[default]
-    Passthrough,
     ApiKey {
         value: String,
     },
@@ -258,8 +255,6 @@ pub enum AuthPayload {
         refresh_token: String,
         expires_at_ms: u64,
     },
-    #[serde(rename = "codex_auto")]
-    CodexAuto,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
@@ -702,12 +697,9 @@ mod config_payload_tests {
     use super::*;
 
     #[test]
-    fn codex_auto_payload_round_trips() {
-        let auth = AuthPayload::CodexAuto;
-        let json = serde_json::to_string(&auth).unwrap();
-        assert!(json.contains("\"type\":\"codex_auto\""));
-        let back: AuthPayload = serde_json::from_str(&json).unwrap();
-        assert_eq!(auth, back);
+    fn auth_payload_rejects_passthrough() {
+        assert!(serde_json::from_str::<AuthPayload>(r#"{"type":"passthrough"}"#).is_err());
+        assert!(serde_json::from_str::<AuthPayload>(r#"{"type":"codex_auto"}"#).is_err());
     }
 
     #[test]
@@ -732,7 +724,9 @@ mod config_payload_tests {
                 kind: "anthropic".into(),
                 mode: None,
                 enabled: true,
-                auth: AuthPayload::Passthrough,
+                auth: AuthPayload::ApiKey {
+                    value: "sk-test".into(),
+                },
                 anthropic_base_url: None,
                 openai_base_url: None,
                 thinking_mode: None,
@@ -801,14 +795,16 @@ mod config_payload_tests {
 
     #[test]
     fn credential_payload_defaults_enabled_to_true() {
-        let json = r#"{"name":"anthropic","kind":"anthropic","auth":{"type":"passthrough"}}"#;
+        let json =
+            r#"{"name":"anthropic","kind":"anthropic","auth":{"type":"api_key","value":"k"}}"#;
         let payload: CredentialPayload = serde_json::from_str(json).unwrap();
         assert!(payload.enabled);
     }
 
     #[test]
     fn credential_payload_carries_mode() {
-        let json = r#"{"name":"zai","kind":"zai","mode":"monitor"}"#;
+        let json =
+            r#"{"name":"zai","kind":"zai","mode":"monitor","auth":{"type":"api_key","value":"k"}}"#;
         let payload: CredentialPayload = serde_json::from_str(json).unwrap();
         assert_eq!(payload.mode.as_deref(), Some("monitor"));
     }

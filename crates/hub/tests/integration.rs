@@ -51,7 +51,7 @@ async fn start_proxy(upstream_url: String) -> (SocketAddr, Arc<InMemoryRequestLo
         "anthropic".to_string(),
         Some(upstream_url),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http,
     ));
@@ -106,7 +106,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         "anthropic".to_string(),
         Some("https://api.anthropic.com".to_string()),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));
@@ -306,7 +306,7 @@ async fn admin_config_put_saves_to_db_and_replaces_in_memory() {
         "anthropic".to_string(),
         Some(upstream.uri()),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -432,7 +432,9 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         credentials: vec![CredentialConfig {
             name: "anthropic".into(),
             kind: ProviderKind::Anthropic,
-            auth: AuthConfig::Passthrough,
+            auth: AuthConfig::ApiKey {
+                value: "test-key".into(),
+            },
             anthropic_base_url: Some(upstream_a.uri()),
             openai_base_url: None,
             thinking_mode: hub::config::ThinkingMode::SplitOnly,
@@ -578,7 +580,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         "credentials": [{
             "name": "anthropic",
             "kind": "anthropic",
-            "auth": {"type": "passthrough"},
+            "auth": {"type": "api_key", "value": "test-key"},
             "anthropic_base_url": upstream_b.uri(),
         }],
         "models": [{
@@ -793,7 +795,7 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
                 "anthropic".to_string(),
                 Some(primary_url.clone()),
                 None,
-                AuthHeader::Passthrough,
+                AuthHeader::ApiKey("test-key".into()),
                 Quirks::none(),
                 http.clone(),
             ));
@@ -806,7 +808,7 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
                     "anthropic".to_string(),
                     Some(u.clone()),
                     None,
-                    AuthHeader::Passthrough,
+                    AuthHeader::ApiKey("test-key".into()),
                     Quirks::none(),
                     http.clone(),
                 ));

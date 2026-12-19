@@ -692,7 +692,7 @@ mod tests {
             "p".into(),
             anthropic.map(str::to_string),
             openai.map(str::to_string),
-            AuthHeader::Passthrough,
+            AuthHeader::ApiKey("test-key".into()),
             Quirks::none(),
             reqwest::Client::new(),
         )

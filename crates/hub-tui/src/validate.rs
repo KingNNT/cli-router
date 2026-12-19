@@ -196,7 +196,7 @@ mod tests {
             kind: "anthropic".into(),
             mode: None,
             enabled: true,
-            auth: AuthPayload::Passthrough,
+            auth: AuthPayload::ApiKey { value: "k".into() },
             anthropic_base_url: None,
             openai_base_url: None,
             thinking_mode: None,
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn a_parked_provider_is_sent_as_monitor_and_not_enabled() {
         let cfg = empty_cfg();
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let mut input = inputs("parked", &auth);
         input.mode = ProviderModeInput::Monitor;
 
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn an_active_provider_is_sent_as_enabled() {
         let cfg = empty_cfg();
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let payload = validate_provider_form(&inputs("live", &auth), &cfg).unwrap();
         assert_eq!(payload.mode.as_deref(), Some("enabled"));
         assert!(payload.enabled);
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn empty_name_rejected() {
         let cfg = empty_cfg();
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let r = validate_provider_form(&inputs("", &auth), &cfg);
         assert_eq!(r, Err(FormError::EmptyName));
     }
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn whitespace_only_name_rejected() {
         let cfg = empty_cfg();
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let r = validate_provider_form(&inputs("   ", &auth), &cfg);
         assert_eq!(r, Err(FormError::EmptyName));
     }
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn invalid_name_chars_rejected() {
         let cfg = empty_cfg();
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         for bad in &["a/b", "a b", "a.b", "a!b"] {
             let r = validate_provider_form(&inputs(bad, &auth), &cfg);
             assert_eq!(r, Err(FormError::InvalidNameChars), "input: {bad}");
@@ -306,7 +306,7 @@ mod tests {
     fn duplicate_name_on_add_rejected() {
         let mut cfg = empty_cfg();
         cfg.credentials.push(credential("foo"));
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let r = validate_provider_form(&inputs("foo", &auth), &cfg);
         assert_eq!(r, Err(FormError::DuplicateName));
     }
@@ -316,7 +316,7 @@ mod tests {
         let mut cfg = empty_cfg();
         cfg.credentials.push(credential("foo"));
         cfg.credentials.push(credential("bar"));
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let mut input = inputs("foo", &auth);
         input.editing_index = Some(1); // editing "bar", trying to rename to "foo"
         input.original_name = Some("bar");
@@ -355,16 +355,20 @@ mod tests {
     }
 
     #[test]
-    fn passthrough_with_no_value_ok() {
+    fn oauth_with_no_tokens_ok() {
         let cfg = empty_cfg();
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::AnthropicOAuth {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            expires_at_ms: 0,
+        };
         let p = validate_provider_form(&inputs("foo", &auth), &cfg).unwrap();
-        assert!(matches!(p.auth, AuthPayload::Passthrough));
+        assert!(matches!(p.auth, AuthPayload::AnthropicOAuth { .. }));
     }
 
     #[test]
     fn kimi_provider_preserves_sanitize_empty_tools() {
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let cfg = empty_cfg();
         let input = FormInputs {
             name: "kimi-main",
@@ -387,7 +391,7 @@ mod tests {
 
     #[test]
     fn non_kimi_provider_drops_sanitize_empty_tools() {
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let cfg = empty_cfg();
         let input = FormInputs {
             name: "zai-main",
@@ -414,7 +418,7 @@ mod tests {
         cfg.credentials.push(credential("foo"));
         cfg.models.push(model("*", &["foo"]));
         cfg.quota.push(quota("foo"));
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let mut input = inputs("bar", &auth);
         input.editing_index = Some(0);
         input.original_name = Some("foo");
@@ -433,7 +437,7 @@ mod tests {
         let mut cfg = empty_cfg();
         cfg.credentials.push(credential("foo"));
         cfg.models.push(model("smart", &["other", "foo"]));
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let mut input = inputs("foo", &auth);
         input.editing_index = Some(0);
         input.original_name = Some("foo");
@@ -465,7 +469,7 @@ mod tests {
     #[test]
     fn base_urls_normalized_and_optional() {
         let cfg = empty_cfg();
-        let auth = AuthPayload::Passthrough;
+        let auth = AuthPayload::ApiKey { value: "k".into() };
         let mut input = inputs("foo", &auth);
         input.anthropic_base_url = Some("  https://api.example  ");
         input.openai_base_url = Some("");

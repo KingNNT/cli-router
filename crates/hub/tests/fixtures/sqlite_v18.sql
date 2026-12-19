@@ -91,6 +91,8 @@ INSERT INTO credentials (position, name, kind, auth_type) VALUES
     (1, 'codex', 'codex', 'codex_auto');
 INSERT INTO credentials (position, name, kind, auth_type, auth_access_token, auth_refresh_token, auth_expires_at_ms) VALUES
     (2, 'claude', 'anthropic', 'anthropic_oauth', 'at-1', 'rt-1', 1767225600000);
+INSERT INTO credentials (position, name, kind, auth_type) VALUES
+    (3, 'legacy', 'openai', 'passthrough');
 
 INSERT INTO models (position, name, strategy, targets) VALUES
     (0, 'glm-4.6', 'failover', '[{"credential":"zai","model":"glm-4.6"}]'),

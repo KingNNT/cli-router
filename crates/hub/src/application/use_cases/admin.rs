@@ -458,7 +458,7 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
                 && credential.kind == slot.kind
                 && std::mem::discriminant(&credential.auth) == std::mem::discriminant(&slot.auth)
             {
-                credential.auth = std::mem::take(&mut slot.auth);
+                std::mem::swap(&mut credential.auth, &mut slot.auth);
             }
             *slot = credential;
         }
@@ -1318,7 +1318,6 @@ fn str_to_kind(s: &str) -> Result<ProviderKind, ProxyError> {
 
 fn auth_to_payload(a: &AuthConfig) -> AuthPayload {
     match a {
-        AuthConfig::Passthrough => AuthPayload::Passthrough,
         AuthConfig::ApiKey { value } => AuthPayload::ApiKey {
             value: value.clone(),
         },
@@ -1343,13 +1342,11 @@ fn auth_to_payload(a: &AuthConfig) -> AuthPayload {
             refresh_token: refresh_token.clone(),
             expires_at_ms: *expires_at_ms,
         },
-        AuthConfig::CodexAuto => AuthPayload::CodexAuto,
     }
 }
 
 fn payload_to_auth(a: AuthPayload) -> AuthConfig {
     match a {
-        AuthPayload::Passthrough => AuthConfig::Passthrough,
         AuthPayload::ApiKey { value } => AuthConfig::ApiKey { value },
         AuthPayload::Bearer { value } => AuthConfig::Bearer { value },
         AuthPayload::AnthropicOAuth {
@@ -1370,7 +1367,6 @@ fn payload_to_auth(a: AuthPayload) -> AuthConfig {
             refresh_token,
             expires_at_ms,
         },
-        AuthPayload::CodexAuto => AuthConfig::CodexAuto,
     }
 }
 

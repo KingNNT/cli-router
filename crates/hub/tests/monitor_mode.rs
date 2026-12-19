@@ -34,7 +34,9 @@ fn credential(name: &str, url: String, mode: ProviderMode) -> CredentialConfig {
         name: name.into(),
         mode,
         kind: ProviderKind::Anthropic,
-        auth: AuthConfig::Passthrough,
+        auth: AuthConfig::ApiKey {
+            value: "test-key".into(),
+        },
         anthropic_base_url: Some(url),
         openai_base_url: None,
         format_mode: hub::config::FormatMode::Both,
