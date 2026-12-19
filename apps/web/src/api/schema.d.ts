@@ -2485,7 +2485,14 @@ export interface operations {
                     "text/plain": unknown;
                 };
             };
-            /** @description Non-loopback Host header */
+            /** @description No session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Lacks usage.read */
             403: {
                 headers: {
                     [name: string]: unknown;

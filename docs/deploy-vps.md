@@ -123,8 +123,14 @@ against a database that already has config, requests or pricing. `passthrough` a
 requests have no owner, so they show for users with `usage.read_all` (the admin).
 
 Then sign in (step 3), create virtual keys, switch every client to the new URL and key, and
-stop the old local stack (`mise run prod:docker:down`). Delete `~/llm-hub/import/` on the VPS
-once you are happy.
+stop the old local stack (`mise run prod:docker:down`). The SQLite copies hold your credential
+secrets **unencrypted**, so delete them once you are happy: `~/llm-hub/import/` on the VPS, and
+on your machine `./proxy.db`, `./pricing.db` and the copy inside the old container:
+
+```bash
+docker compose -p cli-router exec -T proxy rm -f /tmp/proxy-backup.db
+rm -f ./proxy.db ./pricing.db
+```
 
 ## 5. Upgrades
 
@@ -152,6 +158,9 @@ docker compose exec backup ls -l /backups
 docker compose cp backup:/backups/llm-hub-20270101T000000Z.dump ./
 ```
 
+The dumps live in the `backups` volume: `docker compose down -v` deletes them along with the
+database. Use plain `docker compose down` unless you mean to wipe everything.
+
 **Off-site copies are on you for now**: a dead disk takes the database and its backups
 together. Copy dumps elsewhere (another machine, object storage) on a schedule. The dump holds
 credential secrets encrypted under `LLM_HUB_MASTER_KEY`; restoring needs that same key.
@@ -161,7 +170,7 @@ Restore into the running stack (replaces the data):
 ```bash
 docker compose stop proxy caddy
 docker compose cp ./llm-hub-20270101T000000Z.dump backup:/tmp/restore.dump
-docker compose exec backup pg_restore --clean --if-exists --no-owner -d llm_hub /tmp/restore.dump
+docker compose exec backup sh -c 'pg_restore --clean --if-exists --no-owner -d "$PGDATABASE" /tmp/restore.dump'
 docker compose start proxy caddy
 ```
 
