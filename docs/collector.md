@@ -19,8 +19,10 @@ response text is sent.**
 
 The hub stores rows by `(machine_name, source, id)`, so sending a row again replaces it.
 Each source has a watermark (the newest time the hub acknowledged), kept in
-`~/.local/state/llm-hub/collector-state.json`. A run sends rows from the watermark on and
-advances it only after the hub accepts a batch. If the hub is down or refuses the key, the
+`~/.local/state/llm-hub/collector-state.json`. A run sends rows from six hours before the
+watermark on, so a message that finished after a newer one was sent (OpenCode fills a
+message's tokens when the step ends) still reaches the hub with its final counts, and it
+advances the watermark only after the hub accepts a batch, never past the current time. If the hub is down or refuses the key, the
 next run picks up where the last good batch ended. Deleting the state file makes the next run
 send all history again, which is safe but slower.
 
