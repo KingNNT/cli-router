@@ -427,7 +427,6 @@ dependencies = [
  "serde_json",
  "shared",
  "thiserror 1.0.69",
- "ureq",
 ]
 
 [[package]]
@@ -2416,6 +2415,8 @@ dependencies = [
  "chrono",
  "proptest",
  "rusqlite",
+ "serde",
+ "serde_json",
  "thiserror 1.0.69",
  "ureq",
 ]

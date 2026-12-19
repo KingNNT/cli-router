@@ -4,12 +4,11 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::application::ports::PricingSource;
-use shared::adapters::AdapterError;
-use shared::application::errors::ApplicationError;
-use shared::application::ports::Clock;
-use shared::domain::entities::ModelPricing;
-use shared::domain::value_objects::{ModelId, PricePerToken};
+use crate::adapters::AdapterError;
+use crate::application::errors::ApplicationError;
+use crate::application::ports::{Clock, PricingSource};
+use crate::domain::entities::ModelPricing;
+use crate::domain::value_objects::{ModelId, PricePerToken};
 
 pub const LITELLM_JSON_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";

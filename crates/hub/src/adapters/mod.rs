@@ -2,6 +2,7 @@
 
 pub mod metrics;
 pub mod oauth;
+pub mod pricing;
 pub mod providers;
 pub mod quota;
 pub mod storage;

@@ -1,6 +1,7 @@
 //! Postgres storage: connection pool and schema migrations.
 
 pub mod config;
+pub mod pricing;
 pub mod request_log;
 
 use sqlx::PgPool;

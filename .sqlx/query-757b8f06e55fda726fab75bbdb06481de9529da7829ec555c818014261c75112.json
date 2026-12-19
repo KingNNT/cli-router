@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO pricing\n                   (lookup_key, model_id, provider_id, input_per_token, output_per_token,\n                    cache_read_per_token, cache_write_per_token, last_synced_at)\n               SELECT * FROM UNNEST(\n                   $1::text[], $2::text[], $3::text[], $4::float8[], $5::float8[],\n                   $6::float8[], $7::float8[], $8::date[])\n               ON CONFLICT (lookup_key) DO UPDATE SET\n                   model_id = EXCLUDED.model_id,\n                   provider_id = EXCLUDED.provider_id,\n                   input_per_token = EXCLUDED.input_per_token,\n                   output_per_token = EXCLUDED.output_per_token,\n                   cache_read_per_token = EXCLUDED.cache_read_per_token,\n                   cache_write_per_token = EXCLUDED.cache_write_per_token,\n                   last_synced_at = EXCLUDED.last_synced_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array",
+        "DateArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "757b8f06e55fda726fab75bbdb06481de9529da7829ec555c818014261c75112"
+}
