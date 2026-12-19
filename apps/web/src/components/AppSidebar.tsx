@@ -36,7 +36,7 @@ type NavItem = {
   to: string;
   label: string;
   icon: LucideIcon;
-  /** Shown only to users holding this permission. */
+  /** Shown only to users holding this permission (what the page's data needs). */
   permission?: string;
 };
 
@@ -44,20 +44,65 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "Overview",
     items: [
-      { to: "/status", label: "Status", icon: Activity },
-      { to: "/usage", label: "Usage", icon: BarChart3 },
-      { to: "/local-usage", label: "Local usage", icon: Laptop },
-      { to: "/requests", label: "Requests", icon: ArrowLeftRight },
-      { to: "/account", label: "Account", icon: UserRound },
+      {
+        to: "/status",
+        label: "Status",
+        icon: Activity,
+        permission: "usage.read",
+      },
+      {
+        to: "/usage",
+        label: "Usage",
+        icon: BarChart3,
+        permission: "usage.read",
+      },
+      {
+        to: "/local-usage",
+        label: "Local usage",
+        icon: Laptop,
+        permission: "usage.read",
+      },
+      {
+        to: "/requests",
+        label: "Requests",
+        icon: ArrowLeftRight,
+        permission: "usage.read",
+      },
+      {
+        to: "/account",
+        label: "Account",
+        icon: UserRound,
+        permission: "usage.read_all",
+      },
     ],
   },
   {
     label: "Configure",
     items: [
-      { to: "/credentials", label: "Credentials", icon: KeyRound },
-      { to: "/models", label: "Models", icon: Boxes },
-      { to: "/quota", label: "Quota", icon: Gauge },
-      { to: "/settings", label: "Settings", icon: Settings },
+      {
+        to: "/credentials",
+        label: "Credentials",
+        icon: KeyRound,
+        permission: "credentials.read",
+      },
+      {
+        to: "/models",
+        label: "Models",
+        icon: Boxes,
+        permission: "credentials.read",
+      },
+      {
+        to: "/quota",
+        label: "Quota",
+        icon: Gauge,
+        permission: "credentials.read",
+      },
+      {
+        to: "/settings",
+        label: "Settings",
+        icon: Settings,
+        permission: "credentials.read",
+      },
     ],
   },
   {
