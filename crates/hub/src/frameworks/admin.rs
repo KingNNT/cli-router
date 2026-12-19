@@ -1,9 +1,8 @@
 //! Admin control-plane HTTP handlers under `/admin/*`. Wraps the admin use
 //! cases with axum extractors and returns JSON shaped per `hub_api`.
 //!
-//! Bound to `127.0.0.1` only by `serve()` — there is no auth on these
-//! endpoints. Don't expose the proxy beyond loopback without putting a
-//! bearer-token middleware in front.
+//! Every route needs a session holding the permission named in
+//! `build_admin_router` (see `frameworks::auth`).
 
 use crate::application::errors::ProxyError;
 use crate::application::use_cases::admin::ConfigPatch;
@@ -310,7 +309,8 @@ async fn update_quota_handler(
     path = "/metrics",
     responses(
         (status = 200, description = "Prometheus text exposition (version 0.0.4)", content_type = "text/plain"),
-        (status = 403, description = "Non-loopback Host header"),
+        (status = 401, description = "No session"),
+        (status = 403, description = "Lacks usage.read"),
     ),
     tag = "Usage"
 )]

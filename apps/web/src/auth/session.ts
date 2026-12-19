@@ -50,10 +50,14 @@ export function useLogout() {
 
 /** An in-app path to return to after login, or `/status` when unsafe or missing. */
 export function safeRedirect(redirect: unknown): string {
+  // Browsers read `\` as `/` and drop tabs and newlines, so `/\evil` would
+  // leave the site: refuse both rather than guess how a URL parses.
   if (
     typeof redirect !== "string" ||
     !redirect.startsWith("/") ||
     redirect.startsWith("//") ||
+    redirect.includes("\\") ||
+    [...redirect].some((c) => c.charCodeAt(0) < 0x20) ||
     redirect.startsWith("/login")
   ) {
     return "/status";

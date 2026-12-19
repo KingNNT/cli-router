@@ -12,7 +12,7 @@ use collector::adapters::gateways::sqlite::OpenCodeUsageSource;
 use collector::adapters::gateways::state_file::{FileWatermarks, default_state_path};
 use collector::application::ports::UsageSource;
 use collector::application::use_cases::SyncUsage;
-use collector::config::{Config, default_config_path};
+use collector::config::{Config, default_config_path, file_warning};
 use collector::errors::FrameworkError;
 use shared::adapters::gateways::sqlite::connection::default_db_path;
 
@@ -48,6 +48,13 @@ fn run() -> Result<bool, FrameworkError> {
             )));
         }
     };
+
+    for warning in [file_warning(&path), cfg.url_warning()]
+        .into_iter()
+        .flatten()
+    {
+        eprintln!("Warning: {warning}");
+    }
 
     let sources: Vec<Arc<dyn UsageSource>> = vec![
         Arc::new(OpenCodeUsageSource::new(
@@ -127,11 +134,6 @@ fn ask(path: &Path) -> Result<Config, FrameworkError> {
         claude_projects: None,
         codex_sessions: None,
     };
-    // Validate through the same rules as a loaded file.
-    let probe = std::env::temp_dir().join(format!("collector-probe-{}.toml", std::process::id()));
-    cfg.save(&probe)?;
-    let checked = Config::load(&probe);
-    let _ = std::fs::remove_file(&probe);
-    checked?;
+    cfg.validate()?;
     Ok(cfg)
 }

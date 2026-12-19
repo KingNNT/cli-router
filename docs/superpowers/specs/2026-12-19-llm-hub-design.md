@@ -168,7 +168,8 @@ its roles. Resolved per request and cached in memory for a short time
 |---|---|
 | `llm.invoke:<glob>` | call `/v1/messages`, `/v1/chat/completions`, `/v1/responses`, `/v1/messages/count_tokens` for a requested model name matching `<glob>` |
 | `usage.ingest` | `POST /v1/usage/ingest` (collector) |
-| `usage.read` | usage, requests, account and quota views |
+| `usage.read` | usage, requests and collected usage views (own rows) |
+| `usage.read_all` | every user's rows, plus the provider account and quota views (`/admin/account/usage`, `/admin/quota/status`), which show shared balances |
 | `credentials.read` / `credentials.write` | credential list / CRUD, tests, OAuth flows |
 | `models.read` / `models.write` | model list / edit |
 | `settings.write` | `/admin/settings`, quota rules |

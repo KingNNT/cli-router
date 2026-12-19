@@ -95,7 +95,6 @@ impl CollectedUsagePort for PgCollectedUsage {
                                $14::int8[], $15::float8[], $16::float8[])
                         AS t(m, s, id, sess, proj, model, prov, at, i, o, r, cr, cw, sc, c)
                    ON CONFLICT (machine_name, source, source_message_id) DO UPDATE SET
-                       user_id = EXCLUDED.user_id,
                        session_id = EXCLUDED.session_id,
                        project = EXCLUDED.project,
                        model = EXCLUDED.model,
@@ -108,7 +107,8 @@ impl CollectedUsagePort for PgCollectedUsage {
                        cache_write_tokens = EXCLUDED.cache_write_tokens,
                        source_cost_usd = EXCLUDED.source_cost_usd,
                        cost_usd = EXCLUDED.cost_usd,
-                       received_at = now()"#,
+                       received_at = now()
+                   WHERE collected_usage.user_id IS NOT DISTINCT FROM EXCLUDED.user_id"#,
                 user_id,
                 &text(|r| &r.machine_name),
                 &source,

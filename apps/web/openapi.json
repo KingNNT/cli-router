@@ -1227,8 +1227,11 @@
               "text/plain": {}
             }
           },
+          "401": {
+            "description": "No session"
+          },
           "403": {
-            "description": "Non-loopback Host header"
+            "description": "Lacks usage.read"
           }
         }
       }
