@@ -20,6 +20,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/bridge/muse-web": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["info_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/bridge/muse-web/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["settings_handler"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/bridge/muse-web/tokens/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rotate_tokens_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/config": {
         parameters: {
             query?: never;
@@ -734,6 +782,58 @@ export interface components {
         ModelsSectionPayload: {
             models: components["schemas"]["ModelEntryPayload"][];
         };
+        /** @description `GET /admin/bridge/muse-web` */
+        MuseBridgeInfo: {
+            /** @description Token the Chrome extension presents. */
+            bridge_token: string;
+            inputs_dir: string;
+            /** Format: int64 */
+            job_timeout_secs: number;
+            /** @description Bearer token for MCP clients (Claude Desktop). */
+            mcp_token: string;
+            recent: components["schemas"]["MuseVideoJobDto"][];
+            status: components["schemas"]["MuseBridgeStatusDto"];
+            videos_dir: string;
+        };
+        /** @description `PUT /admin/bridge/muse-web/settings` */
+        MuseBridgeSettingsRequest: {
+            /**
+             * Format: int64
+             * @description 60–7200 seconds.
+             */
+            job_timeout_secs: number;
+        };
+        /** @description Connection state of the cli-router Muse Chrome extension. */
+        MuseBridgeStatusDto: {
+            /** @description A video is rendering now. */
+            busy: boolean;
+            connected: boolean;
+            extension_version?: string | null;
+            last_error?: string | null;
+            /**
+             * Format: int32
+             * @description Videos waiting for the one rendering now.
+             */
+            queue_len: number;
+            /** @description `ready`, `loading`, `missing` or `signed_out`; absent when not connected. */
+            tab?: string | null;
+        };
+        /** @description One muse.ai video job (kept in memory; recent ones only). */
+        MuseVideoJobDto: {
+            /** Format: int64 */
+            created_at_ms: number;
+            error?: string | null;
+            error_code?: string | null;
+            /** @description File name under `/muse-videos/`. */
+            file_name?: string | null;
+            job_id: string;
+            path?: string | null;
+            progress?: string | null;
+            prompt: string;
+            reply_text?: string | null;
+            /** @description `queued`, `running`, `done` or `failed`. */
+            state: string;
+        };
         /** @description A single message in an OpenAI chat conversation. */
         OpenAIChatMessage: {
             /** @description Message content. */
@@ -1067,6 +1167,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountUsageResponse"];
+                };
+            };
+        };
+    };
+    info_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Muse bridge status, tokens and recent video jobs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MuseBridgeInfo"];
+                };
+            };
+        };
+    };
+    settings_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MuseBridgeSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Settings saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MuseBridgeInfo"];
+                };
+            };
+            /** @description Timeout out of range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    rotate_tokens_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New tokens; the connected extension is dropped */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MuseBridgeInfo"];
                 };
             };
         };

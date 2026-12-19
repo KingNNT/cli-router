@@ -29,6 +29,86 @@
         }
       }
     },
+    "/admin/bridge/muse-web": {
+      "get": {
+        "tags": [
+          "Muse video"
+        ],
+        "operationId": "info_handler",
+        "responses": {
+          "200": {
+            "description": "Muse bridge status, tokens and recent video jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MuseBridgeInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/bridge/muse-web/settings": {
+      "put": {
+        "tags": [
+          "Muse video"
+        ],
+        "operationId": "settings_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MuseBridgeSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Settings saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MuseBridgeInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Timeout out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/bridge/muse-web/tokens/rotate": {
+      "post": {
+        "tags": [
+          "Muse video"
+        ],
+        "operationId": "rotate_tokens_handler",
+        "responses": {
+          "200": {
+            "description": "New tokens; the connected extension is dropped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MuseBridgeInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/config": {
       "get": {
         "tags": [
@@ -1774,6 +1854,170 @@
           }
         }
       },
+      "MuseBridgeInfo": {
+        "type": "object",
+        "description": "`GET /admin/bridge/muse-web`",
+        "required": [
+          "status",
+          "bridge_token",
+          "mcp_token",
+          "job_timeout_secs",
+          "videos_dir",
+          "inputs_dir",
+          "recent"
+        ],
+        "properties": {
+          "bridge_token": {
+            "type": "string",
+            "description": "Token the Chrome extension presents."
+          },
+          "inputs_dir": {
+            "type": "string"
+          },
+          "job_timeout_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "mcp_token": {
+            "type": "string",
+            "description": "Bearer token for MCP clients (Claude Desktop)."
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MuseVideoJobDto"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/MuseBridgeStatusDto"
+          },
+          "videos_dir": {
+            "type": "string"
+          }
+        }
+      },
+      "MuseBridgeSettingsRequest": {
+        "type": "object",
+        "description": "`PUT /admin/bridge/muse-web/settings`",
+        "required": [
+          "job_timeout_secs"
+        ],
+        "properties": {
+          "job_timeout_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "60–7200 seconds.",
+            "minimum": 0
+          }
+        }
+      },
+      "MuseBridgeStatusDto": {
+        "type": "object",
+        "description": "Connection state of the cli-router Muse Chrome extension.",
+        "required": [
+          "connected",
+          "busy",
+          "queue_len"
+        ],
+        "properties": {
+          "busy": {
+            "type": "boolean",
+            "description": "A video is rendering now."
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "extension_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queue_len": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Videos waiting for the one rendering now.",
+            "minimum": 0
+          },
+          "tab": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`ready`, `loading`, `missing` or `signed_out`; absent when not connected."
+          }
+        }
+      },
+      "MuseVideoJobDto": {
+        "type": "object",
+        "description": "One muse.ai video job (kept in memory; recent ones only).",
+        "required": [
+          "job_id",
+          "state",
+          "prompt",
+          "created_at_ms"
+        ],
+        "properties": {
+          "created_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "File name under `/muse-videos/`."
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "reply_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`queued`, `running`, `done` or `failed`."
+          }
+        }
+      },
       "OpenAIChatMessage": {
         "type": "object",
         "description": "A single message in an OpenAI chat conversation.",
@@ -2596,6 +2840,10 @@
     {
       "name": "OAuth",
       "description": "OAuth authentication flows"
+    },
+    {
+      "name": "Muse video",
+      "description": "muse.ai video bridge (Chrome extension + MCP tools)"
     }
   ]
 }

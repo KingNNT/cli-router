@@ -83,6 +83,12 @@ const accountRoute = createRoute({
   ),
 });
 
+const museRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/muse",
+  component: lazyRouteComponent(() => import("./routes/muse"), "MuseScreen"),
+});
+
 const routeTree = rootRoute.addChildren([
   indexRoute,
   statusRoute,
@@ -93,6 +99,7 @@ const routeTree = rootRoute.addChildren([
   usageRoute,
   accountRoute,
   settingsRoute,
+  museRoute,
 ]);
 
 export function createAppRouter(history?: RouterHistory) {

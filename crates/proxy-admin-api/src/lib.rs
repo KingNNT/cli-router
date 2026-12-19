@@ -579,6 +579,58 @@ pub struct ModelUsageDto {
     pub model_breakdown: Vec<ModelBreakdownItemDto>,
 }
 
+/// Connection state of the cli-router Muse Chrome extension.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+pub struct MuseBridgeStatusDto {
+    pub connected: bool,
+    pub extension_version: Option<String>,
+    /// `ready`, `loading`, `missing` or `signed_out`; absent when not connected.
+    pub tab: Option<String>,
+    /// A video is rendering now.
+    pub busy: bool,
+    /// Videos waiting for the one rendering now.
+    pub queue_len: u32,
+    pub last_error: Option<String>,
+}
+
+/// One muse.ai video job (kept in memory; recent ones only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+pub struct MuseVideoJobDto {
+    pub job_id: String,
+    /// `queued`, `running`, `done` or `failed`.
+    pub state: String,
+    pub progress: Option<String>,
+    pub prompt: String,
+    pub created_at_ms: i64,
+    pub path: Option<String>,
+    /// File name under `/muse-videos/`.
+    pub file_name: Option<String>,
+    pub reply_text: Option<String>,
+    pub error_code: Option<String>,
+    pub error: Option<String>,
+}
+
+/// `GET /admin/bridge/muse-web`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+pub struct MuseBridgeInfo {
+    pub status: MuseBridgeStatusDto,
+    /// Token the Chrome extension presents.
+    pub bridge_token: String,
+    /// Bearer token for MCP clients (Claude Desktop).
+    pub mcp_token: String,
+    pub job_timeout_secs: u64,
+    pub videos_dir: String,
+    pub inputs_dir: String,
+    pub recent: Vec<MuseVideoJobDto>,
+}
+
+/// `PUT /admin/bridge/muse-web/settings`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+pub struct MuseBridgeSettingsRequest {
+    /// 60–7200 seconds.
+    pub job_timeout_secs: u64,
+}
+
 #[cfg(test)]
 mod usage_summary_tests {
     use super::*;

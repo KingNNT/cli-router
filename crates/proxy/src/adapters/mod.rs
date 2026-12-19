@@ -1,5 +1,6 @@
 //! Adapters: concrete implementations of application ports.
 
+pub mod bridge;
 pub mod metrics;
 pub mod oauth;
 pub mod providers;

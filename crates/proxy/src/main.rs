@@ -2,23 +2,29 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
+use proxy::adapters::bridge::BridgeHub;
 use proxy::adapters::oauth::OAuthSessionStore;
 use proxy::adapters::oauth::muse::{MuseEndpoints, MuseSessionStore};
 use proxy::adapters::oauth::openai::OAuthSessionStore as OpenAiOAuthSessionStore;
 use proxy::adapters::providers::{LiveProvider, build_from_config};
 use proxy::adapters::quota::InMemoryQuota;
 use proxy::adapters::storage::db_config::DbConfigRepository;
-use proxy::adapters::storage::{AsyncRequestLog, SqliteRequestLogRepository, ensure_current};
-use proxy::application::ports::{
-    ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort,
+use proxy::adapters::storage::{
+    AsyncRequestLog, FsVideoFiles, SqliteMuseBridgeStore, SqliteRequestLogRepository,
+    ensure_current,
 };
+use proxy::application::ports::{
+    ConfigRepository, MuseBridgeSettings, Provider, QuotaPort, RequestLogPort, RequestLogReadPort,
+    VideoFiles,
+};
+use proxy::application::use_cases::MuseVideoJobs;
 use proxy::application::use_cases::{
     CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetCredentialKinds,
     GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, HandleMessages, PatchConfig,
     StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestCredential, UpdateConfig,
 };
-use proxy::frameworks::AdminState;
 use proxy::frameworks::listen::{resolve_listen_addr, running_in_container};
+use proxy::frameworks::{AdminState, MuseState};
 use rusqlite::Connection;
 use shared::adapters::clock::SystemClock;
 use shared::adapters::gateways::CompositePricingRepository;
@@ -251,6 +257,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         request_read.clone(),
     ));
 
+    // muse.ai video bridge (Chrome extension + MCP tools).
+    let muse_settings: Arc<dyn MuseBridgeSettings> =
+        Arc::new(SqliteMuseBridgeStore::new(Connection::open(&db_path)?));
+    let data_dir = db_path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let muse_files: Arc<dyn VideoFiles> = Arc::new(FsVideoFiles::new(data_dir)?);
+    let muse_hub = Arc::new(BridgeHub::new());
+    let muse = MuseState {
+        hub: muse_hub.clone(),
+        jobs: Arc::new(MuseVideoJobs::new(
+            muse_hub,
+            muse_files,
+            muse_settings.clone(),
+            http.clone(),
+            50,
+        )),
+        settings: muse_settings,
+        generate_wait: std::time::Duration::from_secs(45),
+    };
+
     let muse_sessions = Arc::new(MuseSessionStore::new());
     let admin = AdminState {
         get_status: Arc::new(GetStatus::new(
@@ -318,7 +346,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = resolve_listen_addr(cli_router_bind.as_deref(), cli_router_port.as_deref(), port)?;
     tracing::info!(address = %addr, "proxy listening on {addr}");
-    proxy::serve(addr, use_case, admin).await?;
+    proxy::serve(addr, use_case, admin, muse).await?;
     Ok(())
 }
 

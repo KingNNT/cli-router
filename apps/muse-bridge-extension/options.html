@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>cli-router Muse bridge</title>
+    <style>
+      body { font: 14px system-ui, sans-serif; max-width: 520px; margin: 32px auto; color: #222; }
+      label { display: block; margin: 16px 0 4px; font-weight: 600; }
+      input { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; }
+      p.hint { color: #666; margin: 4px 0 0; }
+      button { margin-top: 20px; padding: 6px 14px; font: inherit; }
+      #saved { margin-left: 8px; color: #2a7; }
+    </style>
+  </head>
+  <body>
+    <h1>cli-router Muse bridge</h1>
+    <label for="proxyUrl">Proxy URL</label>
+    <input id="proxyUrl" placeholder="http://127.0.0.1:8787" />
+    <p class="hint">The cli-router address: 8787 for the real service, 8788 for the dev stack.</p>
+    <label for="token">Bridge token</label>
+    <input id="token" type="password" autocomplete="off" />
+    <p class="hint">Copy it from the "Muse video" page of the cli-router web UI.</p>
+    <button id="save">Save</button><span id="saved"></span>
+    <script src="options.js"></script>
+  </body>
+</html>

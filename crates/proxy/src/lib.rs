@@ -17,8 +17,9 @@ pub async fn serve(
     addr: SocketAddr,
     use_case: Arc<HandleMessages>,
     admin: frameworks::AdminState,
+    muse: frameworks::MuseState,
 ) -> Result<(), std::io::Error> {
-    let app = frameworks::build_router(use_case, admin);
+    let app = frameworks::build_router(use_case, admin).merge(frameworks::build_muse_router(muse));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(address = %addr, "proxy listening");
     axum::serve(listener, app)
