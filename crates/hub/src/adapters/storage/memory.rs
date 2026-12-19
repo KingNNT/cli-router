@@ -98,6 +98,8 @@ impl RequestLogPort for InMemoryRequestLog {
     fn insert_started(&self, start: &RequestStart) -> Result<(), ProxyError> {
         self.rows().push(RequestRow {
             id: start.id.clone(),
+            user_id: start.user_id,
+            api_key_id: start.api_key_id,
             started_at_ms: start.started_at,
             finished_at_ms: None,
             provider: start.provider.clone(),
@@ -360,6 +362,7 @@ mod tests {
         RequestStart {
             id: id.into(),
             user_id: None,
+            api_key_id: None,
             provider: "router".into(),
             model: "smart".into(),
             started_at,

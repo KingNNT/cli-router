@@ -80,7 +80,6 @@ async fn start_translation_proxy(leaf: Arc<dyn Provider>) -> SocketAddr {
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -199,6 +198,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
             read.clone(),
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
+        authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
     }
 }
 
@@ -233,7 +233,6 @@ async fn start_translation_proxy_with_repo(
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 

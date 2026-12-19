@@ -2,6 +2,7 @@
 //!
 //! Depends only on ports. No axum, no reqwest, no database driver.
 
+use crate::application::auth::Principal;
 use crate::application::errors::ProxyError;
 use crate::application::ports::{
     ApiFormat, BoxedByteStream, Provider, QuotaPort, RequestLogPort, UpstreamResponse, UsageParser,
@@ -32,9 +33,21 @@ use shared::domain::value_objects::{ModelId, TokenBreakdown, TokenCount};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// `Forbidden` unless the caller may invoke `model` (the full requested
+/// string, before alias or namespace resolution).
+fn check_model(caller: &Principal, model: &str) -> Result<(), ProxyError> {
+    if caller.permissions.may_invoke(model) {
+        return Ok(());
+    }
+    Err(ProxyError::Forbidden(format!(
+        "this key may not use model '{model}'"
+    )))
+}
+
 pub struct CountTokensInput {
     pub headers: HeaderMap,
     pub body: Bytes,
+    pub caller: Principal,
 }
 
 pub struct CountTokensOutput {
@@ -47,6 +60,9 @@ pub struct HandleMessagesInput {
     pub headers: HeaderMap,
     pub body: Bytes,
     pub api_format: ApiFormat,
+    /// Who is calling; the request is billed to them and checked against
+    /// their `llm.invoke` permissions before routing.
+    pub caller: Principal,
 }
 
 pub enum HandleMessagesOutput {
@@ -69,7 +85,6 @@ pub struct HandleMessages {
     request_log: Arc<dyn RequestLogPort>,
     pricing: Arc<dyn PricingRepository>,
     clock: Arc<dyn Clock>,
-    user_id: Option<i64>,
     quota: Arc<dyn QuotaPort>,
 }
 
@@ -79,7 +94,6 @@ impl HandleMessages {
         request_log: Arc<dyn RequestLogPort>,
         pricing: Arc<dyn PricingRepository>,
         clock: Arc<dyn Clock>,
-        user_id: Option<i64>,
         quota: Arc<dyn QuotaPort>,
     ) -> Self {
         Self {
@@ -87,7 +101,6 @@ impl HandleMessages {
             request_log,
             pricing,
             clock,
-            user_id,
             quota,
         }
     }
@@ -103,6 +116,11 @@ impl HandleMessages {
         &self,
         input: CountTokensInput,
     ) -> Result<CountTokensOutput, ProxyError> {
+        let model = serde_json::from_slice::<serde_json::Value>(&input.body)
+            .ok()
+            .and_then(|v| v["model"].as_str().map(str::to_string))
+            .ok_or_else(|| ProxyError::BadRequest("missing model".into()))?;
+        check_model(&input.caller, &model)?;
         let upstream = self
             .provider
             .forward(
@@ -170,12 +188,14 @@ impl HandleMessages {
             .provider
             .parse_model_and_stream(&input.body)
             .map_err(ProxyError::BadRequest)?;
+        check_model(&input.caller, &model)?;
         let request_id = Uuid::new_v4().to_string();
         let started_at = self.clock.now_ms();
 
         self.request_log.insert_started(&RequestStart {
             id: request_id.clone(),
-            user_id: self.user_id,
+            user_id: Some(input.caller.user_id),
+            api_key_id: input.caller.api_key_id,
             provider: self.provider.name().to_string(),
             model: model.clone(),
             started_at,
@@ -572,6 +592,16 @@ fn estimate_tokens(body: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    fn test_caller() -> crate::application::auth::Principal {
+        crate::application::auth::Principal {
+            user_id: 1,
+            username: "t".into(),
+            api_key_id: None,
+            permissions: crate::application::auth::PermissionSet::from_names([
+                "llm.invoke:*".to_string()
+            ]),
+        }
+    }
     use super::*;
     use crate::application::ports::{BoxedByteStream, BoxedError, FormatSupport, UpstreamResponse};
     use async_trait::async_trait;
@@ -825,7 +855,6 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            Some(1),
             noop_quota(),
         );
 
@@ -834,6 +863,7 @@ mod tests {
                 headers: HeaderMap::new(),
                 body: Bytes::from_static(b"{}"),
                 api_format: ApiFormat::Anthropic,
+                caller: test_caller(),
             })
             .await;
 
@@ -861,7 +891,6 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            Some(1),
             noop_quota(),
         );
 
@@ -872,6 +901,7 @@ mod tests {
                     br#"{"model":"claude-3-5-sonnet-20241022","stream":false}"#,
                 ),
                 api_format: ApiFormat::Anthropic,
+                caller: test_caller(),
             })
             .await
             .unwrap();
@@ -910,19 +940,13 @@ mod tests {
             .unwrap();
         let log = Arc::new(FakeRequestLog::default());
         let log_dyn: Arc<dyn RequestLogPort> = log.clone();
-        let uc = HandleMessages::new(
-            Arc::new(prov),
-            log_dyn,
-            pricing,
-            fake_clock(),
-            Some(1),
-            noop_quota(),
-        );
+        let uc = HandleMessages::new(Arc::new(prov), log_dyn, pricing, fake_clock(), noop_quota());
 
         uc.execute(HandleMessagesInput {
             headers: HeaderMap::new(),
             body: Bytes::from_static(br#"{"model":"smart"}"#),
             api_format: ApiFormat::Anthropic,
+            caller: test_caller(),
         })
         .await
         .unwrap();
@@ -955,13 +979,13 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            Some(1),
             noop_quota(),
         );
         uc.execute(HandleMessagesInput {
             headers: HeaderMap::new(),
             body: Bytes::from_static(br#"{"model":"smart"}"#),
             api_format: ApiFormat::Anthropic,
+            caller: test_caller(),
         })
         .await
         .unwrap();
@@ -984,7 +1008,6 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            Some(1),
             noop_quota(),
         );
         let result = uc
@@ -992,6 +1015,7 @@ mod tests {
                 headers: HeaderMap::new(),
                 body: Bytes::from_static(br#"{"model":"smart"}"#),
                 api_format: ApiFormat::Anthropic,
+                caller: test_caller(),
             })
             .await;
         assert!(matches!(result, Err(ProxyError::UpstreamTimeout { .. })));
@@ -1016,7 +1040,6 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            Some(1),
             noop_quota(),
         );
 
@@ -1025,6 +1048,7 @@ mod tests {
                 headers: HeaderMap::new(),
                 body: Bytes::from_static(br#"{"model":"model-x"}"#),
                 api_format: ApiFormat::Anthropic,
+                caller: test_caller(),
             })
             .await
             .unwrap();
@@ -1058,7 +1082,6 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            Some(1),
             noop_quota(),
         );
 
@@ -1067,6 +1090,7 @@ mod tests {
                 headers: HeaderMap::new(),
                 body: Bytes::from_static(br#"{"model":"model-x"}"#),
                 api_format: ApiFormat::Anthropic,
+                caller: test_caller(),
             })
             .await
             .unwrap();
@@ -1160,7 +1184,6 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            Some(1),
             noop_quota(),
         );
 
@@ -1169,6 +1192,7 @@ mod tests {
                 headers: HeaderMap::new(),
                 body: Bytes::from_static(br#"{"model":"model-x"}"#),
                 api_format: ApiFormat::Anthropic,
+                caller: test_caller(),
             })
             .await;
 

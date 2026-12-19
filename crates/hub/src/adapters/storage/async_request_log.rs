@@ -183,6 +183,7 @@ mod tests {
         RequestStart {
             id: id.to_string(),
             user_id: None,
+            api_key_id: None,
             provider: "anthropic".into(),
             model: "claude-x".into(),
             started_at: 1_000,

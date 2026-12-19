@@ -114,6 +114,39 @@ impl IntoResponse for ProxyError {
                 )
                     .into_response()
             }
+            ProxyError::Unauthorized(msg) => (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error":{"type":"authentication_error","message":msg}})),
+            )
+                .into_response(),
+            ProxyError::Forbidden(msg) => (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({"error":{"type":"permission_error","message":msg}})),
+            )
+                .into_response(),
+            ProxyError::NotFound(msg) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error":{"type":"not_found","message":msg}})),
+            )
+                .into_response(),
+            ProxyError::TooManyRequests { retry_after_secs } => {
+                let mut headers = HeaderMap::new();
+                if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+                    headers.insert("retry-after", val);
+                }
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    headers,
+                    Json(serde_json::json!({
+                        "error": {
+                            "type": "rate_limit_error",
+                            "message": "too many attempts, try again later",
+                            "retry_after": retry_after_secs,
+                        }
+                    })),
+                )
+                    .into_response()
+            }
             other => {
                 tracing::error!(error = %other, "internal proxy error");
                 (

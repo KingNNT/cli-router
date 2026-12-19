@@ -1,5 +1,6 @@
 //! ListModels — the model names a client can request (`GET /v1/models`).
 
+use crate::application::auth::Principal;
 use crate::config::Config;
 use std::sync::{Arc, RwLock};
 
@@ -20,12 +21,14 @@ impl ListModels {
         Self { config }
     }
 
-    /// Every model entry name in list order — exact names and wildcard
-    /// patterns alike, so a client sees the globs it can match.
-    pub fn execute(&self) -> Vec<ModelEntry> {
+    /// Every model entry name the caller may invoke, in list order — exact
+    /// names and wildcard patterns alike, so a client sees the globs it can
+    /// match.
+    pub fn execute(&self, caller: &Principal) -> Vec<ModelEntry> {
         let cfg = self.config.read().expect("config rwlock poisoned");
         cfg.models
             .iter()
+            .filter(|m| caller.permissions.may_invoke(&m.name))
             .map(|m| ModelEntry {
                 id: m.name.clone(),
                 owned_by: "cli-router".into(),
@@ -53,6 +56,17 @@ mod tests {
         }
     }
 
+    fn caller(names: &[&str]) -> Principal {
+        Principal {
+            user_id: 1,
+            username: "t".into(),
+            api_key_id: None,
+            permissions: crate::application::auth::PermissionSet::from_names(
+                names.iter().map(|s| s.to_string()),
+            ),
+        }
+    }
+
     fn list(models: Vec<crate::config::ModelEntry>) -> Vec<ModelEntry> {
         let cfg = Config {
             port: 0,
@@ -62,7 +76,7 @@ mod tests {
             models,
             router: Default::default(),
         };
-        ListModels::new(Arc::new(RwLock::new(cfg))).execute()
+        ListModels::new(Arc::new(RwLock::new(cfg))).execute(&caller(&["llm.invoke:*"]))
     }
 
     #[test]
@@ -81,5 +95,23 @@ mod tests {
                 .iter()
                 .all(|e| e.owned_by == "cli-router")
         );
+    }
+
+    #[test]
+    fn lists_only_models_the_caller_may_invoke() {
+        let cfg = Config {
+            port: 0,
+            credentials: vec![],
+            affinity: Default::default(),
+            quota: vec![],
+            models: vec![model("glm-5"), model("smart"), model("glm-*")],
+            router: Default::default(),
+        };
+        let ids: Vec<String> = ListModels::new(Arc::new(RwLock::new(cfg)))
+            .execute(&caller(&["llm.invoke:glm-*", "usage.read"]))
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, ["glm-5", "glm-*"]);
     }
 }

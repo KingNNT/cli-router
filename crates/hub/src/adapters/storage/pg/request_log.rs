@@ -49,10 +49,11 @@ impl RequestLogWriter for PgRequestLog {
         let provider = pg_text(&start.provider);
         let model = pg_text(&start.model);
         sqlx::query!(
-            "INSERT INTO requests (id, user_id, provider, model, status, started_at) \
-             VALUES ($1, $2, $3, $4, 'started', to_timestamp($5::float8 / 1000))",
+            "INSERT INTO requests (id, user_id, api_key_id, provider, model, status, started_at) \
+             VALUES ($1, $2, $3, $4, $5, 'started', to_timestamp($6::float8 / 1000))",
             start.id,
             start.user_id,
+            start.api_key_id,
             provider.as_ref(),
             model.as_ref(),
             ms(start.started_at),
@@ -181,7 +182,7 @@ impl RequestLogReadPort for PgRequestLog {
 
     async fn recent(&self, limit: u32, offset: u32) -> Result<Vec<RequestRow>, ProxyError> {
         let rows = sqlx::query!(
-            r#"SELECT id, provider, model, status, error_message,
+            r#"SELECT id, user_id, api_key_id, provider, model, status, error_message,
                       translation_direction, upstream_model,
                       input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                       (extract(epoch from started_at) * 1000)::bigint AS "started_at_ms!",
@@ -199,6 +200,8 @@ impl RequestLogReadPort for PgRequestLog {
             .into_iter()
             .map(|r| RequestRow {
                 id: r.id,
+                user_id: r.user_id,
+                api_key_id: r.api_key_id,
                 started_at_ms: r.started_at_ms,
                 finished_at_ms: r.finished_at_ms,
                 provider: r.provider,

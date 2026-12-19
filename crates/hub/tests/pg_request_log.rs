@@ -15,6 +15,7 @@ fn start(id: &str, provider: &str, model: &str, started_at: i64) -> RequestStart
     RequestStart {
         id: id.into(),
         user_id: None,
+        api_key_id: None,
         provider: provider.into(),
         model: model.into(),
         started_at,

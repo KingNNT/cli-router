@@ -133,6 +133,7 @@ async fn start() -> std::net::SocketAddr {
             read,
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
+        authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
     };
     let request_log: Arc<dyn RequestLogPort> = repo;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -142,7 +143,6 @@ async fn start() -> std::net::SocketAddr {
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -45,6 +45,8 @@ pub struct AdminState {
     pub account_usage: Arc<GetAccountUsage>,
     /// Prometheus metrics served at `/metrics`.
     pub metrics: Arc<crate::adapters::metrics::Metrics>,
+    /// Resolves keys and sessions to a caller.
+    pub authenticator: Arc<dyn crate::application::auth::Authenticator>,
 }
 
 impl FromRef<AdminState> for Arc<GetUsageSummary> {

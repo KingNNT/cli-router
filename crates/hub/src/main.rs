@@ -214,13 +214,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hub::adapters::providers::builder::LiveAccountUsage::new(cfg_lock.clone()),
     );
 
+    let auth_repo = Arc::new(hub::adapters::storage::pg::auth::PgAuthRepository::new(
+        pool.clone(),
+    ));
+    let auth_service = Arc::new(hub::application::auth::AuthService::new(
+        auth_repo.clone(),
+        auth_repo.clone(),
+        Arc::new(hub::adapters::auth::Argon2Hasher),
+        Arc::new(hub::adapters::auth::RandomTokens),
+        clock.clone(),
+    ));
+
     let use_case = Arc::new(HandleMessages::new(
         provider,
         request_log,
         pricing,
         clock,
-        // Requests are not tied to a user until auth lands (phase 3).
-        None,
         quota_port.clone(),
     ));
 
@@ -343,6 +352,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         quota_status,
         account_usage,
         metrics,
+        authenticator: auth_service.clone(),
     };
 
     let addr = resolve_listen_addr(cli_router_bind.as_deref(), cli_router_port.as_deref(), port)?;

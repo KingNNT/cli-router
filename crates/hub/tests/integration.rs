@@ -65,7 +65,6 @@ async fn start_proxy(upstream_url: String) -> (SocketAddr, Arc<InMemoryRequestLo
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -182,6 +181,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
             read.clone(),
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
+        authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
     }
 }
 
@@ -318,7 +318,6 @@ async fn admin_config_put_saves_to_db_and_replaces_in_memory() {
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -483,7 +482,6 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
     let oauth_sessions = Arc::new(hub::adapters::oauth::OAuthSessionStore::new());
@@ -554,6 +552,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
             read.clone(),
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
+        authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -846,7 +845,6 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -1298,13 +1296,13 @@ async fn count_tokens_for_a_responses_model_never_reaches_the_responses_endpoint
         request_log,
         Arc::new(NullPricing),
         Arc::new(SystemClock),
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     );
 
     let body = Bytes::from(r#"{"model":"grok-4.5","messages":[{"role":"user","content":"hi"}]}"#);
     let out = use_case
         .count_tokens(CountTokensInput {
+            caller: hub::adapters::auth::FixedAuthenticator::allow_all().0,
             headers: HeaderMap::new(),
             body,
         })

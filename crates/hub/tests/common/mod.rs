@@ -130,6 +130,18 @@ impl std::fmt::Display for Proxy {
 }
 
 pub async fn start_with_config(cfg: Config) -> Proxy {
+    start_with_auth(
+        cfg,
+        Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
+    )
+    .await
+}
+
+/// Like `start_with_config`, with `authenticator` resolving keys and sessions.
+pub async fn start_with_auth(
+    cfg: Config,
+    authenticator: Arc<dyn hub::application::auth::Authenticator>,
+) -> Proxy {
     let repo = Arc::new(InMemoryRequestLog::new());
     let read: Arc<dyn RequestLogReadPort> = repo.clone();
     let metrics = Arc::new(hub::adapters::metrics::Metrics::new());
@@ -202,6 +214,7 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
             read.clone(),
         )),
         metrics,
+        authenticator,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let use_case = Arc::new(HandleMessages::new(
@@ -209,7 +222,6 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
         request_log,
         Arc::new(NullPricing),
         clock,
-        None,
         quota,
     ));
     let app = build_router(use_case, admin);

@@ -38,6 +38,7 @@ fn seed(log: &InMemoryRequestLog, id: &str, started_ms: i64, model: &str, cost: 
     log.insert_started(&RequestStart {
         id: id.into(),
         user_id: None,
+        api_key_id: None,
         provider: "anthropic".into(),
         model: model.into(),
         started_at: started_ms,
