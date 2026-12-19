@@ -49,6 +49,10 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
 
     let mut content = Vec::<Value>::new();
 
+    if let Some(reasoning) = reasoning_text(message) {
+        content.push(json!({"type": "thinking", "thinking": reasoning, "signature": ""}));
+    }
+
     if let Some(text) = message.get("content").and_then(|c| c.as_str())
         && !text.is_empty()
     {
@@ -127,9 +131,36 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
     }))
 }
 
+/// The reasoning an OpenAI-compatible upstream returned beside the answer:
+/// `reasoning_content` (DeepSeek, Kimi, GLM, MiniMax) or `reasoning`
+/// (OpenRouter-style). Shared with the stream translator, whose deltas carry
+/// the same keys.
+pub(crate) fn reasoning_text(message_or_delta: &Value) -> Option<&str> {
+    ["reasoning_content", "reasoning"]
+        .iter()
+        .filter_map(|k| message_or_delta.get(*k).and_then(|r| r.as_str()))
+        .find(|r| !r.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reasoning_content_becomes_leading_thinking_block() {
+        let body = serde_json::to_vec(&json!({
+            "id": "c1", "model": "deepseek-reasoner",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": "4", "reasoning_content": "2+2 is 4"
+            }}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+        }))
+        .unwrap();
+        let out = run(&body);
+        assert_eq!(out["content"][0]["type"], "thinking");
+        assert_eq!(out["content"][0]["thinking"], "2+2 is 4");
+        assert_eq!(out["content"][1], json!({"type": "text", "text": "4"}));
+    }
 
     fn run(body: &[u8]) -> Value {
         serde_json::from_slice(&translate(body).unwrap()).unwrap()

@@ -26,8 +26,14 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
         m.insert("model".into(), model.clone());
     }
 
-    // max_tokens: required by Anthropic; default to 4096 if absent (OpenAI treats it as optional)
-    let max_tokens = v.get("max_tokens").cloned().unwrap_or(json!(4096));
+    // max_tokens: required by Anthropic; default to 4096 if absent (OpenAI treats it as optional).
+    // Newer OpenAI clients send `max_completion_tokens` instead (`max_tokens` is deprecated).
+    let max_tokens = v
+        .get("max_tokens")
+        .or_else(|| v.get("max_completion_tokens"))
+        .filter(|t| !t.is_null())
+        .cloned()
+        .unwrap_or(json!(4096));
     m.insert("max_tokens".into(), max_tokens);
 
     // sampling — passthrough
@@ -56,6 +62,21 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
     // tool_choice — reverse mapping
     if let Some(tc) = v.get("tool_choice") {
         m.insert("tool_choice".into(), translate_tool_choice(tc));
+    }
+
+    // parallel_tool_calls: false → disable_parallel_tool_use, which Anthropic
+    // carries on tool_choice (absent there means auto). `none` has no such field.
+    if v.get("parallel_tool_calls").and_then(|p| p.as_bool()) == Some(false)
+        && m.contains_key("tools")
+    {
+        let tc = m
+            .entry("tool_choice")
+            .or_insert_with(|| json!({"type": "auto"}));
+        if tc.get("type").and_then(|t| t.as_str()) != Some("none")
+            && let Some(obj) = tc.as_object_mut()
+        {
+            obj.insert("disable_parallel_tool_use".into(), json!(true));
+        }
     }
 
     // messages: extract system + build Anthropic messages
@@ -102,11 +123,9 @@ fn translate_tool_choice(tc: &Value) -> Value {
 /// Parse the OpenAI messages array.
 ///
 /// Rules:
-/// - The first message with role=system is extracted to the top-level `system` field.
-/// - Subsequent system messages are dropped with a debug-log warning. This is a deliberate
-///   simplification: Anthropic only has a single top-level system field; merging later system
-///   messages into user turns would be surprising and lossy. Debug-logging ensures the drop
-///   is visible in traces.
+/// - Every role=system or role=developer message (OpenAI's newer name for system) is
+///   folded into the single top-level `system` field, in order, separated by a blank line.
+///   Anthropic has no mid-conversation system turn; keeping the text beats dropping it.
 /// - role=tool messages become a standalone user message containing a single tool_result block.
 ///   Each tool result stays in its own user turn so the mapping is 1:1 and unambiguous.
 fn build_anthropic_messages(req: &Value) -> Result<(Option<String>, Vec<Value>), ProxyError> {
@@ -122,17 +141,13 @@ fn build_anthropic_messages(req: &Value) -> Result<(Option<String>, Vec<Value>),
         let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("");
 
         match role {
-            "system" => {
+            "system" | "developer" => {
                 let text = extract_text_content(msg);
-                if system.is_none() {
-                    system = Some(text);
-                } else {
-                    // subsequent system messages: drop with warning
-                    tracing::debug!(
-                        target: "translation",
-                        "subsequent system message dropped (Anthropic only supports one system field)"
-                    );
-                }
+                system = Some(match system {
+                    Some(prev) if !text.is_empty() => format!("{prev}\n\n{text}"),
+                    Some(prev) => prev,
+                    None => text,
+                });
             }
             "user" => {
                 messages.push(translate_user_message(msg));
@@ -182,7 +197,7 @@ fn extract_text_content(msg: &Value) -> String {
 /// Translate a user-role OpenAI message to Anthropic format.
 ///
 /// Content may be a string, an array of {type:"text"|"image_url"} parts, or null.
-/// image_url parts are dropped with a warning (multimodal out of scope).
+/// image_url parts become Anthropic image blocks (see `openai_image_to_anthropic`).
 fn translate_user_message(msg: &Value) -> Value {
     match msg.get("content") {
         Some(Value::String(s)) => json!({"role": "user", "content": s}),
@@ -198,12 +213,13 @@ fn translate_user_message(msg: &Value) -> Value {
                             .to_string();
                         blocks.push(json!({"type": "text", "text": text}));
                     }
-                    Some("image_url") => {
-                        tracing::warn!(
+                    Some("image_url") => match openai_image_to_anthropic(part) {
+                        Some(block) => blocks.push(block),
+                        None => tracing::warn!(
                             target: "translation",
-                            "image_url content part dropped (multimodal out of scope)"
-                        );
-                    }
+                            "image_url content part without a usable url dropped"
+                        ),
+                    },
                     Some(other) => {
                         tracing::debug!(
                             target: "translation",
@@ -284,14 +300,32 @@ fn translate_assistant_message(msg: &Value) -> Result<Value, ProxyError> {
     Ok(json!({"role": "assistant", "content": content}))
 }
 
+/// An OpenAI `image_url` part as an Anthropic image block: a base64 data URL
+/// becomes a base64 source, anything else a url source.
+fn openai_image_to_anthropic(part: &Value) -> Option<Value> {
+    let url = part
+        .pointer("/image_url/url")
+        .or_else(|| part.get("image_url"))
+        .and_then(|u| u.as_str())?;
+    if let Some(rest) = url.strip_prefix("data:") {
+        let (media_type, data) = rest.split_once(";base64,")?;
+        return Some(json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": media_type, "data": data}
+        }));
+    }
+    Some(json!({"type": "image", "source": {"type": "url", "url": url}}))
+}
+
 /// Translate a role=tool OpenAI message to an Anthropic user message with a tool_result block.
 fn translate_tool_message(msg: &Value) -> Value {
     let tool_call_id = msg.get("tool_call_id").cloned().unwrap_or(Value::Null);
-    let content_str = msg
-        .get("content")
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string();
+    // Content is a string or, in newer clients, an array of text parts.
+    let content_str = match msg.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(_)) => extract_text_content(msg),
+        _ => String::new(),
+    };
     json!({
         "role": "user",
         "content": [{
@@ -328,16 +362,16 @@ mod tests {
     }
 
     #[test]
-    fn multiple_system_messages_keeps_first_drops_rest() {
-        // Second system message is silently dropped (debug-logged).
-        // The Anthropic API only supports a single top-level system field.
+    fn system_and_developer_messages_fold_into_system() {
+        // Anthropic has one top-level system field; later system turns and
+        // the newer `developer` role are appended to it rather than dropped.
         let body = br#"{"model":"x","messages":[
             {"role":"system","content":"First system."},
-            {"role":"system","content":"Second system (dropped)."},
-            {"role":"user","content":"Hello"}
+            {"role":"user","content":"Hello"},
+            {"role":"developer","content":"Second instructions."}
         ]}"#;
         let out: Value = serde_json::from_slice(&translate(body).unwrap()).unwrap();
-        assert_eq!(out["system"], "First system.");
+        assert_eq!(out["system"], "First system.\n\nSecond instructions.");
         // Only the user message survives in messages[]
         assert_eq!(out["messages"].as_array().unwrap().len(), 1);
     }
@@ -450,16 +484,61 @@ mod tests {
     }
 
     #[test]
-    fn image_url_part_dropped_with_warning() {
+    fn image_url_parts_become_image_blocks() {
         let body = br#"{"model":"x","messages":[
             {"role":"user","content":[
                 {"type":"text","text":"describe this"},
-                {"type":"image_url","image_url":{"url":"https://example.com/img.png"}}
+                {"type":"image_url","image_url":{"url":"https://example.com/img.png"}},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}
             ]}
         ]}"#;
         let out: Value = serde_json::from_slice(&translate(body).unwrap()).unwrap();
-        // image_url dropped; only the text block remains → simplified to string
-        assert_eq!(out["messages"][0]["content"], "describe this");
+        let content = &out["messages"][0]["content"];
+        assert_eq!(content[0], json!({"type":"text","text":"describe this"}));
+        assert_eq!(
+            content[1],
+            json!({"type":"image","source":{"type":"url","url":"https://example.com/img.png"}})
+        );
+        assert_eq!(
+            content[2],
+            json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}})
+        );
+    }
+
+    #[test]
+    fn max_completion_tokens_is_used_when_max_tokens_is_absent() {
+        let body = br#"{"model":"x","messages":[],"max_completion_tokens":2048}"#;
+        let out: Value = serde_json::from_slice(&translate(body).unwrap()).unwrap();
+        assert_eq!(out["max_tokens"], 2048);
+    }
+
+    #[test]
+    fn tool_message_with_text_parts_keeps_its_text() {
+        let body = br#"{"model":"x","messages":[
+            {"role":"tool","tool_call_id":"tc1","content":[{"type":"text","text":"42"}]}
+        ]}"#;
+        let out: Value = serde_json::from_slice(&translate(body).unwrap()).unwrap();
+        assert_eq!(out["messages"][0]["content"][0]["content"], "42");
+    }
+
+    #[test]
+    fn parallel_tool_calls_false_disables_parallel_tool_use() {
+        let body = br#"{"model":"x","messages":[],"parallel_tool_calls":false,
+            "tools":[{"type":"function","function":{"name":"a","parameters":{"type":"object"}}}]}"#;
+        let out: Value = serde_json::from_slice(&translate(body).unwrap()).unwrap();
+        assert_eq!(
+            out["tool_choice"],
+            json!({"type":"auto","disable_parallel_tool_use":true})
+        );
+
+        let body =
+            br#"{"model":"x","messages":[],"parallel_tool_calls":false,"tool_choice":"required",
+            "tools":[{"type":"function","function":{"name":"a","parameters":{"type":"object"}}}]}"#;
+        let out: Value = serde_json::from_slice(&translate(body).unwrap()).unwrap();
+        assert_eq!(
+            out["tool_choice"],
+            json!({"type":"any","disable_parallel_tool_use":true})
+        );
     }
 
     #[test]

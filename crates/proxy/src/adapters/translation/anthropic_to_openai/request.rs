@@ -56,6 +56,14 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
     // tool_choice
     if let Some(tc) = v.get("tool_choice") {
         m.insert("tool_choice".into(), translate_tool_choice(tc));
+        if tc
+            .get("disable_parallel_tool_use")
+            .and_then(|d| d.as_bool())
+            == Some(true)
+            && v.get("tools").is_some()
+        {
+            m.insert("parallel_tool_calls".into(), json!(false));
+        }
     }
 
     // messages: build OpenAI messages from Anthropic system + messages
@@ -475,8 +483,14 @@ fn translate_message(msg: &Value) -> Result<Vec<Value>, ProxyError> {
         Value::String(s) => Ok(vec![json!({"role": role, "content": s})]),
         Value::Array(blocks) => {
             let mut text_parts = Vec::<String>::new();
+            // Text and image parts in order; only used when an image is present,
+            // otherwise the message keeps the plain-string content form.
+            let mut parts = Vec::<Value>::new();
+            let mut has_image = false;
+            let mut reasoning = Vec::<String>::new();
             let mut tool_calls = Vec::<Value>::new();
             let mut tool_messages = Vec::<Value>::new();
+            let mut tool_images = Vec::<Value>::new();
 
             for block in blocks {
                 let btype = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -484,8 +498,32 @@ fn translate_message(msg: &Value) -> Result<Vec<Value>, ProxyError> {
                     "text" => {
                         if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
                             text_parts.push(t.to_string());
+                            parts.push(json!({"type": "text", "text": t}));
                         }
                     }
+                    // Reasoning-capable OpenAI-compatible upstreams (DeepSeek,
+                    // Kimi, GLM) want earlier reasoning sent back as
+                    // `reasoning_content`, and DeepSeek rejects a tool-call turn
+                    // in thinking mode without it. Only unsigned blocks qualify:
+                    // those are the ones the response translators made from an
+                    // upstream's `reasoning_content`. A signed block is Claude's
+                    // own reasoning (e.g. after a failover), which a strict
+                    // upstream like OpenAI would reject as an unknown field.
+                    "thinking"
+                        if role == "assistant"
+                            && block
+                                .get("signature")
+                                .and_then(|s| s.as_str())
+                                .is_none_or(str::is_empty) =>
+                    {
+                        if let Some(t) = block.get("thinking").and_then(|v| v.as_str())
+                            && !t.is_empty()
+                        {
+                            reasoning.push(t.to_string());
+                        }
+                    }
+                    // Encrypted Anthropic reasoning means nothing to another vendor.
+                    "thinking" | "redacted_thinking" => {}
                     "tool_use" => {
                         let id = block.get("id").cloned().unwrap_or(Value::String("".into()));
                         let name = block.get("name").cloned().unwrap_or(Value::Null);
@@ -500,17 +538,36 @@ fn translate_message(msg: &Value) -> Result<Vec<Value>, ProxyError> {
                     "tool_result" => {
                         let tool_use_id = block.get("tool_use_id").cloned().unwrap_or(Value::Null);
                         let tr_content = block.get("content").cloned().unwrap_or(Value::Null);
-                        let flat = flatten_text(&tr_content);
+                        let mut flat = flatten_text(&tr_content);
+                        // OpenAI tool messages have no error flag; say it in the text
+                        // so the model still learns the call failed.
+                        if block.get("is_error").and_then(|e| e.as_bool()) == Some(true) {
+                            flat = if flat.is_empty() {
+                                "Error".to_string()
+                            } else {
+                                format!("Error: {flat}")
+                            };
+                        }
                         tool_messages.push(json!({
                             "role": "tool",
                             "tool_call_id": tool_use_id,
                             "content": flat,
                         }));
+                        // OpenAI tool messages are text-only: images a tool returned
+                        // (screenshots, image reads) ride in a user message after them.
+                        if let Some(items) = tr_content.as_array() {
+                            tool_images.extend(items.iter().filter_map(anthropic_image_to_openai));
+                        }
                     }
-                    "image" => {
-                        // out of scope: drop with warning
-                        tracing::warn!(target: "translation", "image block dropped (out of scope)");
-                    }
+                    "image" => match anthropic_image_to_openai(block) {
+                        Some(part) => {
+                            parts.push(part);
+                            has_image = true;
+                        }
+                        None => {
+                            tracing::warn!(target: "translation", "image block with unsupported source dropped");
+                        }
+                    },
                     other => {
                         tracing::debug!(target: "translation", block_type = %other, "unknown block type, dropped");
                     }
@@ -518,10 +575,12 @@ fn translate_message(msg: &Value) -> Result<Vec<Value>, ProxyError> {
             }
 
             let mut result = Vec::new();
-            if !text_parts.is_empty() || !tool_calls.is_empty() {
+            if !text_parts.is_empty() || !tool_calls.is_empty() || has_image {
                 let mut msg_out = json!({"role": role});
                 let mo = msg_out.as_object_mut().unwrap();
-                if !text_parts.is_empty() {
+                if has_image {
+                    mo.insert("content".into(), Value::Array(parts));
+                } else if !text_parts.is_empty() {
                     mo.insert("content".into(), Value::String(text_parts.join("\n")));
                 } else {
                     mo.insert("content".into(), Value::Null);
@@ -529,13 +588,46 @@ fn translate_message(msg: &Value) -> Result<Vec<Value>, ProxyError> {
                 if !tool_calls.is_empty() {
                     mo.insert("tool_calls".into(), Value::Array(tool_calls));
                 }
+                if !reasoning.is_empty() {
+                    mo.insert(
+                        "reasoning_content".into(),
+                        Value::String(reasoning.join("\n")),
+                    );
+                }
                 result.push(msg_out);
             }
             result.extend(tool_messages);
+            if !tool_images.is_empty() {
+                let mut content = vec![
+                    json!({"type": "text", "text": "Images returned by the tool call above:"}),
+                ];
+                content.extend(tool_images);
+                result.push(json!({"role": "user", "content": content}));
+            }
             Ok(result)
         }
         _ => Ok(vec![]), // unrecognized content type
     }
+}
+
+/// An Anthropic `image` block as an OpenAI `image_url` content part. Base64
+/// sources become a data URL; `file` sources (Files API ids) have no OpenAI
+/// equivalent and yield `None`, as does anything that is not an image block.
+fn anthropic_image_to_openai(block: &Value) -> Option<Value> {
+    if block.get("type").and_then(|t| t.as_str()) != Some("image") {
+        return None;
+    }
+    let source = block.get("source")?;
+    let url = match source.get("type").and_then(|t| t.as_str())? {
+        "base64" => format!(
+            "data:{};base64,{}",
+            source.get("media_type").and_then(|m| m.as_str())?,
+            source.get("data").and_then(|d| d.as_str())?
+        ),
+        "url" => source.get("url").and_then(|u| u.as_str())?.to_string(),
+        _ => return None,
+    };
+    Some(json!({"type": "image_url", "image_url": {"url": url}}))
 }
 
 /// Flatten a JSON value to plain text. String → itself; array of {type:"text", text} → joined.
@@ -1284,5 +1376,106 @@ mod tests {
         assert_eq!(msgs[3]["content"], "intermediate assistant");
         assert_eq!(msgs[4]["role"], "user");
         assert_eq!(msgs[4]["content"], "intermediate message 2");
+    }
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+
+    fn run(body: Value) -> Value {
+        serde_json::from_slice(&translate(&serde_json::to_vec(&body).unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn assistant_thinking_becomes_reasoning_content() {
+        let out = run(json!({"model":"x","max_tokens":10,"messages":[
+            {"role":"assistant","content":[
+                {"type":"thinking","thinking":"let me look","signature":""},
+                {"type":"redacted_thinking","data":"enc"},
+                {"type":"tool_use","id":"t1","name":"ls","input":{}}
+            ]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}]}
+        ]}));
+        let msg = &out["messages"][0];
+        assert_eq!(msg["reasoning_content"], "let me look");
+        assert_eq!(msg["content"], Value::Null);
+        assert_eq!(msg["tool_calls"][0]["id"], "t1");
+    }
+
+    #[test]
+    fn signed_claude_thinking_is_not_sent_as_reasoning_content() {
+        let out = run(json!({"model":"x","max_tokens":10,"messages":[
+            {"role":"assistant","content":[
+                {"type":"thinking","thinking":"claude reasoning","signature":"EqoBCkgIAR"},
+                {"type":"text","text":"hi"}
+            ]}
+        ]}));
+        assert!(out["messages"][0].get("reasoning_content").is_none());
+        assert_eq!(out["messages"][0]["content"], "hi");
+    }
+
+    #[test]
+    fn assistant_without_thinking_has_no_reasoning_content() {
+        let out = run(json!({"model":"x","max_tokens":10,"messages":[
+            {"role":"assistant","content":[{"type":"text","text":"hi"}]}
+        ]}));
+        assert!(out["messages"][0].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn user_image_becomes_image_url_part_in_order() {
+        let out = run(json!({"model":"x","max_tokens":10,"messages":[
+            {"role":"user","content":[
+                {"type":"text","text":"what is this?"},
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},
+                {"type":"image","source":{"type":"url","url":"https://e.x/a.jpg"}}
+            ]}
+        ]}));
+        let content = &out["messages"][0]["content"];
+        assert_eq!(content[0], json!({"type":"text","text":"what is this?"}));
+        assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(content[2]["image_url"]["url"], "https://e.x/a.jpg");
+    }
+
+    #[test]
+    fn tool_result_error_flag_is_spelled_out() {
+        let out = run(json!({"model":"x","max_tokens":10,"messages":[
+            {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"ls","input":{}}]},
+            {"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"no such dir"}
+            ]}
+        ]}));
+        assert_eq!(out["messages"][1]["content"], "Error: no such dir");
+    }
+
+    #[test]
+    fn tool_result_images_follow_the_tool_message() {
+        let out = run(json!({"model":"x","max_tokens":10,"messages":[
+            {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"shot","input":{}}]},
+            {"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"t1","content":[
+                    {"type":"text","text":"captured"},
+                    {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"BBBB"}}
+                ]}
+            ]}
+        ]}));
+        let msgs = out["messages"].as_array().unwrap();
+        assert_eq!(msgs[1]["role"], "tool");
+        assert_eq!(msgs[1]["content"], "captured");
+        assert_eq!(msgs[2]["role"], "user");
+        assert_eq!(
+            msgs[2]["content"][1]["image_url"]["url"],
+            "data:image/jpeg;base64,BBBB"
+        );
+    }
+
+    #[test]
+    fn disable_parallel_tool_use_maps_to_parallel_tool_calls() {
+        let out = run(json!({"model":"x","max_tokens":10,"messages":[],
+            "tools":[{"name":"a","input_schema":{"type":"object"}}],
+            "tool_choice":{"type":"auto","disable_parallel_tool_use":true}}));
+        assert_eq!(out["parallel_tool_calls"], false);
+        assert_eq!(out["tool_choice"], "auto");
     }
 }

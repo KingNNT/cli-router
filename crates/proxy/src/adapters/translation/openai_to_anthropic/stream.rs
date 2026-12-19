@@ -41,6 +41,10 @@ pub struct AnthropicToOpenAiStream {
     next_tool_idx: usize,
     finish_reason: Option<&'static str>,
     pending_usage: Option<Value>,
+    /// Input and cache-read counts from `message_start`. Anthropic reports
+    /// them there; `message_delta` usually carries only `output_tokens`.
+    start_input_tokens: u64,
+    start_cached_tokens: u64,
     closed: bool,
 }
 
@@ -60,6 +64,8 @@ impl AnthropicToOpenAiStream {
             next_tool_idx: 0,
             finish_reason: None,
             pending_usage: None,
+            start_input_tokens: 0,
+            start_cached_tokens: 0,
             closed: false,
         }
     }
@@ -88,6 +94,15 @@ impl AnthropicToOpenAiStream {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let usage = message.get("usage").unwrap_or(&Value::Null);
+                self.start_input_tokens = usage
+                    .get("input_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                self.start_cached_tokens = usage
+                    .get("cache_read_input_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
 
                 // Emit the role chunk
                 out.push(chunk(
@@ -107,8 +122,8 @@ impl AnthropicToOpenAiStream {
                     .and_then(|t| t.as_str())
                     .unwrap_or("")
                 {
-                    "text" => {
-                        // No emit; text deltas follow
+                    "text" | "thinking" | "redacted_thinking" => {
+                        // No emit; text and thinking deltas follow
                     }
                     "tool_use" => {
                         let tool_idx = self.next_tool_idx;
@@ -157,6 +172,15 @@ impl AnthropicToOpenAiStream {
                         let oai_delta = json!({"content": text});
                         out.push(chunk(&self.chunk_id, &self.model, oai_delta, None, None));
                     }
+                    "thinking_delta" => {
+                        let thinking = delta.get("thinking").and_then(|t| t.as_str()).unwrap_or("");
+                        if !thinking.is_empty() {
+                            let oai_delta = json!({"reasoning_content": thinking});
+                            out.push(chunk(&self.chunk_id, &self.model, oai_delta, None, None));
+                        }
+                    }
+                    // Signatures only matter to Anthropic itself.
+                    "signature_delta" => {}
                     "input_json_delta" => {
                         let partial = delta
                             .get("partial_json")
@@ -210,11 +234,14 @@ impl AnthropicToOpenAiStream {
                 if let Some(u) = usage {
                     let output_tokens =
                         u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let input_tokens = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let input_tokens = u
+                        .get("input_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(self.start_input_tokens);
                     let cached = u
                         .get("cache_read_input_tokens")
                         .and_then(|v| v.as_u64())
-                        .unwrap_or(0);
+                        .unwrap_or(self.start_cached_tokens);
                     self.pending_usage = Some(json!({
                         "prompt_tokens": input_tokens,
                         "completion_tokens": output_tokens,
@@ -228,10 +255,10 @@ impl AnthropicToOpenAiStream {
                 // Emit final chunk + [DONE]
                 let fr = self.finish_reason.unwrap_or("stop");
                 let usage = self.pending_usage.clone().unwrap_or(json!({
-                    "prompt_tokens": 0,
+                    "prompt_tokens": self.start_input_tokens,
                     "completion_tokens": 0,
-                    "total_tokens": 0,
-                    "prompt_tokens_details": {"cached_tokens": 0}
+                    "total_tokens": self.start_input_tokens,
+                    "prompt_tokens_details": {"cached_tokens": self.start_cached_tokens}
                 }));
                 out.push(chunk(
                     &self.chunk_id,
@@ -303,6 +330,74 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn thinking_deltas_stream_as_reasoning_content() {
+        let mut fsm = AnthropicToOpenAiStream::new();
+        let events = vec![
+            anth_event(
+                "message_start",
+                json!({"message": {"id": "msg_1", "model": "claude", "usage": {"input_tokens": 7}}}),
+            ),
+            anth_event(
+                "content_block_start",
+                json!({"index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+            ),
+            anth_event(
+                "content_block_delta",
+                json!({"index": 0, "delta": {"type": "thinking_delta", "thinking": "hmm"}}),
+            ),
+            anth_event(
+                "content_block_delta",
+                json!({"index": 0, "delta": {"type": "signature_delta", "signature": "sig"}}),
+            ),
+            anth_event("content_block_stop", json!({"index": 0})),
+            anth_event(
+                "content_block_start",
+                json!({"index": 1, "content_block": {"type": "text", "text": ""}}),
+            ),
+            anth_event(
+                "content_block_delta",
+                json!({"index": 1, "delta": {"type": "text_delta", "text": "Hi"}}),
+            ),
+            anth_event("content_block_stop", json!({"index": 1})),
+            anth_event(
+                "message_delta",
+                json!({"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}}),
+            ),
+            anth_event("message_stop", json!({})),
+        ];
+        let chunks: Vec<Value> = collect(&mut fsm, &events).into_iter().flatten().collect();
+        let deltas: Vec<&Value> = chunks.iter().map(|c| &c["choices"][0]["delta"]).collect();
+        assert_eq!(*deltas[1], json!({"reasoning_content": "hmm"}));
+        assert_eq!(*deltas[2], json!({"content": "Hi"}));
+        assert_eq!(chunks.len(), 4, "role, reasoning, text, final");
+    }
+
+    /// Anthropic reports input tokens in `message_start`; a `message_delta`
+    /// with only `output_tokens` must not zero them out.
+    #[test]
+    fn input_tokens_come_from_message_start() {
+        let mut fsm = AnthropicToOpenAiStream::new();
+        let events = vec![
+            anth_event(
+                "message_start",
+                json!({"message": {"id": "msg_1", "model": "claude",
+                "usage": {"input_tokens": 120, "cache_read_input_tokens": 100}}}),
+            ),
+            anth_event(
+                "message_delta",
+                json!({"delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+            ),
+            anth_event("message_stop", json!({})),
+        ];
+        let chunks: Vec<Value> = collect(&mut fsm, &events).into_iter().flatten().collect();
+        let usage = &chunks.last().unwrap()["usage"];
+        assert_eq!(usage["prompt_tokens"], 120);
+        assert_eq!(usage["completion_tokens"], 5);
+        assert_eq!(usage["total_tokens"], 125);
+        assert_eq!(usage["prompt_tokens_details"]["cached_tokens"], 100);
     }
 
     #[test]
