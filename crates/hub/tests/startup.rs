@@ -30,3 +30,37 @@ fn refuses_to_start_without_database_url() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("DATABASE_URL"), "stderr: {stderr}");
 }
+
+/// The URL of the `#[sqlx::test]` database behind `pool`, built from the
+/// `DATABASE_URL` the pg test run uses (same server and credentials).
+#[cfg(feature = "pg-tests")]
+fn test_db_url(pool: &sqlx::PgPool) -> String {
+    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL for pg tests");
+    let db = pool.connect_options().get_database().unwrap().to_string();
+    let (server, _) = base.rsplit_once('/').unwrap();
+    format!("{server}/{db}")
+}
+
+#[cfg(feature = "pg-tests")]
+#[sqlx::test(migrations = "./migrations")]
+async fn refuses_to_start_with_no_users_and_no_admin_env(pool: sqlx::PgPool) {
+    let url = test_db_url(&pool);
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let out = tokio::task::spawn_blocking(move || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_llm-hub"));
+        cmd.env("LLM_HUB_MASTER_KEY", key)
+            .env("DATABASE_URL", url)
+            .env_remove("LLM_HUB_ADMIN_USERNAME")
+            .env_remove("LLM_HUB_ADMIN_PASSWORD")
+            .env("CLI_ROUTER_PORT", "0");
+        cmd.output().expect("run llm-hub")
+    })
+    .await
+    .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("LLM_HUB_ADMIN_USERNAME"),
+        "stderr: {stderr}"
+    );
+}

@@ -21,7 +21,7 @@ Built with [axum](https://github.com/tokio-rs/axum) (proxy), [Ratatui](https://r
 - **Per-target settings** — each model target carries its own `thinking_level`/`thinking_force` and wire `format` (`anthropic` | `openai` | `responses`); target `model: "*"` passes the client's model name through. Responses carry `x-cli-router-provider` (the credential) / `x-cli-router-model`.
 - **OpenAI-compatible extras** — `GET /v1/models` (every model name, including wildcard patterns; OpenAI or Anthropic shape) and `POST /v1/responses` (Responses API, translated to Chat Completions so it works with every provider).
 - **Retries and timeout** — optional retries for 429/5xx/529/network errors with backoff and a per-attempt upstream timeout (504 on expiry).
-- **Prometheus metrics** — `GET /metrics` (loopback only): requests, tokens and cost by provider/model, duration histogram, in-flight gauge.
+- **Prometheus metrics** — `GET /metrics` (signed-in session with `usage.read`): requests, tokens and cost by provider/model, duration histogram, in-flight gauge.
 - **Token counting** — `/v1/messages/count_tokens` endpoint with upstream forwarding and local estimation fallback.
 - **Streaming support** — forwards SSE streaming and buffered JSON responses unchanged
 - **Token usage logging** — parses upstream events to extract input/output/cache token counts, looks up cost, writes to `~/.local/share/cli-router/proxy.db`

@@ -668,7 +668,7 @@ giá trị cũ. Áp dụng ngay khi lưu.
   `reasoning.effort`, `text.format` (json_schema/json_object) và `stream`. **Không** hỗ trợ
   `previous_response_id` (trả 400) và tool không phải function.
 - `GET /v1/models` — xem §9.
-- `GET /metrics` — Prometheus (chỉ loopback, như `/admin/*`): `cli_router_requests_total`,
+- `GET /metrics` — Prometheus (cần phiên đăng nhập có `usage.read`): `cli_router_requests_total`,
   `cli_router_tokens_total`, `cli_router_cost_usd_total` theo `provider`/`model` (model thật),
   histogram `cli_router_request_duration_seconds` theo `provider`, gauge
   `cli_router_requests_in_flight`. Số liệu tính từ lúc proxy khởi động.
@@ -676,7 +676,7 @@ giá trị cũ. Áp dụng ngay khi lưu.
 ---
 ## 12. Admin API, web UI, TUI
 
-**Admin API** (loopback-only; mọi route config tuần tự hóa dưới một write lock):
+**Admin API** (cần phiên đăng nhập — cookie `llm_hub_session` hoặc `Authorization: Bearer` từ `POST /auth/login` — và quyền của từng route; mọi route config tuần tự hóa dưới một write lock):
 
 | Route | Việc |
 |---|---|

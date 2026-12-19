@@ -5,15 +5,24 @@ Complete guide to configuring and running the `llm-hub` proxy daemon.
 ## Quick Start
 
 ```bash
-# Set your API key and run
-export ANTHROPIC_API_KEY="sk-ant-your-key"
+# First start: the database has no users, so name the first admin.
+DATABASE_URL=postgres://llm_hub:<password>@127.0.0.1:5432/llm_hub \
+LLM_HUB_MASTER_KEY=<your saved key> \
+LLM_HUB_ADMIN_USERNAME=admin LLM_HUB_ADMIN_PASSWORD='<at least 8 chars>' \
 cargo run -p hub
-
-# Point your tools at it
-ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
 ```
 
-This uses a default config: single Anthropic provider, passthrough auth (forwards the client's key).
+Sign in to the web UI (`/ui`) as that admin, add a credential and a model, then
+create a virtual key on the **Keys** page. Clients send that key; the hub uses the
+credential's own secret upstream:
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_API_KEY=sk-hub-... claude
+```
+
+A key may only call the models its `llm.invoke:<glob>` permissions match
+(`llm.invoke:*` for all); other models get `403`. The admin variables are read only
+while the database has no users.
 
 The proxy accepts both **Anthropic** (`/v1/messages`) and **OpenAI** (`/v1/chat/completions`) request formats. Point any compatible tool at it — Claude Code, OpenCode, Cursor, etc.
 
@@ -89,17 +98,6 @@ auth = { type = "anthropic_oauth", access_token = "sk-ant-oat-...", refresh_toke
 ```
 
 The daemon automatically refreshes tokens when they're within 5 minutes of expiry.
-
-### Passthrough (forward client's key)
-
-```toml
-[[providers]]
-name = "anthropic"
-kind = "anthropic"
-auth = { type = "passthrough" }
-```
-
-The proxy forwards whatever `x-api-key` or `Authorization` header the client sends.
 
 ---
 
@@ -422,14 +420,20 @@ The daemon handles refresh automatically.
 
 ## Admin API
 
-The proxy serves admin endpoints on the same port (`127.0.0.1:8787`):
+The proxy serves admin endpoints on the same port (`127.0.0.1:8787`). Every
+`/admin/*` route needs a signed-in session: `POST /auth/login` with
+`{"username","password"}` sets the `llm_hub_session` cookie and returns the same
+token for `Authorization: Bearer`. Each route also needs a permission
+(`usage.read`, `credentials.read`, `credentials.write`, `models.write`,
+`settings.write`; the `admin` role holds all). Users, roles and keys live under
+`/auth/*` (`keys.manage`, `users.manage`). `GET /healthz` needs nothing.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/admin/status` | GET | Uptime, request counts by provider/status |
-| `/admin/config` | GET | Current config (secrets included — localhost only) |
+| `/admin/config` | GET | Current config (secrets included; `credentials.read`) |
 | `/admin/config` | PUT | Update config + hot reload |
-| `/admin/requests/recent?limit=N` | GET | Last N request rows |
+| `/admin/requests/recent?limit=N&key=ID` | GET | Last N request rows (your own unless `usage.read_all`) |
 | `/admin/usage/summary` | GET | Aggregate usage (daily totals, per-model breakdowns) |
 | `/admin/account/usage` | GET | Provider account balances and quota status |
 | `/admin/quota/status` | GET | Per-provider quota health (remaining, reset time) |
@@ -444,11 +448,15 @@ The proxy serves admin endpoints on the same port (`127.0.0.1:8787`):
 ### Quick test:
 
 ```bash
+# Sign in (the cookie jar keeps the session)
+curl -c /tmp/hub -H "content-type: application/json" \
+  -d '{"username":"admin","password":"..."}' http://127.0.0.1:8787/auth/login
+
 # Status
-curl http://127.0.0.1:8787/admin/status | jq
+curl -b /tmp/hub http://127.0.0.1:8787/admin/status | jq
 
 # Test a credential
-curl -X POST http://127.0.0.1:8787/admin/credentials/anthropic/test \
+curl -b /tmp/hub -X POST http://127.0.0.1:8787/admin/credentials/anthropic/test \
   -H "content-type: application/json" \
   -d '{"model":"claude-sonnet-4-20250514"}'
 ```
@@ -582,17 +590,17 @@ After starting the proxy, here are three ways to confirm it's routing requests c
 ### 1. Quick health check
 
 ```bash
-# Is the proxy responding?
-curl -s http://127.0.0.1:8787/admin/status | jq
+# Is the proxy responding? (no sign-in needed)
+curl -s http://127.0.0.1:8787/healthz
 ```
 
-A `200` response with uptime and request counts means the proxy is running.
+`ok` means the proxy is running.
 
 ### 2. Test a credential via admin API
 
 ```bash
 # Sends a minimal request through to the upstream provider
-curl -s -X POST http://127.0.0.1:8787/admin/credentials/zai/test \
+curl -s -b /tmp/hub -X POST http://127.0.0.1:8787/admin/credentials/zai/test \
   -H "content-type: application/json" \
   -d '{"model":"glm-5"}' | jq
 ```
@@ -606,7 +614,7 @@ The proxy speaks the **Anthropic Messages API** (`/v1/messages`). Both Anthropic
 ```bash
 curl http://127.0.0.1:8787/v1/messages \
   -H "content-type: application/json" \
-  -H "x-api-key: dummy" \
+  -H "x-api-key: sk-hub-..." \
   -H "anthropic-version: 2023-06-01" \
   -d '{
     "model": "glm-5",
@@ -615,7 +623,7 @@ curl http://127.0.0.1:8787/v1/messages \
   }'
 ```
 
-> **Note:** The `x-api-key` header is required by the Anthropic API format, but if your provider uses `api_key` auth in the config, the proxy replaces it with your configured key. For `passthrough` auth, the client's key is forwarded as-is.
+> **Note:** `x-api-key` (or `Authorization: Bearer`) carries your virtual key. The hub checks it, removes it, and sends the credential's own secret upstream.
 
 A successful response looks like:
 
