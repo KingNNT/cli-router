@@ -104,3 +104,5 @@ INSERT INTO requests (id, user_id, provider, model, status, started_at, finished
     ('r1', 1, 'zai', 'glm-4.6', 'completed', 1766000000123, 1766000001000, 10, 20, 0.0125, NULL),
     ('r2', 1, 'claude', 'smart', 'errored', 1766000002000, NULL, NULL, NULL, NULL, 'claude-opus-4'),
     ('r3', 1, 'zai', 'glm-4.6', 'started', 1766000003000, NULL, NULL, NULL, NULL, NULL);
+-- An upstream error body with a NUL byte (seen in real data).
+UPDATE requests SET error_message = 'upstream' || char(0) || 'garbage' WHERE id = 'r2';

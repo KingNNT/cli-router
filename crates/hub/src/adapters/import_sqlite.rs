@@ -16,6 +16,7 @@ use crate::adapters::storage::config_columns::{
     columns_to_auth, parse_format_mode, parse_kind, parse_strategy, parse_thinking_mode,
 };
 use crate::adapters::storage::pg::config::PgConfigRepository;
+use crate::adapters::storage::pg::pg_text;
 use crate::adapters::storage::secrets::SecretBox;
 use crate::config::{
     AffinityConfig, AuthConfig, Config, ConfigError, CredentialConfig, ModelEntry, ModelTarget,
@@ -298,21 +299,29 @@ fn read_requests(conn: &Connection) -> Result<Vec<RequestRow>, rusqlite::Error> 
          FROM requests ORDER BY started_at",
     )?;
     let rows = stmt.query_map([], |row| {
+        let text = |i: usize| -> rusqlite::Result<String> {
+            Ok(pg_text(&row.get::<_, String>(i)?).into_owned())
+        };
+        let opt_text = |i: usize| -> rusqlite::Result<Option<String>> {
+            Ok(row
+                .get::<_, Option<String>>(i)?
+                .map(|s| pg_text(&s).into_owned()))
+        };
         Ok(RequestRow {
-            id: row.get(0)?,
-            provider: row.get(1)?,
-            model: row.get(2)?,
-            upstream_model: row.get(3)?,
-            status: row.get(4)?,
+            id: text(0)?,
+            provider: text(1)?,
+            model: text(2)?,
+            upstream_model: opt_text(3)?,
+            status: text(4)?,
             started_at: ms_to_ts(row.get(5)?),
             finished_at: row.get::<_, Option<i64>>(6)?.map(ms_to_ts),
-            error_message: row.get(7)?,
+            error_message: opt_text(7)?,
             input_tokens: row.get(8)?,
             output_tokens: row.get(9)?,
             cache_read_tokens: row.get(10)?,
             cache_creation_tokens: row.get(11)?,
             cost_usd: row.get(12)?,
-            translation_direction: row.get(13)?,
+            translation_direction: opt_text(13)?,
         })
     })?;
     rows.collect()

@@ -11,8 +11,9 @@
 > `crates/hub/src/adapters/providers/*.rs` (default URL + xử lý auth từng kind).
 > Thiết kế: `docs/superpowers/specs/2026-12-13-model-list-split-design.md`.
 
-Config được lưu trong **SQLite** (`~/.local/share/cli-router/proxy.db`) — single source of
-truth duy nhất, serialize dạng **JSON** qua serde. **Không có file config nào để sửa tay.**
+Config được lưu trong **Postgres** (`DATABASE_URL`) — single source of truth duy nhất;
+secret của credential (API key, bearer, OAuth token) được mã hóa AES-256-GCM bằng
+`LLM_HUB_MASTER_KEY`. **Không có file config nào để sửa tay.**
 Toàn bộ cấu hình được đọc/ghi qua **Admin API**, **web UI** (`/ui`) hoặc **TUI**
 (`cargo run -p hub-tui`), và có hiệu lực ngay (hot reload).
 
@@ -46,9 +47,7 @@ curl -X PUT http://127.0.0.1:8787/admin/config \
   "models":      [ /* ModelEntryPayload — §9 */ ],
   "quota":       [ /* QuotaPayload */ ],   // `provider` của rule = tên credential
   "affinity":    { "enabled": true, "headers": ["x-session-id", "anthropic-session-id"] },
-  "router":      { "num_retries": 0, "request_timeout_secs": null }, // retry/timeout (§10)
-  "proxy_db":    null,          // optional override đường dẫn DB
-  "pricing_db":  null           // optional override đường dẫn pricing DB
+  "router":      { "num_retries": 0, "request_timeout_secs": null } // retry/timeout (§10)
 }
 ```
 

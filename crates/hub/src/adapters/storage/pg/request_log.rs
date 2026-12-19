@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+
+use super::{pg_text, pg_text_opt};
 use sqlx::PgPool;
 
 use crate::application::errors::ProxyError;
@@ -44,13 +46,15 @@ fn count(n: i64) -> u64 {
 #[async_trait]
 impl RequestLogWriter for PgRequestLog {
     async fn insert_started(&self, start: &RequestStart) -> Result<(), ProxyError> {
+        let provider = pg_text(&start.provider);
+        let model = pg_text(&start.model);
         sqlx::query!(
             "INSERT INTO requests (id, user_id, provider, model, status, started_at) \
              VALUES ($1, $2, $3, $4, 'started', to_timestamp($5::float8 / 1000))",
             start.id,
             start.user_id,
-            start.provider,
-            start.model,
+            provider.as_ref(),
+            model.as_ref(),
             ms(start.started_at),
         )
         .execute(&self.pool)
@@ -64,6 +68,9 @@ impl RequestLogWriter for PgRequestLog {
         finished_at: i64,
         usage: &RequestUsage,
     ) -> Result<(), ProxyError> {
+        let direction = pg_text_opt(usage.translation_direction.as_deref());
+        let provider = pg_text_opt(usage.provider.as_deref());
+        let upstream_model = pg_text_opt(usage.upstream_model.as_deref());
         sqlx::query!(
             "UPDATE requests SET \
                 status = 'completed', \
@@ -84,9 +91,9 @@ impl RequestLogWriter for PgRequestLog {
             tokens(usage.cache_read_tokens),
             tokens(usage.cache_creation_tokens),
             usage.cost_usd,
-            usage.translation_direction.as_deref(),
-            usage.provider.as_deref(),
-            usage.upstream_model.as_deref(),
+            direction.as_deref(),
+            provider.as_deref(),
+            upstream_model.as_deref(),
         )
         .execute(&self.pool)
         .await?;
@@ -100,6 +107,9 @@ impl RequestLogWriter for PgRequestLog {
         error_message: &str,
         usage: &RequestUsage,
     ) -> Result<(), ProxyError> {
+        let error_message = pg_text(error_message);
+        let provider = pg_text_opt(usage.provider.as_deref());
+        let upstream_model = pg_text_opt(usage.upstream_model.as_deref());
         sqlx::query!(
             "UPDATE requests SET \
                 status = 'errored', \
@@ -115,14 +125,14 @@ impl RequestLogWriter for PgRequestLog {
              WHERE id = $1",
             id,
             ms(finished_at),
-            error_message,
+            error_message.as_ref(),
             tokens(usage.input_tokens),
             tokens(usage.output_tokens),
             tokens(usage.cache_read_tokens),
             tokens(usage.cache_creation_tokens),
             usage.cost_usd,
-            usage.provider.as_deref(),
-            usage.upstream_model.as_deref(),
+            provider.as_deref(),
+            upstream_model.as_deref(),
         )
         .execute(&self.pool)
         .await?;

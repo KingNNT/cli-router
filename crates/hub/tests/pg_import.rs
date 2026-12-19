@@ -141,6 +141,12 @@ async fn imports_config_requests_and_pricing(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(upstream.as_deref(), Some("claude-opus-4"));
+    let error: Option<String> =
+        sqlx::query_scalar("SELECT error_message FROM requests WHERE id = 'r2'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(error.as_deref(), Some("upstream\u{FFFD}garbage"));
 
     let synced: chrono::NaiveDate = sqlx::query_scalar(
         "SELECT last_synced_at FROM pricing WHERE lookup_key = 'anthropic/claude-opus-4'",

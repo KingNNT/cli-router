@@ -4,12 +4,7 @@
 
 set -euo pipefail
 
-DEV_DATA_DIR="$HOME/.local/share/cli-router/dev"
-DEV_DB="$DEV_DATA_DIR/proxy.db"
-PROD_DB="$HOME/.local/share/cli-router/proxy.db"
-
-echo "dev DB:       $DEV_DB"
-echo "dev data dir: $DEV_DATA_DIR"
-echo "dev port:     8788"
-echo "prod DB:      $PROD_DB"
-echo "prod port:    8787 (managed by the prod Docker stack: mise run prod:docker:up)"
+echo "dev database: ${DEV_DATABASE_URL:-postgres://llm_hub:llm_hub@127.0.0.1:5433/llm_hub} (Docker volume cli-router-dev_pg-data-dev)"
+echo "dev port:     ${HOST_MACHINE_CADDY_PORT:-8788}"
+echo "prod DB:      $HOME/.local/share/cli-router/proxy.db (SQLite, read by dev:import)"
+echo "prod port:    ${HOST_MACHINE_PROD_CADDY_PORT:-8787} (managed by the prod Docker stack)"

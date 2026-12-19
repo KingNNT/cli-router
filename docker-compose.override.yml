@@ -9,6 +9,8 @@ services:
       target: dev
     environment:
       DATABASE_URL: postgres://llm_hub:llm_hub@postgres:5432/llm_hub
+      # Dev-only key (32 zero bytes) unless LLM_HUB_DEV_MASTER_KEY is set.
+      LLM_HUB_MASTER_KEY: ${LLM_HUB_DEV_MASTER_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     volumes:
       - .:/app

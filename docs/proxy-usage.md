@@ -29,11 +29,19 @@ Config is stored in the SQLite database (`~/.local/share/cli-router/proxy.db`) â
 > reference for what to put in each credential's `auth` and options; to configure the
 > proxy today, create credentials and a model list through the web UI, TUI or admin API.
 
-### Database path override:
+### Database:
 
 ```bash
-# Default: ~/.local/share/cli-router/proxy.db
-cargo run -p hub -- --db /path/to/custom-proxy.db
+# The hub stores everything in Postgres and needs both variables. Generate the
+# master key once (`openssl rand -base64 32`) and keep it: credentials stored
+# under one key cannot be read with another.
+DATABASE_URL=postgres://llm_hub:<password>@127.0.0.1:5432/llm_hub \
+LLM_HUB_MASTER_KEY=<your saved key> \
+cargo run -p hub
+
+# Move an old cli-router proxy.db (schema 18) into an empty database:
+cargo run -p hub -- import-sqlite --proxy-db ~/.local/share/cli-router/proxy.db \
+  --pricing-db ~/.local/share/cli-router/pricing.db
 ```
 
 ---

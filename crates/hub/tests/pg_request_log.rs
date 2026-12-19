@@ -416,3 +416,20 @@ async fn model_breakdown_and_monthly_cost(pool: PgPool) {
 
     assert!((r.monthly_cost("zai").await.unwrap() - 2.25).abs() < 1e-9);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn nul_bytes_in_text_are_stored_replaced(pool: PgPool) {
+    // Postgres text cannot hold NUL; an upstream error body or a client's
+    // model name may contain one, and the row must still be written.
+    let r = repo(&pool);
+    r.insert_started(&start("nul-1", "zai", "glm\0x", 1_000))
+        .await
+        .unwrap();
+    r.fail("nul-1", 2_000, "bad\0byte", &RequestUsage::default())
+        .await
+        .unwrap();
+
+    let rows = r.recent(10, 0).await.unwrap();
+    assert_eq!(rows[0].model, "glm\u{FFFD}x");
+    assert_eq!(rows[0].error_message.as_deref(), Some("bad\u{FFFD}byte"));
+}

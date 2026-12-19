@@ -4,8 +4,26 @@ pub mod config;
 pub mod pricing;
 pub mod request_log;
 
+use std::borrow::Cow;
+
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+
+/// Postgres `text` cannot hold NUL. Text from outside (upstream error bodies,
+/// a client's model name, old SQLite rows) gets each NUL replaced by U+FFFD
+/// so the row is still written.
+pub fn pg_text(s: &str) -> Cow<'_, str> {
+    if s.contains('\0') {
+        Cow::Owned(s.replace('\0', "\u{FFFD}"))
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+/// [`pg_text`] for an optional value.
+pub fn pg_text_opt(s: Option<&str>) -> Option<Cow<'_, str>> {
+    s.map(pg_text)
+}
 
 /// IANA zone used for day bucketing in SQL: the `TZ` environment variable,
 /// or `UTC` when it is unset or empty.
