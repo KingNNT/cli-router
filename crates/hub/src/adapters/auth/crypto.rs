@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn hash_verify_round_trip_and_wrong_password_fails() {
-        let h = Argon2Hasher::default();
+        let h = Argon2Hasher;
         let hash = h.hash("hunter2").unwrap();
         assert!(hash.starts_with("$argon2id$"), "{hash}");
         assert!(h.verify("hunter2", &hash));
