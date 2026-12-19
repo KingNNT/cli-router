@@ -1,8 +1,7 @@
-//! analysis — the OpenCode usage analysis TUI binary's library crate.
+//! collector — reads local LLM tool usage and pushes it to llm-hub.
 
 pub mod adapters;
 pub mod application;
 pub mod errors;
-pub mod tui;
 
 pub use errors::FrameworkError;

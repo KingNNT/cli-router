@@ -5,8 +5,8 @@ pub enum FrameworkError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("terminal error: {0}")]
-    Terminal(String),
+    #[error("config: {0}")]
+    Config(String),
 
     #[error(transparent)]
     Application(#[from] ApplicationError),

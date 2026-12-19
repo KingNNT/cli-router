@@ -1,3 +1,3 @@
 pub mod repository;
 
-pub use repository::{ClaudeCodeUsageRepository, default_projects_root};
+pub use repository::{ClaudeCodeUsageSource, default_projects_root};
