@@ -141,10 +141,25 @@ pub async fn import_sqlite(
     })
 }
 
+/// Opens an idle copy as immutable: SQLite then takes no locks and creates no
+/// `-shm`/`-wal` files, so a WAL-mode `.backup` copy also opens in a directory
+/// the hub's user cannot write (the VPS import mount).
 fn open_read_only(path: &Path) -> Result<Connection, rusqlite::Error> {
+    let escaped: String = path
+        .to_string_lossy()
+        .chars()
+        .map(|c| match c {
+            '%' => "%25".to_string(),
+            '?' => "%3f".to_string(),
+            '#' => "%23".to_string(),
+            c => c.to_string(),
+        })
+        .collect();
     Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        format!("file:{escaped}?immutable=1"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
 }
 
@@ -457,6 +472,34 @@ async fn insert_pricing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `.backup` copy of the live proxy.db is in WAL mode; on the VPS it sits
+    /// in a directory the hub's user cannot write, so SQLite cannot create the
+    /// `-shm` file a normal read-only open of a WAL database needs.
+    #[cfg(unix)]
+    #[test]
+    fn opens_a_wal_database_in_a_read_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "llm-hub-import-wal-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("proxy.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (7);")
+                .unwrap();
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let got = open_read_only(&db)
+            .and_then(|c| c.query_row("SELECT x FROM t", [], |r| r.get::<_, i64>(0)));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got.unwrap(), 7);
+    }
 
     #[test]
     fn days_since_epoch_become_dates() {

@@ -120,5 +120,30 @@ assert "a good dump exits zero" "$?" "0"
 assert "a good dump writes one new .dump" "$(find "$WORK/backups" -name 'llm-hub-2*.dump' | wc -l | tr -d ' ')" "1"
 assert "a good dump prunes dumps older than the window" "$([ -f "$WORK/backups/llm-hub-old.dump" ] && echo kept || echo pruned)" "pruned"
 
+# --- backup.sh --check (the backup service's healthcheck) -----------
+mkdir -p "$WORK/health"
+check_backup() {
+    BACKUP_DIR="$WORK/health" LLM_HUB_BACKUP_EVERY_SECONDS=86400 \
+        bash "$DEPLOY/backup.sh" --check >/dev/null 2>&1
+    echo $?
+}
+assert "no dump yet is unhealthy" "$(check_backup)" "1"
+touch -t 202001010000 "$WORK/health/llm-hub-20200101T000000Z.dump"
+assert "a dump older than two intervals is unhealthy" "$(check_backup)" "1"
+touch "$WORK/health/llm-hub-20991231T000000Z.dump"
+assert "a recent dump is healthy" "$(check_backup)" "0"
+if command -v docker >/dev/null 2>&1 && [ -f "$WORK/config.json" ]; then
+    assert "backup service has a healthcheck" \
+        "$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["services"]["backup"].get("healthcheck",{}).get("test",[])))' "$WORK/config.json" | grep -c -- '--check')" "1"
+fi
+
+# --- release workflow ------------------------------------------------
+# A digest artifact pattern for llm-hub must not also match llm-hub-web.
+REL="$ROOT/.github/workflows/release.yml"
+assert "release digest artifacts separate image and arch with _" \
+    "$(grep -c 'digests_\${{ matrix.image.name }}_\${{ matrix.platform.arch }}' "$REL")" "1"
+assert "release merge downloads only its own image's digests" \
+    "$(grep -c 'pattern: digests_\${{ matrix.name }}_\*' "$REL")" "1"
+
 printf '\n%s assertions, %s failed\n' "$TESTS" "$FAILS"
 [ "$FAILS" -eq 0 ]

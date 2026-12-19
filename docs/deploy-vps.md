@@ -36,7 +36,7 @@ cp .env.example .env
 openssl rand -base64 32   # → LLM_HUB_MASTER_KEY (keep a copy outside the server)
 openssl rand -hex 24      # → POSTGRES_PASSWORD
 $EDITOR .env              # domain, ACME email, the two secrets, first admin password
-mkdir -p codex
+mkdir -p codex import
 chmod 600 .env
 ```
 
@@ -74,15 +74,24 @@ The TUI (`llm-hub-tui`) asks for the server URL and your username/password on fi
 
 ### OpenAI (Codex) OAuth
 
-The first OpenAI login reads a `codex login` token file. Run `codex login` on your own machine,
-then copy the file once:
+The hub reads OpenAI tokens from a `codex login` token file (`auth.json`) and does not
+refresh them itself yet: it re-reads the file. Run `codex login` on your own machine, copy the
+file, and make it readable by the hub's user (uid 10001):
 
 ```bash
 scp ~/.codex/auth.json user@vps:~/llm-hub/codex/auth.json
+ssh user@vps 'chmod 644 ~/llm-hub/codex/auth.json'   # ~/llm-hub itself stays private
 ```
 
-Then complete the OpenAI login for the credential in the web UI. From then on the hub refreshes
-the tokens itself and keeps them in the database; the file is not read again.
+Then complete the OpenAI login for the credential in the web UI.
+
+Limits until the hub refreshes OpenAI tokens on its own:
+
+- When the access token in the copy expires, OpenAI/Codex requests fail with 401. Copy a fresh
+  `auth.json` again (after running any `codex` command locally, which refreshes it).
+- Codex rotates the refresh token on use, so a copy shared with your laptop goes stale whenever
+  the laptop refreshes. Prefer a separate `codex login` (e.g. `CODEX_HOME=/tmp/hub-codex codex
+  login`) for the hub's file.
 
 ## 4. Cutover from the local cli-router stack (once)
 

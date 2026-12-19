@@ -98,6 +98,13 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+    # Unhealthy when the newest dump is older than two intervals.
+    healthcheck:
+      test: ["CMD", "bash", "/usr/local/bin/backup.sh", "--check"]
+      interval: 5m
+      timeout: 10s
+      start_period: 5m
+      retries: 1
 
 networks:
   internal:

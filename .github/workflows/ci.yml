@@ -44,9 +44,10 @@ jobs:
       - name: Tests (offline sqlx cache, no database)
         run: cargo test --workspace
       - name: Postgres adapter tests
+        # Compiles from the committed .sqlx cache; #[sqlx::test] reads
+        # DATABASE_URL at run time and migrates its own databases.
         env:
           DATABASE_URL: postgres://llm_hub:llm_hub@127.0.0.1:5432/llm_hub
-          SQLX_OFFLINE: "false"
         run: cargo test -p hub --features pg-tests
 
   web:

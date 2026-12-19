@@ -25,11 +25,31 @@ dump_once() {
     echo "backup: wrote $target"
 }
 
+# Healthy when the newest dump is younger than two intervals: a backup that
+# keeps failing turns the container unhealthy in `docker compose ps`.
+check_recent() {
+    local max_minutes=$(( EVERY * 2 / 60 + 1 ))
+    [ -n "$(find "$BACKUP_DIR" -maxdepth 1 -name 'llm-hub-*.dump' -mmin -"$max_minutes" 2>/dev/null | head -n 1)" ]
+}
+
+case "${1:-}" in
+    --check)
+        check_recent
+        exit
+        ;;
+    --once)
+        mkdir -p "$BACKUP_DIR"
+        dump_once
+        exit
+        ;;
+    "") ;;
+    *)
+        echo "usage: backup.sh [--once | --check]" >&2
+        exit 2
+        ;;
+esac
+
 mkdir -p "$BACKUP_DIR"
-if [ "${1:-}" = "--once" ]; then
-    dump_once
-    exit
-fi
 while true; do
     dump_once || true
     sleep "$EVERY"
