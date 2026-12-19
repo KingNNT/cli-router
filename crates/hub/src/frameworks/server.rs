@@ -45,8 +45,13 @@ pub fn build_router(use_case: Arc<HandleMessages>, admin: AdminState) -> Router 
         .route("/v1/models", get(list_models))
         .with_state(Arc::new(ListModels::new(admin.get_config.config())));
     let v1 = data.merge(models).route_layer(key_auth);
+    let collected = crate::frameworks::collected::build_collected_router(
+        admin.collected_usage.clone(),
+        admin.authenticator.clone(),
+    );
     let health = Router::new().route("/healthz", get(|| async { "ok" }));
     v1.merge(health)
+        .merge(collected)
         .merge(build_admin_router(admin))
         .merge(build_docs_app())
         .layer(PropagateRequestIdLayer::x_request_id())

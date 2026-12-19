@@ -3,6 +3,7 @@
 pub mod access;
 pub mod admin;
 pub mod auth;
+pub mod collected;
 pub mod error;
 pub mod handler;
 pub mod listen;

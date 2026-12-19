@@ -29,6 +29,54 @@
         }
       }
     },
+    "/admin/collected-usage/summary": {
+      "get": {
+        "tags": [
+          "Collected usage"
+        ],
+        "operationId": "summary_handler",
+        "parameters": [
+          {
+            "name": "from_ms",
+            "in": "query",
+            "description": "Start (epoch ms); default 30 days before to_ms",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to_ms",
+            "in": "query",
+            "description": "End (epoch ms); default now",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Collected usage by day, model and machine",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectedUsageSummaryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "403": {
+            "description": "Lacks usage.read"
+          }
+        }
+      }
+    },
     "/admin/config": {
       "get": {
         "tags": [
@@ -1337,6 +1385,45 @@
           }
         }
       }
+    },
+    "/v1/usage/ingest": {
+      "post": {
+        "tags": [
+          "Collected usage"
+        ],
+        "operationId": "ingest_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Rows stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A row is invalid or the batch is too large; nothing stored"
+          },
+          "401": {
+            "description": "Missing or invalid virtual key"
+          },
+          "403": {
+            "description": "The key lacks usage.ingest"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1644,6 +1731,100 @@
             }
           }
         ]
+      },
+      "CollectedTotalItem": {
+        "type": "object",
+        "required": [
+          "key",
+          "messages",
+          "input_tokens",
+          "output_tokens",
+          "reasoning_tokens",
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "cost_usd"
+        ],
+        "properties": {
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_write_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cost_usd": {
+            "type": "number",
+            "format": "double"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "key": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reasoning_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "CollectedUsageSummaryResponse": {
+        "type": "object",
+        "description": "`GET /admin/collected-usage/summary?from_ms=<ms>&to_ms=<ms>` — collected\nusage grouped three ways. Cost is the server price, else the source's.",
+        "required": [
+          "from_ms",
+          "to_ms",
+          "daily",
+          "models",
+          "machines"
+        ],
+        "properties": {
+          "daily": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectedTotalItem"
+            },
+            "description": "Key `YYYY-MM-DD` (server time zone), ascending."
+          },
+          "from_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectedTotalItem"
+            },
+            "description": "Key `machine/source`, by cost descending."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectedTotalItem"
+            },
+            "description": "Key model, by cost descending."
+          },
+          "to_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "CompleteOAuthRequest": {
         "type": "object",
@@ -2098,6 +2279,115 @@
         "properties": {
           "error": {
             "$ref": "#/components/schemas/ErrorDetail"
+          }
+        }
+      },
+      "IngestRequest": {
+        "type": "object",
+        "description": "`POST /v1/usage/ingest` — usage rows a local collector read from\nOpenCode, Claude Code or Codex. At most 1000 rows per request.",
+        "required": [
+          "machine_name",
+          "rows"
+        ],
+        "properties": {
+          "machine_name": {
+            "type": "string",
+            "description": "Names the machine the rows come from; part of each row's identity."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IngestRow"
+            }
+          }
+        }
+      },
+      "IngestResponse": {
+        "type": "object",
+        "required": [
+          "accepted"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "description": "Rows stored (after merging repeats of one identity).",
+            "minimum": 0
+          }
+        }
+      },
+      "IngestRow": {
+        "type": "object",
+        "description": "One assistant message's usage. Identity: `(machine_name, source,\nsource_message_id)`; sending it again replaces the stored row.",
+        "required": [
+          "source",
+          "source_message_id",
+          "session_id",
+          "project",
+          "model",
+          "provider",
+          "occurred_at_ms",
+          "input_tokens",
+          "output_tokens",
+          "reasoning_tokens",
+          "cache_read_tokens",
+          "cache_write_tokens"
+        ],
+        "properties": {
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_write_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string"
+          },
+          "occurred_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "project": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "reasoning_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "`opencode`, `claude_code` or `codex`."
+          },
+          "source_cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Cost the source tool recorded, if any; used when the server has no\nprice for the model."
+          },
+          "source_message_id": {
+            "type": "string"
           }
         }
       },
