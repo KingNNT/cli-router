@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use globset::Glob;
 use rusqlite::Connection;
 
-use super::db_config::{columns_to_auth, parse_kind, save_model_list};
+use super::config_columns::{columns_to_auth, parse_kind};
+use super::db_config::save_model_list;
 use crate::config::{
     AuthConfig, ConfigError, CredentialConfig, FormatMode, ModelEntry, ModelTarget, ProviderKind,
     ProviderMode, RoutingStrategy, ThinkingLevel, ThinkingMode, WireFormat, is_wildcard_model_name,

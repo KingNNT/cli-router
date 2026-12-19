@@ -1,0 +1,104 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name, kind, mode, base_url, openai_base_url, format_mode, thinking_mode,\n                      max_concurrent, sanitize_empty_tools, auth_type, auth_api_key, auth_bearer,\n                      auth_access_token, auth_refresh_token, auth_expires_at\n               FROM credentials ORDER BY position",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "mode",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "base_url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "openai_base_url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "format_mode",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "thinking_mode",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "max_concurrent",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "sanitize_empty_tools",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "auth_type",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "auth_api_key",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 11,
+        "name": "auth_bearer",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 12,
+        "name": "auth_access_token",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 13,
+        "name": "auth_refresh_token",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 14,
+        "name": "auth_expires_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "6363db76f9160639c1d507202ddb6ed9713d750e03018e58f8f07ff0b6b0a91a"
+}

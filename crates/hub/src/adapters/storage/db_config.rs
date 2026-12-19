@@ -4,10 +4,13 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 
+use super::config_columns::{
+    auth_to_columns, columns_to_auth, kind_to_str, parse_kind, parse_strategy, strategy_to_str,
+};
 use crate::application::ports::ConfigRepository;
 use crate::config::{
-    AffinityConfig, AuthConfig, Config, ConfigError, CredentialConfig, FormatMode, ModelEntry,
-    ModelTarget, ProviderKind, ProviderMode, QuotaRule, RoutingStrategy, ThinkingMode,
+    AffinityConfig, Config, ConfigError, CredentialConfig, FormatMode, ModelEntry, ModelTarget,
+    ProviderMode, QuotaRule, ThinkingMode,
 };
 
 /// Convert rusqlite errors into ConfigError::Validation.
@@ -336,131 +339,6 @@ fn load_quota(conn: &Connection) -> Result<Vec<QuotaRule>, ConfigError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
 }
 
-pub(super) fn parse_kind(s: &str) -> ProviderKind {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "anthropic" => ProviderKind::Anthropic,
-        "zai" | "z.ai" | "z-ai" => ProviderKind::Zai,
-        "deepseek" | "deep_seek" => ProviderKind::DeepSeek,
-        "openai" | "open_ai" => ProviderKind::OpenAi,
-        "codex" => ProviderKind::Codex,
-        "minimax" => ProviderKind::Minimax,
-        "kimi" | "moonshot" => ProviderKind::Kimi,
-        "opencode_go" | "opencode-go" => ProviderKind::OpencodeGo,
-        "muse" => ProviderKind::Muse,
-        _ => ProviderKind::Anthropic,
-    }
-}
-
-fn kind_to_str(k: ProviderKind) -> &'static str {
-    match k {
-        ProviderKind::Anthropic => "anthropic",
-        ProviderKind::Zai => "zai",
-        ProviderKind::DeepSeek => "deepseek",
-        ProviderKind::OpenAi => "openai",
-        ProviderKind::Codex => "codex",
-        ProviderKind::Minimax => "minimax",
-        ProviderKind::Kimi => "kimi",
-        ProviderKind::OpencodeGo => "opencode_go",
-        ProviderKind::Muse => "muse",
-    }
-}
-
-fn parse_strategy(s: &str) -> RoutingStrategy {
-    match s {
-        "round_robin" => RoutingStrategy::RoundRobin,
-        _ => RoutingStrategy::Failover,
-    }
-}
-
-fn strategy_to_str(s: RoutingStrategy) -> &'static str {
-    match s {
-        RoutingStrategy::Failover => "failover",
-        RoutingStrategy::RoundRobin => "round_robin",
-    }
-}
-
-pub(super) fn columns_to_auth(
-    auth_type: &str,
-    api_key: Option<String>,
-    bearer: Option<String>,
-    access_token: Option<String>,
-    refresh_token: Option<String>,
-    expires_at_ms: Option<u64>,
-) -> AuthConfig {
-    match auth_type {
-        "api_key" => AuthConfig::ApiKey {
-            value: api_key.unwrap_or_default(),
-        },
-        "bearer" => AuthConfig::Bearer {
-            value: bearer.unwrap_or_default(),
-        },
-        "anthropic_oauth" => AuthConfig::AnthropicOAuth {
-            access_token: access_token.unwrap_or_default(),
-            refresh_token: refresh_token.unwrap_or_default(),
-            expires_at_ms: expires_at_ms.unwrap_or(0),
-        },
-        "openai_oauth" => AuthConfig::OpenAiOAuth {
-            access_token: access_token.unwrap_or_default(),
-            refresh_token: refresh_token.unwrap_or_default(),
-            expires_at_ms: expires_at_ms.unwrap_or(0),
-        },
-        "codex_auto" => AuthConfig::CodexAuto,
-        _ => AuthConfig::Passthrough,
-    }
-}
-
-#[allow(clippy::type_complexity)]
-fn auth_to_columns(
-    auth: &AuthConfig,
-) -> (
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<u64>,
-) {
-    match auth {
-        AuthConfig::Passthrough => ("passthrough".into(), None, None, None, None, None),
-        AuthConfig::ApiKey { value } => (
-            "api_key".into(),
-            Some(value.clone()),
-            None,
-            None,
-            None,
-            None,
-        ),
-        AuthConfig::Bearer { value } => {
-            ("bearer".into(), None, Some(value.clone()), None, None, None)
-        }
-        AuthConfig::AnthropicOAuth {
-            access_token,
-            refresh_token,
-            expires_at_ms,
-        } => (
-            "anthropic_oauth".into(),
-            None,
-            None,
-            Some(access_token.clone()),
-            Some(refresh_token.clone()),
-            Some(*expires_at_ms),
-        ),
-        AuthConfig::OpenAiOAuth {
-            access_token,
-            refresh_token,
-            expires_at_ms,
-        } => (
-            "openai_oauth".into(),
-            None,
-            None,
-            Some(access_token.clone()),
-            Some(refresh_token.clone()),
-            Some(*expires_at_ms),
-        ),
-        AuthConfig::CodexAuto => ("codex_auto".into(), None, None, None, None, None),
-    }
-}
-
 fn default_pricing_db() -> std::path::PathBuf {
     std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
@@ -480,6 +358,7 @@ mod tests {
     use super::*;
     use crate::adapters::storage::schema::ensure_current;
     use crate::config::ThinkingLevel;
+    use crate::config::{AuthConfig, ProviderKind, RoutingStrategy};
 
     fn test_repo() -> DbConfigRepository {
         let conn = Connection::open_in_memory().unwrap();

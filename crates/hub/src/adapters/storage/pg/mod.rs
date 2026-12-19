@@ -1,5 +1,7 @@
 //! Postgres storage: connection pool and schema migrations.
 
+pub mod config;
+
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
