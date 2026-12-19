@@ -97,6 +97,13 @@ the real service (host port 8787). `prod:docker:up` refuses to run (before any d
 call) unless `LLM_HUB_MASTER_KEY` and `DATABASE_URL` are set, so the SQLite-era prod stack
 keeps running untouched until the VPS stack replaces it.
 
+**VPS (production).** `deploy/compose.yml` (+ `deploy/.env.example`, `deploy/backup.sh`) runs
+the real service on a VPS from GHCR images built by `.github/workflows/release.yml`: Caddy
+(`.docker/caddy/Caddyfile.vps`, HTTPS for `LLM_HUB_DOMAIN`) is the only published service; the
+hub (service `proxy`) is non-root with a read-only root FS; Postgres and `backup` sit on an
+internal network. Guide and cutover: `docs/deploy-vps.md`. `.github/workflows/ci.yml` runs the
+gates. Caddy routes are shared by both sites in `.docker/caddy/routes.caddy` + `snippets.caddy`.
+
 **Stack layout:**
 - `docker-compose.yml` — base (prod): `proxy` + `postgres` + `caddy`, project `cli-router`, no host ports; the hub waits for a healthy Postgres.
 - `docker-compose.override.yml` — dev overrides: project `cli-router-dev`, `dev` build targets, `web` (Vite), bind mounts, dev Postgres credentials and a dev-only master key (`LLM_HUB_DEV_MASTER_KEY` overrides it).

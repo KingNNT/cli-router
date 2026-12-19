@@ -1,0 +1,119 @@
+# llm-hub on a VPS. Copy this directory to the server, create .env from
+# .env.example, then: docker compose pull && docker compose up -d
+# See docs/deploy-vps.md.
+name: llm-hub
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-llm_hub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-llm_hub}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    networks: [internal]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # The hub. Named `proxy` because the Caddy routes proxy to proxy:8787.
+  proxy:
+    image: ghcr.io/sofinwave/llm-hub:${LLM_HUB_VERSION:-latest}
+    environment:
+      CLI_ROUTER_BIND: 0.0.0.0
+      CLI_ROUTER_PORT: "8787"
+      CLI_ROUTER_CONTAINER: "1"
+      TZ: ${TZ:-UTC}
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-llm_hub}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-llm_hub}
+      LLM_HUB_MASTER_KEY: ${LLM_HUB_MASTER_KEY:?set LLM_HUB_MASTER_KEY in .env (openssl rand -base64 32)}
+      # Used only while the database has no users (first start).
+      LLM_HUB_ADMIN_USERNAME: ${LLM_HUB_ADMIN_USERNAME:-}
+      LLM_HUB_ADMIN_PASSWORD: ${LLM_HUB_ADMIN_PASSWORD:-}
+    # OpenAI OAuth: copy a `codex login` auth.json here once; the hub then
+    # keeps the refreshed tokens in the database.
+    volumes:
+      - ./codex:/home/llmhub/.codex:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    # internal: Postgres and Caddy; egress: the LLM providers.
+    networks: [internal, egress]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  # Caddy: the only published service. HTTPS for LLM_HUB_DOMAIN, the web UI
+  # at /ui, everything else proxied to the hub.
+  caddy:
+    image: ghcr.io/sofinwave/llm-hub-web:${LLM_HUB_VERSION:-latest}
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.vps", "--adapter", "caddyfile"]
+    environment:
+      UI_MODE: static
+      LLM_HUB_DOMAIN: ${LLM_HUB_DOMAIN:?set LLM_HUB_DOMAIN in .env (e.g. hub.example.com)}
+      LLM_HUB_ACME_EMAIL: ${LLM_HUB_ACME_EMAIL:?set LLM_HUB_ACME_EMAIL in .env (Lets Encrypt contact)}
+    ports:
+      - "${LLM_HUB_HTTP_PORT:-80}:80"
+      - "${LLM_HUB_HTTPS_PORT:-443}:443"
+      - "${LLM_HUB_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [internal, edge]
+    depends_on:
+      proxy:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Daily pg_dump into the `backups` volume; keeps LLM_HUB_BACKUP_KEEP_DAYS.
+  backup:
+    image: postgres:17
+    entrypoint: ["bash", "/usr/local/bin/backup.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-llm_hub}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-llm_hub}
+      BACKUP_DIR: /backups
+      LLM_HUB_BACKUP_KEEP_DAYS: ${LLM_HUB_BACKUP_KEEP_DAYS:-14}
+      LLM_HUB_BACKUP_EVERY_SECONDS: ${LLM_HUB_BACKUP_EVERY_SECONDS:-86400}
+    volumes:
+      - ./backup.sh:/usr/local/bin/backup.sh:ro
+      - backups:/backups
+    networks: [internal]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    # Unhealthy when the newest dump is older than two intervals.
+    healthcheck:
+      test: ["CMD", "bash", "/usr/local/bin/backup.sh", "--check"]
+      interval: 5m
+      timeout: 10s
+      start_period: 5m
+      retries: 1
+
+networks:
+  internal:
+    internal: true
+  egress: {}
+  edge: {}
+
+volumes:
+  pg-data:
+  caddy-data:
+  caddy-config:
+  backups:

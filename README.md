@@ -76,6 +76,13 @@ cargo run -p collector
 
 Release binaries: `target/release/llm-hub`, `target/release/llm-hub-tui`, and `target/release/llm-hub-collector` after `cargo build --release --workspace`.
 
+## Deploying to a VPS
+
+`deploy/` holds the production stack: Caddy with automatic HTTPS for your domain, the hub,
+Postgres and daily backups, pulling multi-arch images from GHCR. See
+[`docs/deploy-vps.md`](docs/deploy-vps.md) for setup, the one-time import from cli-router,
+upgrades and restores.
+
 ## Task runner
 
 The project uses [mise](https://mise.jdx.dev/) for development, install, and Docker tasks:

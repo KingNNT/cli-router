@@ -39,7 +39,13 @@ if [ -f "$COMPOSE" ]; then
     assert "base compose passes LLM_HUB_ADMIN_USERNAME" "$(grep -qF 'LLM_HUB_ADMIN_USERNAME: ${LLM_HUB_ADMIN_USERNAME:-}' "$COMPOSE" && echo yes || echo no)" "yes"
     assert "base compose passes LLM_HUB_ADMIN_PASSWORD" "$(grep -qF 'LLM_HUB_ADMIN_PASSWORD: ${LLM_HUB_ADMIN_PASSWORD:-}' "$COMPOSE" && echo yes || echo no)" "yes"
     assert "proxy healthcheck uses /healthz" "$(grep -qF 'http://127.0.0.1:8787/healthz' "$COMPOSE" && echo yes || echo no)" "yes"
-    assert "caddy keeps X-Forwarded-For on /auth (login rate limit per client)" "$(awk '/handle \/auth\/\* \{/{f=1} f&&/header_up -X-Forwarded-For/{bad=1} f&&/^    \}/{f=0} END{print (bad?"stripped":"kept")}' "$ROOT/.docker/caddy/Caddyfile")$(grep -cF 'handle /auth/* {' "$ROOT/.docker/caddy/Caddyfile")" "kept1"
+    assert "caddy keeps X-Forwarded-For on /auth (login rate limit per client)" "$(awk '/handle \/auth\/\* \{/{f=1} f&&/header_up -X-Forwarded-For/{bad=1} f&&/^\}/{f=0} END{print (bad?"stripped":"kept")}' "$ROOT/.docker/caddy/routes.caddy")$(grep -cF 'handle /auth/* {' "$ROOT/.docker/caddy/routes.caddy")" "kept1"
+    assert "hub runner image runs as a non-root user" "$(awk '/AS runner/{f=1} f&&/^USER 10001/{print "yes"}' "$ROOT/crates/hub/Dockerfile")" "yes"
+    assert "caddy routes keep flush_interval -1" "$(grep -cF 'flush_interval -1' "$ROOT/.docker/caddy/routes.caddy" 2>/dev/null)" "1"
+    assert "no localhost-only /ui guard" "$(grep -rlF 'foreign_ui' "$ROOT/.docker/caddy" | wc -l | tr -d ' ')" "0"
+    assert "vps site sets HSTS" "$(grep -cF 'Strict-Transport-Security' "$ROOT/.docker/caddy/Caddyfile.vps" 2>/dev/null)" "1"
+    assert "both caddy sites import the shared routes" "$(grep -lF 'import routes.caddy' "$ROOT/.docker/caddy/Caddyfile" "$ROOT/.docker/caddy/Caddyfile.vps" 2>/dev/null | wc -l | tr -d ' ')" "2"
+    assert "web runner ships Caddyfile.vps" "$(grep -cF '.docker/caddy/' "$ROOT/apps/web/Dockerfile")" "1"
     assert "no healthcheck uses /admin/status" "$(cat "$COMPOSE" "$ROOT/docker-compose.override.yml" | grep -cF '/admin/status')" "0"
     assert "base compose has a postgres:17 service" "$(grep -qF 'image: postgres:17' "$COMPOSE" && echo yes || echo no)" "yes"
     assert "base postgres keeps data in a named volume" "$(grep -qF 'pg-data:/var/lib/postgresql/data' "$COMPOSE" && echo yes || echo no)" "yes"
@@ -84,8 +90,8 @@ fi
 # --- .docker/caddy/Caddyfile ---------------------------------------
 CADDY="$ROOT/.docker/caddy/Caddyfile"
 if [ -f "$CADDY" ]; then
-    for needle in 'flush_interval -1' 'auto_https off' 'forbidden host' 'immutable' 'reverse_proxy proxy:8787'; do
-        assert "Caddyfile contains '$needle'" "$(grep -qF "$needle" "$CADDY" && echo yes || echo no)" "yes"
+    for needle in 'flush_interval -1' 'auto_https off' 'immutable' 'reverse_proxy proxy:8787'; do
+        assert "caddy config contains '$needle'" "$(grep -rqF "$needle" "$ROOT/.docker/caddy" && echo yes || echo no)" "yes"
     done
 else
     assert "Caddyfile exists" "missing" "present"

@@ -1,0 +1,33 @@
+# Routes shared by the local site (Caddyfile, :80) and the VPS site
+# (Caddyfile.vps). Imported inside a site block.
+
+@assets path /ui/assets/*
+@not_assets not path /ui/assets/*
+@file path_regexp ^/ui/.+\.[^/]+$
+
+redir / /ui/ 302
+redir /ui /ui/ 308
+
+handle /ui/* {
+    import ui_{$UI_MODE}
+}
+
+# Login rate limiting keys on the client address. Caddy sets
+# X-Forwarded-For to the address it saw (a client-sent value is
+# replaced, not trusted), so keep it on these routes; /auth never
+# forwards headers to an LLM upstream.
+handle /auth/* {
+    reverse_proxy proxy:8787
+}
+
+handle {
+    reverse_proxy proxy:8787 {
+        # Stream responses as they arrive (SSE from the LLM upstreams).
+        flush_interval -1
+        # The proxy copies client headers to the LLM upstreams; don't
+        # leak Docker-internal addressing to them.
+        header_up -X-Forwarded-For
+        header_up -X-Forwarded-Host
+        header_up -X-Forwarded-Proto
+    }
+}

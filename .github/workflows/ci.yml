@@ -1,0 +1,73 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: llm_hub
+          POSTGRES_PASSWORD: llm_hub
+          POSTGRES_DB: llm_hub
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U llm_hub"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --features hub/pg-tests -- -D warnings
+      - name: Tests (offline sqlx cache, no database)
+        run: cargo test --workspace
+      - name: Postgres adapter tests
+        # Compiles from the committed .sqlx cache; #[sqlx::test] reads
+        # DATABASE_URL at run time and migrates its own databases.
+        env:
+          DATABASE_URL: postgres://llm_hub:llm_hub@127.0.0.1:5432/llm_hub
+        run: cargo test -p hub --features pg-tests
+
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run check:api
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run test
+
+  shell:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - name: Shell tests (mise tasks, Docker and deploy layout)
+        run: mise run test

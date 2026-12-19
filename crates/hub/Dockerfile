@@ -62,4 +62,15 @@ RUN apt-get update \
 
 COPY --from=builder /usr/local/bin/llm-hub /usr/local/bin/llm-hub
 
+# A fixed non-root user. ~/.codex is where an OpenAI OAuth login's auth.json
+# is read from (mounted read-only on the VPS). The local compose stack
+# overrides the user with the host's UID.
+RUN groupadd --gid 10001 llmhub \
+    && useradd --uid 10001 --gid 10001 --home-dir /home/llmhub --create-home llmhub \
+    && mkdir /home/llmhub/.codex \
+    && chown 10001:10001 /home/llmhub/.codex
+ENV HOME=/home/llmhub
+WORKDIR /home/llmhub
+USER 10001:10001
+
 CMD ["llm-hub"]
