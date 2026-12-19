@@ -20,8 +20,15 @@ dump_once() {
         echo "backup: pg_dump failed; kept existing dumps" >&2
         return 1
     fi
-    mv -- "$target.partial" "$target"
+    # Explicit: errexit is off inside `dump_once || true`, so a failed rename
+    # must not fall through to the pruning below.
+    if ! mv -- "$target.partial" "$target"; then
+        echo "backup: could not rename the dump; kept existing dumps" >&2
+        return 1
+    fi
     find "$BACKUP_DIR" -maxdepth 1 -name 'llm-hub-*.dump' -mtime +"$KEEP_DAYS" -delete
+    # Leftovers of a dump killed mid-write (container stopped, OOM).
+    find "$BACKUP_DIR" -maxdepth 1 -name 'llm-hub-*.dump.partial' -mtime +0 -delete
     echo "backup: wrote $target"
 }
 

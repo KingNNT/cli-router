@@ -115,8 +115,10 @@ assert "a failed dump exits non-zero" "$?" "1"
 assert "a failed dump leaves no partial file" "$(find "$WORK/backups" -name '*.partial' | wc -l | tr -d ' ')" "0"
 assert "a failed dump prunes nothing" "$([ -f "$WORK/backups/llm-hub-old.dump" ] && echo kept || echo pruned)" "kept"
 
+touch -t 202001010000 "$WORK/backups/llm-hub-20200101T000000Z.dump.partial"
 run_backup
 assert "a good dump exits zero" "$?" "0"
+assert "a good dump prunes a stale .partial from a killed dump" "$(find "$WORK/backups" -name '*.partial' | wc -l | tr -d ' ')" "0"
 assert "a good dump writes one new .dump" "$(find "$WORK/backups" -name 'llm-hub-2*.dump' | wc -l | tr -d ' ')" "1"
 assert "a good dump prunes dumps older than the window" "$([ -f "$WORK/backups/llm-hub-old.dump" ] && echo kept || echo pruned)" "pruned"
 
@@ -144,6 +146,9 @@ assert "release digest artifacts separate image and arch with _" \
     "$(grep -c 'digests_\${{ matrix.image.name }}_\${{ matrix.platform.arch }}' "$REL")" "1"
 assert "release merge downloads only its own image's digests" \
     "$(grep -c 'pattern: digests_\${{ matrix.name }}_\*' "$REL")" "1"
+
+assert "latest is not moved by pre-release tags (v1.2.0-rc.1)" \
+    "$(grep -c "value=latest,enable=\${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}" "$REL")" "1"
 
 printf '\n%s assertions, %s failed\n' "$TESTS" "$FAILS"
 [ "$FAILS" -eq 0 ]
