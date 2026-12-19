@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO model_has_permissions (permission_id, model_type, model_id)\n             SELECT id, $2, $3 FROM permissions WHERE name = ANY($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c88e0115654101253f40d6b95ce7e613786dea85928b740c4996b579a5fffc22"
+}

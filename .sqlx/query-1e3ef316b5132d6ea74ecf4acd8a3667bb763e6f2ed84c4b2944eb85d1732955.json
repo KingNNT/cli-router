@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE api_keys SET revoked_at = to_timestamp($3::float8 / 1000)\n             WHERE id = $1 AND revoked_at IS NULL AND ($2::int8 IS NULL OR user_id = $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1e3ef316b5132d6ea74ecf4acd8a3667bb763e6f2ed84c4b2944eb85d1732955"
+}

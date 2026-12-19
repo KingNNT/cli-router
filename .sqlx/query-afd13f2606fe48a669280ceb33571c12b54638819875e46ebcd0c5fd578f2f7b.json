@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM model_has_roles WHERE model_type = $1 AND model_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "afd13f2606fe48a669280ceb33571c12b54638819875e46ebcd0c5fd578f2f7b"
+}

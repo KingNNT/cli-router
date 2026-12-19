@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, user_id, name, prefix,\n                    (extract(epoch FROM created_at) * 1000)::int8 AS \"created_at_ms!\",\n                    (extract(epoch FROM last_used_at) * 1000)::int8 AS last_used_at_ms,\n                    (extract(epoch FROM expires_at) * 1000)::int8 AS expires_at_ms,\n                    (extract(epoch FROM revoked_at) * 1000)::int8 AS revoked_at_ms\n             FROM api_keys WHERE ($1::int8 IS NULL OR user_id = $1) ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "prefix",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "last_used_at_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "expires_at_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "revoked_at_ms",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8b62848df06d60b98ee88643c9e21de08ac86a5ad06741ec89d9d2d3ad981e5b"
+}

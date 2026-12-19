@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id, r.name,\n                    COALESCE(array_agg(p.name ORDER BY p.name)\n                             FILTER (WHERE p.name IS NOT NULL), '{}') AS \"permissions!\"\n             FROM roles r\n             LEFT JOIN role_has_permissions rp ON rp.role_id = r.id\n             LEFT JOIN permissions p ON p.id = rp.permission_id\n             GROUP BY r.id ORDER BY r.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "permissions!",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "3b2914e32a47d8b178fa64f164e9058bb7dcd0e7a0623a1997fc4a0ebe4dd9d9"
+}

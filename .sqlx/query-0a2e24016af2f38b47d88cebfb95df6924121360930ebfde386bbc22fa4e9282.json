@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sessions (user_id, token_hash, created_at, last_seen_at, expires_at)\n             VALUES ($1, $2, to_timestamp($3::float8 / 1000), to_timestamp($3::float8 / 1000),\n                     to_timestamp($4::float8 / 1000))\n             RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0a2e24016af2f38b47d88cebfb95df6924121360930ebfde386bbc22fa4e9282"
+}

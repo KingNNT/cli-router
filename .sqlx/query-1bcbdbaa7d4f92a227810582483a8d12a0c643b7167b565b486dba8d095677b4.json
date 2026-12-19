@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET last_login_at = to_timestamp($2::float8 / 1000) WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1bcbdbaa7d4f92a227810582483a8d12a0c643b7167b565b486dba8d095677b4"
+}

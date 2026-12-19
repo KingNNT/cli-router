@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO model_has_roles (role_id, model_type, model_id)\n             SELECT unnest($1::int8[]), $2, $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "519d1f6ee78190e78d75f62cb1e38e2da8fe5e16a4248a35b4e228b6e7472f11"
+}

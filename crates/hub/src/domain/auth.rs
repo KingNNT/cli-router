@@ -24,11 +24,17 @@ pub struct SubjectRef {
 
 impl SubjectRef {
     pub fn user(id: i64) -> Self {
-        Self { kind: SubjectKind::User, id }
+        Self {
+            kind: SubjectKind::User,
+            id,
+        }
     }
 
     pub fn api_key(id: i64) -> Self {
-        Self { kind: SubjectKind::ApiKey, id }
+        Self {
+            kind: SubjectKind::ApiKey,
+            id,
+        }
     }
 }
 

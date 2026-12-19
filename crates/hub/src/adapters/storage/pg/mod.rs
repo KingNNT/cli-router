@@ -1,5 +1,6 @@
 //! Postgres storage: connection pool and schema migrations.
 
+pub mod auth;
 pub mod config;
 pub mod pricing;
 pub mod request_log;
