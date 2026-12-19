@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "CLI Router Proxy API",
+    "title": "llm-hub API",
     "description": "HTTP proxy for LLM providers with usage capture, routing, and admin dashboard.",
     "license": {
       "name": ""
@@ -1253,7 +1253,7 @@
       },
       "ConfigPayload": {
         "type": "object",
-        "description": "`GET /admin/config` and `PUT /admin/config` body.\n\nMirrors `proxy::config::Config` but lives outside the proxy crate so the\nTUI can deserialise it without depending on the daemon.\n\nAuth secrets are NOT redacted — the admin API is bound to `127.0.0.1` and\npresumed trusted. If you expose it beyond loopback, add a bearer token in\nfront (Phase 2 does not).",
+        "description": "`GET /admin/config` and `PUT /admin/config` body.\n\nMirrors `hub::config::Config` but lives outside the hub crate so the\nTUI can deserialise it without depending on the daemon.\n\nAuth secrets are NOT redacted — the admin API is bound to `127.0.0.1` and\npresumed trusted. If you expose it beyond loopback, add a bearer token in\nfront (Phase 2 does not).",
         "required": [
           "port"
         ],

@@ -1,0 +1,15 @@
+[package]
+name = "hub-api"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "hub_api"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+utoipa = { workspace = true }
+
+[dev-dependencies]
