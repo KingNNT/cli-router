@@ -43,7 +43,7 @@ async fn post(base: &common::Proxy, body: Value) -> reqwest::Response {
 /// The request log row for the only request, once it has finished.
 async fn logged_row(proxy: &common::Proxy) -> hub::domain::RequestRow {
     for _ in 0..50 {
-        let rows = proxy.read.recent(10, 0).unwrap();
+        let rows = proxy.read.recent(10, 0).await.unwrap();
         if let Some(r) = rows.first().filter(|r| r.status != "started") {
             return r.clone();
         }

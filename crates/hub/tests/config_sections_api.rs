@@ -7,27 +7,18 @@ use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::providers::AuthHeader;
 use hub::adapters::providers::LiveProvider;
 use hub::adapters::providers::upstream::{Quirks, UpstreamProvider};
-use hub::adapters::storage::db_config::DbConfigRepository;
-use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
+use hub::adapters::storage::memory::{InMemoryConfigRepository, InMemoryRequestLog};
 use hub::application::ports::{ConfigRepository, Provider, RequestLogReadPort};
 use hub::application::use_cases::*;
 use hub::config::Config;
 use hub::frameworks::{AdminState, build_admin_router};
 use hub_api::{AuthPayload, ConfigPayload, CredentialPayload, CredentialUpdateRequest};
 use serde_json::json;
-use std::path::PathBuf;
 
 async fn start() -> String {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let repo = Arc::new(SqliteRequestLogRepository::new(Arc::new(
-        std::sync::Mutex::new(conn),
-    )));
-    let read: Arc<dyn RequestLogReadPort> = repo;
+    let read: Arc<dyn RequestLogReadPort> = Arc::new(InMemoryRequestLog::new());
     let cfg = Arc::new(RwLock::new(Config {
         port: 0,
-        proxy_db: PathBuf::new(),
-        pricing_db: PathBuf::new(),
         credentials: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
@@ -47,10 +38,8 @@ async fn start() -> String {
         stub,
         Arc::new(hub::adapters::quota::NoopQuota),
     ));
-    let config_conn = rusqlite::Connection::open_in_memory().unwrap();
-    ensure_current(&config_conn).unwrap();
     let repo_cfg: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
     let oauth = Arc::new(OAuthSessionStore::new());
     let openai = || Arc::new(hub::adapters::oauth::openai::OAuthSessionStore::new());
     let muse = || Arc::new(hub::adapters::oauth::muse::MuseSessionStore::new());

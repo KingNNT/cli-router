@@ -58,9 +58,9 @@ Do not rely on SQLite's NULL-is-0 coercion — it isn't reliable across `SUM` of
 
 `Db::open` uses `OpenFlags::SQLITE_OPEN_READ_ONLY`. This tool must never write to `opencode.db`. If you need to cache or persist results, use a separate file — do not relax the flag.
 
-## Pricing table (separate DB)
+## Pricing table
 
-The pricing table lives in a separate writable SQLite file at `~/.local/share/cli-router/pricing.db`.
+The hub keeps pricing in its Postgres database (`pricing` table, same columns, `last_synced_at` is a `date`). The server syncs it from LiteLLM at startup when it is older than today, then every 24 h, and serves cost lookups from an in-memory snapshot. The collector keeps its own writable SQLite copy at `~/.local/share/cli-router/pricing.db` until it reports to the server (phase 5); its shape is:
 
 ```sql
 CREATE TABLE pricing (

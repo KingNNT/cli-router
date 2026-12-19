@@ -13,12 +13,17 @@ services:
       CLI_ROUTER_CONTAINER: "1"
       TZ: ${TZ}
       RUST_LOG: ${RUST_LOG:-info,hub=debug}
+      # Both are required; the hub exits at startup without them.
+      DATABASE_URL: ${DATABASE_URL:-}
+      LLM_HUB_MASTER_KEY: ${LLM_HUB_MASTER_KEY:-}
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     # Reap children and forward SIGTERM so `docker stop` shuts down cleanly.
     init: true
     volumes:
-      - ${HOME}/.local/share/cli-router:${HOME}/.local/share/cli-router
       - ${HOME}/.codex:${HOME}/.codex
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-H", "Host: localhost", "http://127.0.0.1:8787/admin/status"]
@@ -26,6 +31,24 @@ services:
       timeout: 5s
       retries: 12
       start_period: 5s
+
+  # Postgres for config, request log and pricing. No host port: only the
+  # hub reaches it, over the compose network.
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-llm_hub}
+      # Required for prod; prod:docker:up refuses to start without it.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_DB:-llm_hub}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   caddy:
     build:
@@ -38,3 +61,6 @@ services:
       proxy:
         condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  pg-data:

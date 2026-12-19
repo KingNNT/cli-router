@@ -1,0 +1,101 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, provider, model, status, error_message,\n                      translation_direction, upstream_model,\n                      input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,\n                      (extract(epoch from started_at) * 1000)::bigint AS \"started_at_ms!\",\n                      (extract(epoch from finished_at) * 1000)::bigint AS finished_at_ms,\n                      cost_usd::float8 AS cost_usd\n               FROM requests\n               ORDER BY started_at DESC\n               LIMIT $1 OFFSET $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "provider",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "model",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "error_message",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "translation_direction",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "upstream_model",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "input_tokens",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "output_tokens",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "cache_read_tokens",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "cache_creation_tokens",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "started_at_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "finished_at_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 13,
+        "name": "cost_usd",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2071d009b3aa3e12eab8867ee2971704a0cb8b64f07859c6bf53476902d98e21"
+}

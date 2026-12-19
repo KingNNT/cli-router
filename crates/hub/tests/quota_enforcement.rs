@@ -136,8 +136,6 @@ fn hot_reload_preserves_quota_enforcement() {
     // Build a minimal config for build_from_config.
     let minimal_cfg = Config {
         port: 0,
-        proxy_db: std::path::PathBuf::new(),
-        pricing_db: std::path::PathBuf::new(),
         credentials: vec![CredentialConfig {
             name: "anthropic".into(),
             kind: ProviderKind::Anthropic,

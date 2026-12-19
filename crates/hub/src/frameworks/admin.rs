@@ -118,7 +118,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
     tag = "Admin"
 )]
 async fn status_handler(State(s): State<AdminState>) -> Result<Json<StatusResponse>, ProxyError> {
-    Ok(Json(s.get_status.execute()?))
+    Ok(Json(s.get_status.execute().await?))
 }
 
 #[utoipa::path(
@@ -163,7 +163,7 @@ async fn update_config_handler(
     State(s): State<AdminState>,
     Json(payload): Json<ConfigPayload>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
-    s.update_config.execute(payload)?;
+    s.update_config.execute(payload).await?;
     Ok(Json(s.get_config.execute()?))
 }
 
@@ -183,7 +183,9 @@ async fn create_credential_handler(
     Json(req): Json<CredentialPayload>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
     Ok(Json(
-        s.patch_config.execute(ConfigPatch::CreateCredential(req))?,
+        s.patch_config
+            .execute(ConfigPatch::CreateCredential(req))
+            .await?,
     ))
 }
 
@@ -206,7 +208,8 @@ async fn update_credential_handler(
 ) -> Result<Json<ConfigPayload>, ProxyError> {
     Ok(Json(
         s.patch_config
-            .execute(ConfigPatch::UpdateCredential { name, req })?,
+            .execute(ConfigPatch::UpdateCredential { name, req })
+            .await?,
     ))
 }
 
@@ -227,7 +230,8 @@ async fn delete_credential_handler(
 ) -> Result<Json<ConfigPayload>, ProxyError> {
     Ok(Json(
         s.patch_config
-            .execute(ConfigPatch::DeleteCredential(name))?,
+            .execute(ConfigPatch::DeleteCredential(name))
+            .await?,
     ))
 }
 
@@ -245,7 +249,7 @@ async fn update_quota_handler(
     State(s): State<AdminState>,
     Json(req): Json<QuotaSectionPayload>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
-    Ok(Json(s.patch_config.execute(ConfigPatch::Quota(req))?))
+    Ok(Json(s.patch_config.execute(ConfigPatch::Quota(req)).await?))
 }
 
 #[utoipa::path(
@@ -283,7 +287,9 @@ async fn update_models_handler(
     State(s): State<AdminState>,
     Json(req): Json<ModelsSectionPayload>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
-    Ok(Json(s.patch_config.execute(ConfigPatch::Models(req))?))
+    Ok(Json(
+        s.patch_config.execute(ConfigPatch::Models(req)).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -300,7 +306,9 @@ async fn update_settings_handler(
     State(s): State<AdminState>,
     Json(req): Json<SettingsPayload>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
-    Ok(Json(s.patch_config.execute(ConfigPatch::Settings(req))?))
+    Ok(Json(
+        s.patch_config.execute(ConfigPatch::Settings(req)).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -326,7 +334,9 @@ async fn recent_handler(
     State(s): State<AdminState>,
     Query(params): Query<RecentParams>,
 ) -> Result<Json<RecentRequestsResponse>, ProxyError> {
-    Ok(Json(s.get_recent.execute(params.limit, params.offset)?))
+    Ok(Json(
+        s.get_recent.execute(params.limit, params.offset).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -352,7 +362,7 @@ async fn usage_summary_handler(
     State(uc): State<Arc<GetUsageSummary>>,
     Query(q): Query<UsageSummaryQuery>,
 ) -> Result<Json<UsageSummaryResponse>, ProxyError> {
-    Ok(Json(uc.execute(q.from, q.to)?))
+    Ok(Json(uc.execute(q.from, q.to).await?))
 }
 
 #[utoipa::path(
@@ -504,5 +514,5 @@ async fn quota_status_handler(State(s): State<AdminState>) -> Json<QuotaStatusLi
 async fn account_usage_handler(
     State(uc): State<Arc<GetAccountUsage>>,
 ) -> Json<AccountUsageResponse> {
-    Json(uc.execute())
+    Json(uc.execute().await)
 }

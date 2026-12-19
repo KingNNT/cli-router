@@ -535,8 +535,6 @@ export interface components {
             models?: components["schemas"]["ModelEntryPayload"][];
             /** Format: int32 */
             port: number;
-            pricing_db?: string | null;
-            proxy_db?: string | null;
             quota?: components["schemas"]["QuotaPayload"][];
             /** @description Retries and per-attempt timeout for upstream calls. */
             router?: components["schemas"]["RouterSettingsPayload"];
@@ -898,15 +896,13 @@ export interface components {
         /** @enum {string} */
         RoutingStrategyPayload: "failover" | "round_robin";
         /**
-         * @description Daemon-level settings (`PUT /admin/settings`). A `None` path, affinity or
-         *     router keeps the current value.
+         * @description Daemon-level settings (`PUT /admin/settings`). A `None` affinity or router
+         *     keeps the current value.
          */
         SettingsPayload: {
             affinity?: null | components["schemas"]["AffinityPayload"];
             /** Format: int32 */
             port: number;
-            pricing_db?: string | null;
-            proxy_db?: string | null;
             router?: null | components["schemas"]["RouterSettingsPayload"];
         };
         /**

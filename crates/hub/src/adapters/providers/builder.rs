@@ -618,8 +618,6 @@ mod tests {
     fn empty_config() -> Config {
         Config {
             port: 0,
-            proxy_db: std::path::PathBuf::new(),
-            pricing_db: std::path::PathBuf::new(),
             credentials: vec![],
             models: vec![],
             affinity: Default::default(),

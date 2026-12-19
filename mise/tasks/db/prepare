@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+#MISE description="Refresh the committed sqlx offline query cache (.sqlx/) against the dev Postgres"
+#MISE alias="dbp"
+
+set -euo pipefail
+
+ROOT_TASKS="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+cd "$PROJECT_ROOT"
+export_docker_env
+
+if ! command -v cargo-sqlx >/dev/null 2>&1; then
+    echo "error: sqlx-cli is missing — cargo install sqlx-cli --no-default-features --features postgres,rustls" >&2
+    exit 1
+fi
+
+COMPOSE_FILE="$(compose_files dev)"
+export COMPOSE_FILE
+docker compose up -d --wait postgres
+
+export DATABASE_URL="$DEV_DATABASE_URL" SQLX_OFFLINE=false
+(cd crates/hub && cargo sqlx migrate run)
+cargo sqlx prepare --workspace -- --all-targets --features hub/pg-tests

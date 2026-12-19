@@ -3,7 +3,8 @@
 #[derive(Debug, Clone)]
 pub struct RequestStart {
     pub id: String, // uuid v4
-    pub user_id: i64,
+    /// The user the request is billed to; `None` until auth (phase 3).
+    pub user_id: Option<i64>,
     pub provider: String, // 'anthropic'
     pub model: String,
     pub started_at: i64, // epoch ms

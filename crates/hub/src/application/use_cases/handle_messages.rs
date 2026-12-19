@@ -1,6 +1,6 @@
 //! HandleMessages use case — orchestrates the proxy's /v1/messages flow.
 //!
-//! Depends only on ports. No axum, no reqwest, no rusqlite.
+//! Depends only on ports. No axum, no reqwest, no database driver.
 
 use crate::application::errors::ProxyError;
 use crate::application::ports::{
@@ -69,7 +69,7 @@ pub struct HandleMessages {
     request_log: Arc<dyn RequestLogPort>,
     pricing: Arc<dyn PricingRepository>,
     clock: Arc<dyn Clock>,
-    local_user_id: i64,
+    user_id: Option<i64>,
     quota: Arc<dyn QuotaPort>,
 }
 
@@ -79,7 +79,7 @@ impl HandleMessages {
         request_log: Arc<dyn RequestLogPort>,
         pricing: Arc<dyn PricingRepository>,
         clock: Arc<dyn Clock>,
-        local_user_id: i64,
+        user_id: Option<i64>,
         quota: Arc<dyn QuotaPort>,
     ) -> Self {
         Self {
@@ -87,14 +87,9 @@ impl HandleMessages {
             request_log,
             pricing,
             clock,
-            local_user_id,
+            user_id,
             quota,
         }
-    }
-
-    /// Expose the request log port for the stale-request sweeper.
-    pub fn request_log(&self) -> &Arc<dyn RequestLogPort> {
-        &self.request_log
     }
 
     /// Forward a `/v1/messages/count_tokens` request to the upstream provider.
@@ -180,7 +175,7 @@ impl HandleMessages {
 
         self.request_log.insert_started(&RequestStart {
             id: request_id.clone(),
-            user_id: self.local_user_id,
+            user_id: self.user_id,
             provider: self.provider.name().to_string(),
             model: model.clone(),
             started_at,
@@ -728,9 +723,6 @@ mod tests {
             ));
             Ok(())
         }
-        fn sweep_stale(&self, _cutoff_ms: i64) -> Result<u64, ProxyError> {
-            Ok(0)
-        }
     }
 
     fn fake_clock() -> Arc<dyn Clock> {
@@ -833,7 +825,7 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            1,
+            Some(1),
             noop_quota(),
         );
 
@@ -869,7 +861,7 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            1,
+            Some(1),
             noop_quota(),
         );
 
@@ -923,7 +915,7 @@ mod tests {
             log_dyn,
             pricing,
             fake_clock(),
-            1,
+            Some(1),
             noop_quota(),
         );
 
@@ -963,7 +955,7 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            1,
+            Some(1),
             noop_quota(),
         );
         uc.execute(HandleMessagesInput {
@@ -992,7 +984,7 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            1,
+            Some(1),
             noop_quota(),
         );
         let result = uc
@@ -1024,7 +1016,7 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            1,
+            Some(1),
             noop_quota(),
         );
 
@@ -1066,7 +1058,7 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            1,
+            Some(1),
             noop_quota(),
         );
 
@@ -1168,7 +1160,7 @@ mod tests {
             log_dyn,
             fake_pricing(),
             fake_clock(),
-            1,
+            Some(1),
             noop_quota(),
         );
 

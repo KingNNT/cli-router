@@ -12,8 +12,8 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum ProxyError {
-    #[error("storage: {0}")]
-    Storage(#[from] rusqlite::Error),
+    #[error("database: {0}")]
+    Database(#[from] sqlx::Error),
     #[error("upstream transport: {0}")]
     UpstreamTransport(#[from] reqwest::Error),
     #[error("bad request: {0}")]

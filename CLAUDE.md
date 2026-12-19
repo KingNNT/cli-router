@@ -10,7 +10,7 @@ A Rust workspace named **`llm-hub`** with **3 binary apps** and **2 library crat
   `~/.local/share/opencode/opencode.db`, Claude Code's JSONL session files, and Codex CLI's
   rollout JSONL files at `~/.codex/sessions/`, then renders token/cost usage as a
   ccusage-style dashboard. Menu-driven, not argv-driven. Has both `lib` and `bin` targets.
-- **`hub`** (binary `llm-hub`) — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI / web UI. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`); admin routes reject non-loopback `Host` headers with 403).
+- **`hub`** (binary `llm-hub`) — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to Postgres. **Config is stored in Postgres** (single source of truth via `PgConfigRepository`; credential secrets encrypted with AES-256-GCM under `LLM_HUB_MASTER_KEY`), edited only through the admin API / TUI / web UI. Startup needs `DATABASE_URL` and `LLM_HUB_MASTER_KEY` (base64 of 32 bytes); `llm-hub import-sqlite --proxy-db <p> [--pricing-db <p>]` moves a cli-router `proxy.db` (schema 18) into an empty database. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`); admin routes reject non-loopback `Host` headers with 403).
 - **`hub-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config (Credentials tab; Models tab is read-only — edit models in the web UI), manage credentials, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
 - **`apps/web`** — Vite + React + TypeScript SPA (bun, TanStack Query/Router, shadcn/ui + Tailwind) for the proxy admin API. Not a Cargo crate: built to `apps/web/dist` and served by Caddy.
 
@@ -38,6 +38,11 @@ cargo fmt
 # Coverage (requires `cargo install cargo-llvm-cov`)
 cargo coverage                # summary in terminal
 cargo coverage-html           # open HTML report
+
+# Postgres (sqlx). Queries are checked against the offline .sqlx/ cache
+# (SQLX_OFFLINE=true in .cargo/config.toml); the dev Postgres listens on 5433.
+mise run test:pg              # pg-tests feature: #[sqlx::test] against the dev Postgres
+mise run db:prepare           # regenerate .sqlx/ after changing a query! macro
 ```
 
 Release binaries land at `target/release/{llm-hub,llm-hub-collector,llm-hub-tui}` after `cargo build --release --workspace`.
@@ -48,11 +53,11 @@ Development, install, and Docker workflows are exposed as [mise](https://mise.jd
 
 ```bash
 # Development (the dev proxy runs in Docker; see "Running in Docker" below)
-mise run dev:init          # clone prod DB into dev with port override
+mise run dev:import        # import the prod SQLite DBs into the empty dev Postgres
 mise run dev:hub-tui     # run hub-tui pointed at the dev proxy
-mise run dev:reset         # delete dev DBs, then re-clone from prod
+mise run dev:reset         # delete the dev Postgres volume (asks first), then re-import
 mise run dev:paths         # print resolved dev paths and ports
-mise run dev:seed-requests # insert mock requests into the dev DB
+mise run dev:seed-requests # insert mock requests into the dev Postgres
 
 # Local (dev) Docker stack — proxy + Caddy + Vite, dev DB, hot reload
 mise run local:docker:up      # start the dev stack (http://127.0.0.1:8788/ui/)
@@ -87,20 +92,22 @@ Run `mise tasks` for the full list and short aliases.
 
 The proxy and its web UI run in Docker containers behind Caddy (see
 `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`). `mise run local:docker:up`
-starts the dev stack (dev DB, host port 8788, hot reload) and `mise run prod:docker:up`
-the real service (prod DB, host port 8787, replacing the old LaunchAgent/systemd unit).
+starts the dev stack (its own Postgres, host port 8788, hot reload) and `mise run prod:docker:up`
+the real service (host port 8787). `prod:docker:up` refuses to run (before any docker
+call) unless `LLM_HUB_MASTER_KEY` and `DATABASE_URL` are set, so the SQLite-era prod stack
+keeps running untouched until the VPS stack replaces it.
 
 **Stack layout:**
-- `docker-compose.yml` — base (prod): `proxy` + `caddy`, project `cli-router`, no host ports.
-- `docker-compose.override.yml` — dev overrides: project `cli-router-dev`, `dev` build targets, `web` (Vite), bind mounts.
+- `docker-compose.yml` — base (prod): `proxy` + `postgres` + `caddy`, project `cli-router`, no host ports; the hub waits for a healthy Postgres.
+- `docker-compose.override.yml` — dev overrides: project `cli-router-dev`, `dev` build targets, `web` (Vite), bind mounts, dev Postgres credentials and a dev-only master key (`LLM_HUB_DEV_MASTER_KEY` overrides it).
 - `.docker/compose/ports/*.yml` — published host ports, added only when their `HOST_MACHINE_<SERVICE>_PORT` variable is set. Defaults live in `mise.toml` `[env]` (`HOST_MACHINE_CADDY_PORT=8788`, `HOST_MACHINE_PROD_CADDY_PORT=8787`); `mise.local.toml.example` documents `false` to unpublish.
 - `.docker/caddy/Caddyfile` — single entrypoint: serves `/ui` (static in prod, Vite in dev) and reverse-proxies everything else to the proxy.
 - `crates/hub/Dockerfile` and `apps/web/Dockerfile` — `dev` / `builder` / `runner` stages.
 
-**Live-DB rule.** `proxy.db` runs in WAL mode, and a host process cannot safely
-open it while a container holds it. Never copy a live WAL DB on the host. While a
-stack is up, only its container opens that stack's `proxy.db`; for ad-hoc SQL against
-a live DB, run sqlite3 in the container instead:
+**Live-DB rule (old SQLite prod stack only).** The running cli-router prod stack still
+uses `proxy.db` in WAL mode, and a host process cannot safely open it while a container
+holds it. Never copy a live WAL DB on the host; back it up in the container instead
+(`dev:import` does this):
 
 ```bash
 docker compose -p cli-router exec -T proxy sqlite3 ~/.local/share/cli-router/proxy.db ".backup /tmp/proxy-backup.db"
@@ -112,10 +119,9 @@ docker compose -p cli-router exec -T proxy sqlite3 ~/.local/share/cli-router/pro
 (optional). Enable "Start Docker Desktop when you sign in" so the prod stack comes
 back after a reboot (the containers use `restart: unless-stopped`).
 
-**Host `collector` and `pricing.db`.** `pricing.db` lives in the bind-mounted data
-directory too. The `collector` TUI on the host may write it while the proxy container
-reads it — an accepted risk (the proxy only reads pricing; SQLite locking covers it).
-Do not run other host tools that write `proxy.db`.
+**Pricing.** The hub keeps pricing in Postgres and syncs it from LiteLLM itself. The
+host `collector` keeps its own `~/.local/share/cli-router/pricing.db` until it reports
+to the server (phase 5).
 
 Tests live alongside code (`#[cfg(test)] mod tests`), as crate-level integration tests under `crates/<crate>/tests/`, and as `///` doc examples on public value-object constructors.
 
@@ -200,9 +206,11 @@ crates/
     │   │                        OpencodeGoAccountUsage, NoopAccountUsage
     │   ├── oauth/      anthropic (PKCE flow), openai (OAuth flow),
     │   │               muse (Meta device-code login → minted bearer key)
-    │   ├── storage/    SqliteRequestLogRepository, DbConfigRepository
-    │   │               (SQLite-backed config, single source of truth),
-    │   │               schema migrations
+    │   ├── storage/    pg/ (PgConfigRepository, PgRequestLog, PgPricingStore,
+    │   │               connect + sqlx migrations in crates/hub/migrations),
+    │   │               AsyncRequestLog, InMemoryRequestLog, SecretBox
+    │   ├── pricing.rs  PricingStore port, PricingSnapshot, run_pricing_sync
+    │   ├── import_sqlite.rs  `llm-hub import-sqlite` (cli-router proxy.db v18)
     │   ├── usage/      AnthropicSseParser
     │   ├── translation/  anthropic_to_openai (request/response/stream),
     │   │                 openai_to_anthropic (request/response/stream),
@@ -217,9 +225,8 @@ crates/
     │                   format_mode / max_concurrent quirks.
     │                   Auth values are stored/sent verbatim — no ${ENV}
     │                   interpolation).
-    │                   SQLite is the single source of truth; config is
-    │                   serialized as JSON via serde. Edit only through the
-    │                   admin API / TUI (hot reload).
+    │                   Postgres is the single source of truth. Edit only
+    │                   through the admin API / TUI / web UI (hot reload).
         ├── frameworks/     framework ring — axum router (`/v1/messages`,
         │                   `/v1/messages/count_tokens`, `/v1/chat/completions`,
         │                   `/v1/responses`, `/v1/models`, `/metrics`, `/admin/*`), admin handler glue, openapi (utoipa spec,

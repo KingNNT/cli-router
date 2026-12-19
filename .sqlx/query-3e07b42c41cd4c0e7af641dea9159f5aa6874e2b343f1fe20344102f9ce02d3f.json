@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE requests SET status = 'completed', finished_at = to_timestamp($2::float8 / 1000), input_tokens = $3, output_tokens = $4, cache_read_tokens = $5, cache_creation_tokens = $6, cost_usd = $7::float8, translation_direction = $8, provider = COALESCE($9, provider), upstream_model = $10 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Float8",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3e07b42c41cd4c0e7af641dea9159f5aa6874e2b343f1fe20344102f9ce02d3f"
+}

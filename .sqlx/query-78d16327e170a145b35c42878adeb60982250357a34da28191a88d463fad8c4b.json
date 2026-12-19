@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO pricing (lookup_key, model_id, provider_id, input_per_token,\n               output_per_token, cache_read_per_token, cache_write_per_token, last_synced_at)\n           SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::float8[],\n                                $5::float8[], $6::float8[], $7::float8[], $8::date[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array",
+        "Float8Array",
+        "DateArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "78d16327e170a145b35c42878adeb60982250357a34da28191a88d463fad8c4b"
+}

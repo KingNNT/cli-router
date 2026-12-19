@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE requests SET status = 'errored', finished_at = now(), error_message = 'request timed out (stale sweeper)' WHERE status = 'started' AND started_at < to_timestamp($1::float8 / 1000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3d3eac26c79525e6cf59ccae9236b21c21ee475965e6f11695aa7fb4c980ce05"
+}

@@ -1,18 +1,13 @@
-//! Application configuration types. Config is persisted in SQLite via
+//! Application configuration types. Config is persisted in Postgres via
 //! `ConfigRepository`; this module holds the domain types and validation.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_port")]
     pub port: u16,
-    #[serde(default = "default_proxy_db")]
-    pub proxy_db: PathBuf,
-    #[serde(default = "default_pricing_db")]
-    pub pricing_db: PathBuf,
     /// Upstream accounts and keys, in list order.
     #[serde(default)]
     pub credentials: Vec<CredentialConfig>,
@@ -29,6 +24,20 @@ pub struct Config {
     /// Retry and timeout behaviour for upstream calls.
     #[serde(default)]
     pub router: RouterSettings,
+}
+
+impl Default for Config {
+    /// The config an empty store loads as (same values as the serde defaults).
+    fn default() -> Self {
+        Self {
+            port: default_port(),
+            credentials: Vec::new(),
+            models: Vec::new(),
+            affinity: AffinityConfig::default(),
+            quota: Vec::new(),
+            router: RouterSettings::default(),
+        }
+    }
 }
 
 /// How the router retries transient failures and bounds upstream calls.
@@ -666,20 +675,6 @@ fn default_port() -> u16 {
     8787
 }
 
-fn default_proxy_db() -> PathBuf {
-    home().join(".local/share/cli-router/proxy.db")
-}
-
-fn default_pricing_db() -> PathBuf {
-    home().join(".local/share/cli-router/pricing.db")
-}
-
-fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1020,8 +1015,6 @@ mod tests {
     fn model_list_cfg() -> Config {
         Config {
             port: 8787,
-            proxy_db: PathBuf::new(),
-            pricing_db: PathBuf::new(),
             credentials: one_credential(),
             models: vec![entry("smart", vec![target("a", "m")])],
             affinity: AffinityConfig::default(),

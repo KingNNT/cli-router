@@ -81,11 +81,11 @@ Release binaries: `target/release/llm-hub`, `target/release/llm-hub-tui`, and `t
 The project uses [mise](https://mise.jdx.dev/) for development, install, and Docker tasks:
 
 ```bash
-mise run local:docker:up     # Dev stack in Docker (dev DB, hot reload) — http://127.0.0.1:8788/ui/
+mise run local:docker:up     # Dev stack in Docker (dev Postgres, hot reload) — http://127.0.0.1:8788/ui/
 mise run local:docker:down   # Stop the dev stack
 mise run dev:hub-tui         # Run hub-tui against the dev proxy
-mise run dev:init            # Clone the prod DB into dev
-mise run dev:reset           # Delete dev DBs and re-clone from prod
+mise run dev:import          # Import the prod SQLite DBs into the dev Postgres
+mise run dev:reset           # Delete the dev Postgres volume and re-import
 mise run prod:docker:up      # Start the prod stack (Caddy + proxy) — http://127.0.0.1:8787/ui/
 mise run prod:docker:status  # Show prod stack status
 mise run prod:docker:logs    # Tail prod stack logs

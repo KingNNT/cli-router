@@ -1280,18 +1280,6 @@
             "format": "int32",
             "minimum": 0
           },
-          "pricing_db": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "proxy_db": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "quota": {
             "type": "array",
             "items": {
@@ -2240,7 +2228,7 @@
       },
       "SettingsPayload": {
         "type": "object",
-        "description": "Daemon-level settings (`PUT /admin/settings`). A `None` path, affinity or\nrouter keeps the current value.",
+        "description": "Daemon-level settings (`PUT /admin/settings`). A `None` affinity or router\nkeeps the current value.",
         "required": [
           "port"
         ],
@@ -2259,18 +2247,6 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
-          },
-          "pricing_db": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "proxy_db": {
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "router": {
             "oneOf": [

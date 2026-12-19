@@ -34,20 +34,23 @@ impl AccountUsagePort for StubUsage {
 }
 
 struct StubRead;
+#[async_trait::async_trait]
 impl RequestLogReadPort for StubRead {
-    fn total_count(&self) -> Result<u64, ProxyError> {
+    async fn total_count(&self) -> Result<u64, ProxyError> {
         Ok(0)
     }
-    fn count_by_provider(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
+    async fn count_by_provider(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
         Ok(std::collections::BTreeMap::new())
     }
-    fn count_by_status(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
+    async fn count_by_status(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
         Ok(std::collections::BTreeMap::new())
     }
-    fn recent(&self, _: u32, _: u32) -> Result<Vec<hub::domain::RequestRow>, ProxyError> {
+    async fn recent(&self, _: u32, _: u32) -> Result<Vec<hub::domain::RequestRow>, ProxyError> {
         Ok(vec![])
     }
-    fn summarize(&self, _: i64, _: i64) -> Result<hub::domain::UsageSummary, ProxyError> {
+    async fn summarize(&self, _: i64, _: i64) -> Result<hub::domain::UsageSummary, ProxyError> {
         Ok(hub::domain::UsageSummary {
             from_ms: 0,
             to_ms: 0,
@@ -55,13 +58,18 @@ impl RequestLogReadPort for StubRead {
             models: vec![],
         })
     }
-    fn quota_seed(&self, _: i64) -> Result<Vec<hub::application::ports::QuotaSeedRow>, ProxyError> {
+    async fn quota_seed(
+        &self,
+        _: i64,
+    ) -> Result<Vec<hub::application::ports::QuotaSeedRow>, ProxyError> {
         Ok(vec![])
     }
-    fn count_translations(&self) -> Result<hub::application::ports::TranslationCounts, ProxyError> {
+    async fn count_translations(
+        &self,
+    ) -> Result<hub::application::ports::TranslationCounts, ProxyError> {
         Ok(hub::application::ports::TranslationCounts::default())
     }
-    fn model_breakdown(
+    async fn model_breakdown(
         &self,
         _: &str,
         _: i64,
@@ -69,13 +77,13 @@ impl RequestLogReadPort for StubRead {
     ) -> Result<Vec<ModelBreakdownRow>, ProxyError> {
         Ok(vec![])
     }
-    fn monthly_cost(&self, _: &str) -> Result<f64, ProxyError> {
+    async fn monthly_cost(&self, _: &str) -> Result<f64, ProxyError> {
         Ok(0.0)
     }
 }
 
 async fn handler(State(uc): State<Arc<GetAccountUsage>>) -> Json<AccountUsageResponse> {
-    Json(uc.execute())
+    Json(uc.execute().await)
 }
 
 #[tokio::test]

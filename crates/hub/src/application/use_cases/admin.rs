@@ -20,7 +20,6 @@ use hub_api::{
     QuotaPayload, QuotaSectionPayload, RecentRequestItem, RecentRequestsResponse,
     RouterSettingsPayload, SettingsPayload, StatusResponse, TestProviderResponse,
 };
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -48,11 +47,11 @@ impl GetStatus {
         }
     }
 
-    pub fn execute(&self) -> Result<StatusResponse, ProxyError> {
-        let total = self.read.total_count()?;
-        let by_provider = self.read.count_by_provider()?;
-        let by_status = self.read.count_by_status()?;
-        let translations = self.read.count_translations()?;
+    pub async fn execute(&self) -> Result<StatusResponse, ProxyError> {
+        let total = self.read.total_count().await?;
+        let by_provider = self.read.count_by_provider().await?;
+        let by_status = self.read.count_by_status().await?;
+        let translations = self.read.count_translations().await?;
         let now_ms = now_epoch_ms();
         let uptime_seconds = ((now_ms - self.started_at_ms) / 1000).max(0) as u64;
         let cfg = self.config.read().expect("config rwlock poisoned");
@@ -111,15 +110,15 @@ impl GetRecentRequests {
         }
     }
 
-    pub fn execute(
+    pub async fn execute(
         &self,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<RecentRequestsResponse, ProxyError> {
         let n = limit.unwrap_or(self.default_limit).clamp(1, 500);
         let o = offset.unwrap_or(0);
-        let rows = self.read.recent(n, o)?;
-        let total_count = self.read.total_count()?;
+        let rows = self.read.recent(n, o).await?;
+        let total_count = self.read.total_count().await?;
         Ok(RecentRequestsResponse {
             items: rows.into_iter().map(row_to_dto).collect(),
             total_count,
@@ -138,7 +137,7 @@ impl GetUsageSummary {
         Self { read }
     }
 
-    pub fn execute(
+    pub async fn execute(
         &self,
         from_ms: i64,
         to_ms: i64,
@@ -146,7 +145,7 @@ impl GetUsageSummary {
         if from_ms > to_ms {
             return Err(ProxyError::BadRequest("from must be <= to".into()));
         }
-        let s = self.read.summarize(from_ms, to_ms)?;
+        let s = self.read.summarize(from_ms, to_ms).await?;
         Ok(hub_api::UsageSummaryResponse {
             from_ms: s.from_ms,
             to_ms: s.to_ms,
@@ -216,81 +215,74 @@ impl UpdateConfig {
     /// Validate, persist to the config repository, swap in-memory config,
     /// then rebuild the live provider tree so subsequent requests use the new
     /// config without requiring a daemon restart.
-    pub fn execute(&self, payload: ConfigPayload) -> Result<(), ProxyError> {
-        let mut slot = self.config.write().expect("config rwlock poisoned");
+    pub async fn execute(&self, payload: ConfigPayload) -> Result<(), ProxyError> {
+        let _gate = self.live.config_gate().lock().await;
+        let current = self.config.read().expect("config rwlock poisoned").clone();
         if self.container_managed {
-            refuse_container_field_changes(&config_to_payload(&slot), &payload)?;
+            refuse_container_field_changes(&config_to_payload(&current), &payload)?;
         }
-        commit_locked(
-            &mut slot,
+        commit_gated(
+            &self.config,
             payload,
             self.config_repo.as_ref(),
             &self.live,
             &self.http,
         )
+        .await
+        .map(|_| ())
     }
 }
 
-/// In a container the listen port comes from `CLI_ROUTER_PORT` and the DB
-/// paths must stay inside the bind mount, so a saved change would either do
-/// nothing or point the proxy at a file outside the mount after a restart.
+/// In a container the listen port comes from `CLI_ROUTER_PORT`, so a saved
+/// change would do nothing after a restart.
 fn refuse_container_field_changes(
     current: &ConfigPayload,
     next: &ConfigPayload,
 ) -> Result<(), ProxyError> {
-    let changed = |cur: &Option<String>, new: &Option<String>| new.is_some() && new != cur;
-    if next.port != current.port
-        || changed(&current.proxy_db, &next.proxy_db)
-        || changed(&current.pricing_db, &next.pricing_db)
-    {
+    if next.port != current.port {
         return Err(ProxyError::BadRequest(
-            "port and database paths are managed by the container and cannot be changed here"
-                .into(),
+            "the port is managed by the container and cannot be changed here".into(),
         ));
     }
     Ok(())
 }
 
-/// Turn `payload` into a `Config`, validate, persist, hot-reload, then swap
-/// it into `slot`. Callers hold the config write lock for the whole call so a
-/// background token refresh can't interleave between read and commit.
+/// Turn `payload` into a `Config`, validate, persist, hot-reload, then install
+/// it in `config`. Callers hold the [`ConfigGate`] for the whole call (and
+/// build `payload` from the config read under it) so a background token
+/// refresh can't interleave between read and commit.
 ///
 /// A reload failure is surfaced to the caller; the persisted config is
-/// already updated but the live provider (and `slot`) keep the previous one.
-fn commit_locked(
-    slot: &mut Config,
+/// already updated but the live provider (and `config`) keep the previous one.
+///
+/// [`ConfigGate`]: crate::application::config_gate::ConfigGate
+async fn commit_gated(
+    config: &RwLock<Config>,
     payload: ConfigPayload,
     repo: &dyn ConfigRepository,
     live: &crate::adapters::providers::LiveProvider,
     http: &reqwest::Client,
-) -> Result<(), ProxyError> {
-    let proxy_db = payload
-        .proxy_db
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| slot.proxy_db.clone());
-    let pricing_db = payload
-        .pricing_db
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| slot.pricing_db.clone());
-    let new_cfg = payload_to_config(payload, proxy_db, pricing_db)?;
+) -> Result<Config, ProxyError> {
+    let new_cfg = payload_to_config(payload)?;
     new_cfg
         .validate()
         .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
     repo.save(&new_cfg)
+        .await
         .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
     live.reload(&new_cfg, http.clone())
         .map_err(|e| ProxyError::BadRequest(format!("provider rebuild: {e}")))?;
-    *slot = new_cfg;
-    Ok(())
+    *config.write().expect("config rwlock poisoned") = new_cfg.clone();
+    Ok(new_cfg)
 }
 
-/// Set `credential`'s auth, persist, and hot-reload — all under one config
-/// write guard so no other writer (background refresh, config patch) can
+/// Set `credential`'s auth, persist, and hot-reload — all under the
+/// [`ConfigGate`] so no other writer (background refresh, config patch) can
 /// interleave. The in-memory auth is updated even if the save or reload then
 /// fails, as before this was serialized.
-fn commit_credential_auth(
+///
+/// [`ConfigGate`]: crate::application::config_gate::ConfigGate
+async fn commit_credential_auth(
     config: &RwLock<Config>,
     repo: &dyn ConfigRepository,
     live: &crate::adapters::providers::LiveProvider,
@@ -298,17 +290,23 @@ fn commit_credential_auth(
     credential: &str,
     auth: AuthConfig,
 ) -> Result<ConfigPayload, String> {
-    let mut cur = config.write().expect("config rwlock poisoned");
-    let prov = cur
-        .credentials
-        .iter_mut()
-        .find(|p| p.name == credential)
-        .ok_or_else(|| format!("credential '{credential}' not in current config"))?;
-    prov.auth = auth;
-    repo.save(&cur).map_err(|e| format!("save config: {e}"))?;
-    live.reload(&cur, http.clone())
+    let _gate = live.config_gate().lock().await;
+    let updated = {
+        let mut cur = config.write().expect("config rwlock poisoned");
+        let prov = cur
+            .credentials
+            .iter_mut()
+            .find(|p| p.name == credential)
+            .ok_or_else(|| format!("credential '{credential}' not in current config"))?;
+        prov.auth = auth;
+        cur.clone()
+    };
+    repo.save(&updated)
+        .await
+        .map_err(|e| format!("save config: {e}"))?;
+    live.reload(&updated, http.clone())
         .map_err(|e| format!("provider rebuild: {e}"))?;
-    Ok(config_to_payload(&cur))
+    Ok(config_to_payload(&updated))
 }
 
 // ---- PatchConfig ----
@@ -361,22 +359,24 @@ impl PatchConfig {
     }
 
     /// Apply `patch` and return the config as it stands after the change.
-    pub fn execute(&self, patch: ConfigPatch) -> Result<ConfigPayload, ProxyError> {
-        let mut slot = self.config.write().expect("config rwlock poisoned");
-        let current = config_to_payload(&slot);
+    pub async fn execute(&self, patch: ConfigPatch) -> Result<ConfigPayload, ProxyError> {
+        let _gate = self.live.config_gate().lock().await;
+        let current_cfg = self.config.read().expect("config rwlock poisoned").clone();
+        let current = config_to_payload(&current_cfg);
         let mut payload = current.clone();
         apply_patch(&mut payload, patch)?;
         if self.container_managed {
             refuse_container_field_changes(&current, &payload)?;
         }
-        commit_locked(
-            &mut slot,
+        let new_cfg = commit_gated(
+            &self.config,
             payload,
             self.config_repo.as_ref(),
             &self.live,
             &self.http,
-        )?;
-        Ok(config_to_payload(&slot))
+        )
+        .await?;
+        Ok(config_to_payload(&new_cfg))
     }
 }
 
@@ -479,12 +479,6 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
         }
         ConfigPatch::Settings(settings) => {
             payload.port = settings.port;
-            if settings.proxy_db.is_some() {
-                payload.proxy_db = settings.proxy_db;
-            }
-            if settings.pricing_db.is_some() {
-                payload.pricing_db = settings.pricing_db;
-            }
             if let Some(affinity) = settings.affinity {
                 payload.affinity = affinity;
             }
@@ -731,7 +725,9 @@ impl CompleteMuseLogin {
             &self.http,
             &req.credential_name,
             auth,
-        ) {
+        )
+        .await
+        {
             Ok(payload) => hub_api::CompleteOAuthResponse {
                 pending: false,
                 success: true,
@@ -837,7 +833,9 @@ impl CompleteOpenAiOAuth {
             &self.http,
             &req.credential_name,
             auth,
-        ) {
+        )
+        .await
+        {
             Ok(payload) => hub_api::CompleteOAuthResponse {
                 pending: false,
                 success: true,
@@ -933,7 +931,9 @@ impl CompleteAnthropicOAuth {
             &self.http,
             &req.credential_name,
             auth,
-        ) {
+        )
+        .await
+        {
             Ok(payload) => hub_api::CompleteOAuthResponse {
                 pending: false,
                 success: true,
@@ -1078,8 +1078,6 @@ fn config_to_payload(c: &Config) -> ConfigPayload {
             num_retries: c.router.num_retries,
             request_timeout_secs: c.router.request_timeout_secs,
         },
-        proxy_db: c.proxy_db.to_str().map(|s| s.to_owned()),
-        pricing_db: c.pricing_db.to_str().map(|s| s.to_owned()),
     }
 }
 
@@ -1234,11 +1232,7 @@ fn payload_to_model(m: ModelEntryPayload) -> Result<ModelEntry, ProxyError> {
     })
 }
 
-fn payload_to_config(
-    p: ConfigPayload,
-    proxy_db: PathBuf,
-    pricing_db: PathBuf,
-) -> Result<Config, ProxyError> {
+fn payload_to_config(p: ConfigPayload) -> Result<Config, ProxyError> {
     let credentials = p
         .credentials
         .into_iter()
@@ -1263,8 +1257,6 @@ fn payload_to_config(
         .collect();
     Ok(Config {
         port: p.port,
-        proxy_db,
-        pricing_db,
         credentials,
         models,
         affinity: AffinityConfig {
@@ -1403,7 +1395,7 @@ impl GetAccountUsage {
         Self { registry, read }
     }
 
-    pub fn execute(&self) -> AccountUsageResponse {
+    pub async fn execute(&self) -> AccountUsageResponse {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -1412,10 +1404,10 @@ impl GetAccountUsage {
 
         // Pull the live adapter map — picks up providers added at runtime.
         let adapters = self.registry.adapters();
-        let mut providers: Vec<ProviderAccountUsageDto> = adapters
+        let fetched: Vec<(String, ProviderAccountUsageDto)> = adapters
             .iter()
             .map(|(name, adapter)| {
-                let mut dto = match adapter.fetch_usage() {
+                let dto = match adapter.fetch_usage() {
                     None => ProviderAccountUsageDto {
                         provider: name.clone(),
                         status: ProviderUsageStatus::NotSupported,
@@ -1439,51 +1431,59 @@ impl GetAccountUsage {
                         }
                     }
                 };
-
-                // Enrich with per-model breakdown from proxy request log.
-                match self.read.model_breakdown(name, from_ms, now_ms) {
-                    Ok(rows) if !rows.is_empty() => {
-                        let breakdown: Vec<ModelBreakdownItemDto> = rows
-                            .into_iter()
-                            .map(|r| ModelBreakdownItemDto {
-                                model: r.model,
-                                tokens: r.tokens,
-                                calls: r.calls,
-                                cost_usd: r.cost_usd,
-                            })
-                            .collect();
-                        match &mut dto.model_usage {
-                            Some(mu) => {
-                                mu.model_breakdown = breakdown;
-                            }
-                            None => {
-                                let total_tokens = breakdown.iter().map(|b| b.tokens).sum();
-                                let total_calls = breakdown.iter().map(|b| b.calls).sum();
-                                dto.model_usage = Some(ModelUsageDto {
-                                    total_tokens,
-                                    total_calls,
-                                    period_start_ms: from_ms,
-                                    period_end_ms: now_ms,
-                                    model_breakdown: breakdown,
-                                });
-                            }
-                        }
-                    }
-                    Ok(_) => {} // empty — no breakdown to add
-                    Err(e) => {
-                        tracing::debug!(error = %e, provider = %name, "model_breakdown query failed (non-fatal)");
-                    }
-                }
-
-                // Monthly cost (last 30 days).
-                match self.read.monthly_cost(name) {
-                    Ok(cost) => { dto.monthly_cost_usd = Some(cost); }
-                    Err(e) => { tracing::debug!(error = %e, provider = %name, "monthly_cost query failed (non-fatal)"); }
-                }
-
-                dto
+                (name.clone(), dto)
             })
             .collect();
+
+        let mut providers = Vec::with_capacity(fetched.len());
+        for (name, mut dto) in fetched {
+            // Enrich with per-model breakdown from proxy request log.
+            match self.read.model_breakdown(&name, from_ms, now_ms).await {
+                Ok(rows) if !rows.is_empty() => {
+                    let breakdown: Vec<ModelBreakdownItemDto> = rows
+                        .into_iter()
+                        .map(|r| ModelBreakdownItemDto {
+                            model: r.model,
+                            tokens: r.tokens,
+                            calls: r.calls,
+                            cost_usd: r.cost_usd,
+                        })
+                        .collect();
+                    match &mut dto.model_usage {
+                        Some(mu) => {
+                            mu.model_breakdown = breakdown;
+                        }
+                        None => {
+                            let total_tokens = breakdown.iter().map(|b| b.tokens).sum();
+                            let total_calls = breakdown.iter().map(|b| b.calls).sum();
+                            dto.model_usage = Some(ModelUsageDto {
+                                total_tokens,
+                                total_calls,
+                                period_start_ms: from_ms,
+                                period_end_ms: now_ms,
+                                model_breakdown: breakdown,
+                            });
+                        }
+                    }
+                }
+                Ok(_) => {} // empty — no breakdown to add
+                Err(e) => {
+                    tracing::debug!(error = %e, provider = %name, "model_breakdown query failed (non-fatal)");
+                }
+            }
+
+            // Monthly cost (last 30 days).
+            match self.read.monthly_cost(&name).await {
+                Ok(cost) => {
+                    dto.monthly_cost_usd = Some(cost);
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, provider = %name, "monthly_cost query failed (non-fatal)");
+                }
+            }
+
+            providers.push(dto);
+        }
 
         providers.sort_by(|a, b| a.provider.cmp(&b.provider));
         AccountUsageResponse { providers }
@@ -1550,7 +1550,6 @@ mod tests {
     use crate::domain::account_usage::{AccountUsageStatus, UsageWindow};
     use crate::domain::{DailyTotal, ModelTotal, RequestRow, UsageSummary};
     use std::collections::{BTreeMap, HashMap};
-    use std::path::PathBuf;
 
     fn empty_stub_read() -> Arc<StubRead> {
         Arc::new(StubRead {
@@ -1567,20 +1566,21 @@ mod tests {
         by_status: BTreeMap<String, u64>,
         rows: Vec<RequestRow>,
     }
+    #[async_trait::async_trait]
     impl RequestLogReadPort for StubRead {
-        fn total_count(&self) -> Result<u64, ProxyError> {
+        async fn total_count(&self) -> Result<u64, ProxyError> {
             Ok(self.total)
         }
-        fn count_by_provider(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
+        async fn count_by_provider(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
             Ok(self.by_provider.clone())
         }
-        fn count_by_status(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
+        async fn count_by_status(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
             Ok(self.by_status.clone())
         }
-        fn recent(&self, _: u32, _: u32) -> Result<Vec<RequestRow>, ProxyError> {
+        async fn recent(&self, _: u32, _: u32) -> Result<Vec<RequestRow>, ProxyError> {
             Ok(self.rows.clone())
         }
-        fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
+        async fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
             Ok(UsageSummary {
                 from_ms,
                 to_ms,
@@ -1605,18 +1605,18 @@ mod tests {
                 }],
             })
         }
-        fn quota_seed(
+        async fn quota_seed(
             &self,
             _cutoff_ms: i64,
         ) -> Result<Vec<crate::application::ports::QuotaSeedRow>, ProxyError> {
             Ok(vec![])
         }
-        fn count_translations(
+        async fn count_translations(
             &self,
         ) -> Result<crate::application::ports::TranslationCounts, ProxyError> {
             Ok(crate::application::ports::TranslationCounts::default())
         }
-        fn model_breakdown(
+        async fn model_breakdown(
             &self,
             _provider: &str,
             _from_ms: i64,
@@ -1624,7 +1624,7 @@ mod tests {
         ) -> Result<Vec<ModelBreakdownRow>, ProxyError> {
             Ok(vec![])
         }
-        fn monthly_cost(&self, _provider: &str) -> Result<f64, ProxyError> {
+        async fn monthly_cost(&self, _provider: &str) -> Result<f64, ProxyError> {
             Ok(0.0)
         }
     }
@@ -1638,12 +1638,10 @@ mod tests {
         })
     }
 
-    #[test]
-    fn get_status_aggregates_counts() {
+    #[tokio::test]
+    async fn get_status_aggregates_counts() {
         let cfg = Arc::new(RwLock::new(Config {
             port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
             credentials: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
@@ -1651,7 +1649,7 @@ mod tests {
             router: Default::default(),
         }));
         let uc = GetStatus::new(stub(), 1_000, cfg, false);
-        let s = uc.execute().unwrap();
+        let s = uc.execute().await.unwrap();
         assert_eq!(s.total_requests, 7);
         assert_eq!(s.requests_by_provider.get("anthropic"), Some(&4));
         assert_eq!(s.requests_by_status.get("completed"), Some(&6));
@@ -1659,12 +1657,10 @@ mod tests {
         assert!(s.affinity.enabled); // default is enabled
     }
 
-    #[test]
-    fn status_reports_container_flag() {
+    #[tokio::test]
+    async fn status_reports_container_flag() {
         let cfg = Arc::new(RwLock::new(Config {
             port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
             credentials: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
@@ -1672,17 +1668,17 @@ mod tests {
             router: Default::default(),
         }));
         let uc = GetStatus::new(stub(), 1_000, cfg, true);
-        let s = uc.execute().unwrap();
+        let s = uc.execute().await.unwrap();
         assert!(s.managed_by_container);
     }
 
-    #[test]
-    fn get_recent_clamps_limit_to_max() {
+    #[tokio::test]
+    async fn get_recent_clamps_limit_to_max() {
         let uc = GetRecentRequests::new(stub());
         // No way to observe the clamp via the stub's fixed return, but we
         // can at least confirm it doesn't panic on extreme values.
-        let _ = uc.execute(Some(0), None).unwrap();
-        let _ = uc.execute(Some(u32::MAX), None).unwrap();
+        let _ = uc.execute(Some(0), None).await.unwrap();
+        let _ = uc.execute(Some(u32::MAX), None).await.unwrap();
     }
 
     fn credential(name: &str, kind: ProviderKind, mode: ProviderMode) -> CredentialConfig {
@@ -1713,8 +1709,6 @@ mod tests {
     fn cfg_with(credentials: Vec<CredentialConfig>, models: Vec<ModelEntry>) -> Config {
         Config {
             port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
             credentials,
             models,
             affinity: AffinityConfig::default(),
@@ -1724,12 +1718,7 @@ mod tests {
     }
 
     fn round_trip(cfg: &Config) -> Config {
-        payload_to_config(
-            config_to_payload(cfg),
-            cfg.proxy_db.clone(),
-            cfg.pricing_db.clone(),
-        )
-        .unwrap()
+        payload_to_config(config_to_payload(cfg)).unwrap()
     }
 
     #[test]
@@ -1807,7 +1796,7 @@ mod tests {
             );
             let mut payload = config_to_payload(&cfg);
             payload.models[0].targets[0].thinking_level = value;
-            let restored = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap();
+            let restored = payload_to_config(payload).unwrap();
             assert_eq!(
                 restored.models[0].targets[0].thinking_level,
                 crate::config::ThinkingLevel::Unset
@@ -1827,12 +1816,12 @@ mod tests {
         );
         let mut payload = config_to_payload(&cfg);
         payload.models[0].targets[0].format = Some("grpc".into());
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(err.to_string().contains("grpc"), "{err}");
 
         let mut payload = config_to_payload(&cfg);
         payload.models[0].targets[0].thinking_level = Some("galaxy-brain".into());
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(err.to_string().contains("galaxy-brain"), "{err}");
     }
 
@@ -1867,14 +1856,14 @@ mod tests {
         );
         let mut payload = config_to_payload(&cfg);
         payload.credentials[0].thinking_mode = Some("garbage".into());
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(err.to_string().contains("invalid thinking_mode"));
     }
 
-    #[test]
-    fn get_usage_summary_maps_domain_to_dto() {
+    #[tokio::test]
+    async fn get_usage_summary_maps_domain_to_dto() {
         let uc = GetUsageSummary::new(stub());
-        let resp = uc.execute(0, i64::MAX).unwrap();
+        let resp = uc.execute(0, i64::MAX).await.unwrap();
         assert_eq!(resp.from_ms, 0);
         assert_eq!(resp.to_ms, i64::MAX);
         assert_eq!(resp.daily.len(), 1);
@@ -1883,10 +1872,10 @@ mod tests {
         assert_eq!(resp.models[0].model, "claude-opus-4-5");
     }
 
-    #[test]
-    fn get_usage_summary_rejects_inverted_range() {
+    #[tokio::test]
+    async fn get_usage_summary_rejects_inverted_range() {
         let uc = GetUsageSummary::new(stub());
-        let err = uc.execute(100, 50).unwrap_err();
+        let err = uc.execute(100, 50).await.unwrap_err();
         assert!(matches!(err, ProxyError::BadRequest(_)));
     }
 
@@ -1898,7 +1887,7 @@ mod tests {
         );
         let mut payload = config_to_payload(&cfg);
         payload.credentials[0].kind = "bogus".into();
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(format!("{err}").contains("bogus"));
     }
 
@@ -1958,7 +1947,7 @@ mod tests {
         let mut payload = config_to_payload(&cfg);
         payload.credentials[0].mode = None;
         payload.credentials[0].enabled = false;
-        let restored = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap();
+        let restored = payload_to_config(payload).unwrap();
         assert_eq!(restored.credentials[0].mode, ProviderMode::Disabled);
     }
 
@@ -1974,7 +1963,7 @@ mod tests {
         );
         let mut payload = config_to_payload(&cfg);
         payload.credentials[0].mode = Some("paused".into());
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(format!("{err:?}").contains("paused"), "{err:?}");
     }
 
@@ -2046,8 +2035,6 @@ mod tests {
             &mut payload,
             ConfigPatch::Settings(SettingsPayload {
                 port: 9,
-                proxy_db: None,
-                pricing_db: None,
                 affinity: None,
                 router: Some(RouterSettingsPayload {
                     num_retries: 4,
@@ -2079,21 +2066,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn get_account_usage_returns_not_supported_for_none() {
+    #[tokio::test]
+    async fn get_account_usage_returns_not_supported_for_none() {
         let mut map = HashMap::new();
         map.insert(
             "anthropic".to_string(),
             Arc::new(StubAccountUsage { result: None }) as Arc<dyn AccountUsagePort>,
         );
         let uc = GetAccountUsage::new(Arc::new(map), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert_eq!(resp.providers.len(), 1);
         assert_eq!(resp.providers[0].status, ProviderUsageStatus::NotSupported);
     }
 
-    #[test]
-    fn get_account_usage_returns_available_on_success() {
+    #[tokio::test]
+    async fn get_account_usage_returns_available_on_success() {
         let usage = ProviderAccountUsage {
             provider: "zai".to_string(),
             status: AccountUsageStatus::Available,
@@ -2117,15 +2104,15 @@ mod tests {
             }) as Arc<dyn AccountUsagePort>,
         );
         let uc = GetAccountUsage::new(Arc::new(map), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert_eq!(resp.providers.len(), 1);
         assert_eq!(resp.providers[0].status, ProviderUsageStatus::Available);
         assert_eq!(resp.providers[0].plan.as_deref(), Some("pro"));
         assert_eq!(resp.providers[0].windows.len(), 1);
     }
 
-    #[test]
-    fn get_account_usage_returns_error_on_failure() {
+    #[tokio::test]
+    async fn get_account_usage_returns_error_on_failure() {
         let mut map = HashMap::new();
         map.insert(
             "bad".to_string(),
@@ -2134,13 +2121,13 @@ mod tests {
             }) as Arc<dyn AccountUsagePort>,
         );
         let uc = GetAccountUsage::new(Arc::new(map), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert_eq!(resp.providers.len(), 1);
         assert_eq!(resp.providers[0].status, ProviderUsageStatus::Error);
     }
 
-    #[test]
-    fn get_account_usage_sorts_providers_by_name() {
+    #[tokio::test]
+    async fn get_account_usage_sorts_providers_by_name() {
         let mut map = HashMap::new();
         map.insert(
             "zai".to_string(),
@@ -2151,15 +2138,15 @@ mod tests {
             Arc::new(StubAccountUsage { result: None }) as Arc<dyn AccountUsagePort>,
         );
         let uc = GetAccountUsage::new(Arc::new(map), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert_eq!(resp.providers[0].provider, "anthropic");
         assert_eq!(resp.providers[1].provider, "zai");
     }
 
-    #[test]
-    fn get_account_usage_empty_map_returns_empty() {
+    #[tokio::test]
+    async fn get_account_usage_empty_map_returns_empty() {
         let uc = GetAccountUsage::new(Arc::new(HashMap::new()), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert!(resp.providers.is_empty());
     }
 
@@ -2184,12 +2171,13 @@ mod tests {
             }
         }
 
+        #[async_trait::async_trait]
         impl ConfigRepository for CountingRepo {
-            fn load(&self) -> Result<Config, crate::config::ConfigError> {
+            async fn load(&self) -> Result<Config, crate::config::ConfigError> {
                 Err(crate::config::ConfigError::Validation("unused".into()))
             }
 
-            fn save(&self, config: &Config) -> Result<(), crate::config::ConfigError> {
+            async fn save(&self, config: &Config) -> Result<(), crate::config::ConfigError> {
                 self.saves.lock().unwrap().push(config.clone());
                 Ok(())
             }
@@ -2214,8 +2202,6 @@ mod tests {
         fn patch_fixture() -> (Arc<RwLock<Config>>, Arc<CountingRepo>, PatchConfig) {
             let cfg = Config {
                 port: 8787,
-                proxy_db: PathBuf::from("/tmp/proxy.db"),
-                pricing_db: PathBuf::from("/tmp/pricing.db"),
                 credentials: vec![
                     patch_credential(
                         "a",
@@ -2281,8 +2267,85 @@ mod tests {
             }
         }
 
-        #[test]
-        fn update_credential_keeps_tokens_refreshed_after_client_read() {
+        /// A repo whose `save` yields for a while, so two unserialized
+        /// writers would both read the old config before either commits.
+        struct SlowRepo {
+            last: std::sync::Mutex<Option<Config>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ConfigRepository for SlowRepo {
+            async fn load(&self) -> Result<Config, crate::config::ConfigError> {
+                Err(crate::config::ConfigError::Validation("unused".into()))
+            }
+
+            async fn save(&self, config: &Config) -> Result<(), crate::config::ConfigError> {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                *self.last.lock().unwrap() = Some(config.clone());
+                Ok(())
+            }
+        }
+
+        #[tokio::test]
+        async fn config_writes_are_serialized() {
+            let (config, _repo, _uc) = patch_fixture();
+            let repo = Arc::new(SlowRepo {
+                last: std::sync::Mutex::new(None),
+            });
+            let http = reqwest::Client::new();
+            let quota: Arc<dyn QuotaPort> = Arc::new(crate::adapters::quota::NoopQuota);
+            let initial = crate::adapters::providers::builder::build_from_config(
+                &config.read().unwrap(),
+                http.clone(),
+                quota.clone(),
+            )
+            .unwrap();
+            let live = Arc::new(crate::adapters::providers::LiveProvider::new(
+                initial, quota,
+            ));
+            let uc = Arc::new(PatchConfig::new(config.clone(), repo.clone(), live, http));
+
+            let settings = |port: u16, retries: u32| {
+                ConfigPatch::Settings(SettingsPayload {
+                    port,
+                    affinity: None,
+                    router: Some(RouterSettingsPayload {
+                        num_retries: retries,
+                        request_timeout_secs: None,
+                    }),
+                })
+            };
+            let quota_patch = ConfigPatch::Quota(QuotaSectionPayload {
+                quota: vec![hub_api::QuotaPayload {
+                    provider: "a".into(),
+                    window: "1h".into(),
+                    max_requests: Some(5),
+                    max_input_tokens: None,
+                    max_output_tokens: None,
+                    warn_pct: 80,
+                }],
+            });
+
+            let (a, b) = tokio::join!(
+                {
+                    let uc = uc.clone();
+                    async move { uc.execute(settings(8787, 3)).await }
+                },
+                {
+                    let uc = uc.clone();
+                    async move { uc.execute(quota_patch).await }
+                }
+            );
+            a.unwrap();
+            b.unwrap();
+
+            let saved = repo.last.lock().unwrap().clone().expect("saved");
+            assert_eq!(saved.router.num_retries, 3, "settings edit lost");
+            assert_eq!(saved.quota.len(), 1, "quota edit lost");
+        }
+
+        #[tokio::test]
+        async fn update_credential_keeps_tokens_refreshed_after_client_read() {
             let (config, repo, uc) = patch_fixture();
             let stale = snapshot(&config);
             config.write().unwrap().credentials[0].auth = AuthConfig::AnthropicOAuth {
@@ -2293,7 +2356,7 @@ mod tests {
             let mut credential = stale.credentials[0].clone();
             credential.max_concurrent = Some(3);
 
-            uc.execute(update("a", credential, true)).unwrap();
+            uc.execute(update("a", credential, true)).await.unwrap();
 
             let cfg = config.read().unwrap();
             match &cfg.credentials[0].auth {
@@ -2304,112 +2367,122 @@ mod tests {
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn update_credential_replaces_auth_when_not_keeping() {
+        #[tokio::test]
+        async fn update_credential_replaces_auth_when_not_keeping() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[0].clone();
             credential.auth = AuthPayload::ApiKey {
                 value: "new".into(),
             };
-            uc.execute(update("a", credential, false)).unwrap();
+            uc.execute(update("a", credential, false)).await.unwrap();
             match &config.read().unwrap().credentials[0].auth {
                 AuthConfig::ApiKey { value } => assert_eq!(value, "new"),
                 other => panic!("unexpected auth {other:?}"),
             }
         }
 
-        #[test]
-        fn update_credential_with_new_auth_type_replaces_even_when_keeping() {
+        #[tokio::test]
+        async fn update_credential_with_new_auth_type_replaces_even_when_keeping() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[0].clone();
             credential.auth = AuthPayload::ApiKey {
                 value: "switched".into(),
             };
-            uc.execute(update("a", credential, true)).unwrap();
+            uc.execute(update("a", credential, true)).await.unwrap();
             match &config.read().unwrap().credentials[0].auth {
                 AuthConfig::ApiKey { value } => assert_eq!(value, "switched"),
                 other => panic!("unexpected auth {other:?}"),
             }
         }
 
-        #[test]
-        fn update_credential_with_new_kind_replaces_even_when_keeping() {
+        #[tokio::test]
+        async fn update_credential_with_new_kind_replaces_even_when_keeping() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[1].clone();
             credential.kind = "zai".into();
             credential.auth = AuthPayload::ApiKey {
                 value: "zai-key".into(),
             };
-            uc.execute(update("b", credential, true)).unwrap();
+            uc.execute(update("b", credential, true)).await.unwrap();
             match &config.read().unwrap().credentials[1].auth {
                 AuthConfig::ApiKey { value } => assert_eq!(value, "zai-key"),
                 other => panic!("unexpected auth {other:?}"),
             }
         }
 
-        #[test]
-        fn create_credential_rejects_duplicate_name() {
+        #[tokio::test]
+        async fn create_credential_rejects_duplicate_name() {
             let (config, repo, uc) = patch_fixture();
             let dup = snapshot(&config).credentials[1].clone();
-            let err = uc.execute(ConfigPatch::CreateCredential(dup)).unwrap_err();
+            let err = uc
+                .execute(ConfigPatch::CreateCredential(dup))
+                .await
+                .unwrap_err();
             assert!(conflict(err).contains("already exists"));
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn create_credential_appends() {
+        #[tokio::test]
+        async fn create_credential_appends() {
             let (config, repo, uc) = patch_fixture();
             let mut fresh = snapshot(&config).credentials[1].clone();
             fresh.name = "c".into();
-            let out = uc.execute(ConfigPatch::CreateCredential(fresh)).unwrap();
+            let out = uc
+                .execute(ConfigPatch::CreateCredential(fresh))
+                .await
+                .unwrap();
             assert_eq!(out.credentials.len(), 3);
             assert_eq!(config.read().unwrap().credentials[2].name, "c");
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn renaming_a_referenced_credential_is_a_conflict() {
+        #[tokio::test]
+        async fn renaming_a_referenced_credential_is_a_conflict() {
             let (config, repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[0].clone();
             credential.name = "renamed".into();
-            let msg = conflict(uc.execute(update("a", credential, true)).unwrap_err());
+            let msg = conflict(uc.execute(update("a", credential, true)).await.unwrap_err());
             assert!(msg.contains("model '*'"), "{msg}");
             assert_eq!(config.read().unwrap().credentials[0].name, "a");
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn renaming_onto_an_existing_name_is_rejected() {
+        #[tokio::test]
+        async fn renaming_onto_an_existing_name_is_rejected() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[1].clone();
             credential.name = "a".into();
-            let err = uc.execute(update("b", credential, true)).unwrap_err();
+            let err = uc.execute(update("b", credential, true)).await.unwrap_err();
             assert!(conflict(err).contains("already exists"));
         }
 
-        #[test]
-        fn renaming_an_unreferenced_credential_succeeds() {
+        #[tokio::test]
+        async fn renaming_an_unreferenced_credential_succeeds() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[1].clone();
             credential.name = "b2".into();
-            uc.execute(update("b", credential, true)).unwrap();
+            uc.execute(update("b", credential, true)).await.unwrap();
             assert_eq!(config.read().unwrap().credentials[1].name, "b2");
         }
 
-        #[test]
-        fn update_unknown_credential_is_rejected() {
+        #[tokio::test]
+        async fn update_unknown_credential_is_rejected() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[0].clone();
             credential.name = "zzz".into();
-            let err = uc.execute(update("zzz", credential, false)).unwrap_err();
+            let err = uc
+                .execute(update("zzz", credential, false))
+                .await
+                .unwrap_err();
             assert!(bad_request(err).contains("not found"));
         }
 
-        #[test]
-        fn delete_credential_named_by_a_model_is_a_conflict() {
+        #[tokio::test]
+        async fn delete_credential_named_by_a_model_is_a_conflict() {
             let (config, repo, uc) = patch_fixture();
             let msg = conflict(
                 uc.execute(ConfigPatch::DeleteCredential("a".into()))
+                    .await
                     .unwrap_err(),
             );
             assert_eq!(msg, "cannot delete credential 'a': referenced by model '*'");
@@ -2417,8 +2490,8 @@ mod tests {
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn delete_credential_named_by_quota_is_a_conflict() {
+        #[tokio::test]
+        async fn delete_credential_named_by_quota_is_a_conflict() {
             let (config, repo, uc) = patch_fixture();
             config.write().unwrap().quota = vec![crate::config::QuotaRule {
                 provider: "b".into(),
@@ -2430,6 +2503,7 @@ mod tests {
             }];
             let msg = conflict(
                 uc.execute(ConfigPatch::DeleteCredential("b".into()))
+                    .await
                     .unwrap_err(),
             );
             assert_eq!(
@@ -2440,10 +2514,11 @@ mod tests {
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn delete_unreferenced_credential_succeeds() {
+        #[tokio::test]
+        async fn delete_unreferenced_credential_succeeds() {
             let (config, repo, uc) = patch_fixture();
             uc.execute(ConfigPatch::DeleteCredential("b".into()))
+                .await
                 .unwrap();
             let cfg = config.read().unwrap();
             assert_eq!(cfg.credentials.len(), 1);
@@ -2451,32 +2526,13 @@ mod tests {
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn settings_patch_overrides_db_paths() {
-            let (config, _repo, uc) = patch_fixture();
-            let out = uc
-                .execute(ConfigPatch::Settings(SettingsPayload {
-                    port: 8787,
-                    proxy_db: Some("/tmp/other-proxy.db".into()),
-                    pricing_db: Some("/tmp/other-pricing.db".into()),
-                    affinity: None,
-                    router: None,
-                }))
-                .unwrap();
-            assert_eq!(out.proxy_db.as_deref(), Some("/tmp/other-proxy.db"));
-            let cfg = config.read().unwrap();
-            assert_eq!(cfg.pricing_db, PathBuf::from("/tmp/other-pricing.db"));
-        }
-
-        #[test]
-        fn container_managed_settings_refuse_port_and_db_changes() {
+        #[tokio::test]
+        async fn container_managed_settings_refuse_port_changes() {
             let (config, repo, uc) = patch_fixture();
             let uc = uc.container_managed(true);
-            let settings = |port: u16, proxy_db: Option<&str>| {
+            let settings = |port: u16| {
                 ConfigPatch::Settings(SettingsPayload {
                     port,
-                    proxy_db: proxy_db.map(Into::into),
-                    pricing_db: None,
                     affinity: Some(AffinityPayload {
                         enabled: false,
                         headers: vec![],
@@ -2484,25 +2540,21 @@ mod tests {
                     router: None,
                 })
             };
-            for patch in [settings(9999, None), settings(8787, Some("/elsewhere.db"))] {
-                let msg = bad_request(uc.execute(patch).unwrap_err());
-                assert!(msg.contains("managed by the container"), "got: {msg}");
-            }
+            let msg = bad_request(uc.execute(settings(9999)).await.unwrap_err());
+            assert!(msg.contains("managed by the container"), "got: {msg}");
             assert_eq!(repo.save_count(), 0);
 
-            // Unchanged values (what the locked web form sends) still save.
-            uc.execute(settings(8787, Some("/tmp/proxy.db"))).unwrap();
+            // An unchanged port (what the locked web form sends) still saves.
+            uc.execute(settings(8787)).await.unwrap();
             assert!(!config.read().unwrap().affinity.enabled);
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn settings_patch_sets_router_and_affinity_and_keeps_them_when_absent() {
+        #[tokio::test]
+        async fn settings_patch_sets_router_and_affinity_and_keeps_them_when_absent() {
             let (config, _repo, uc) = patch_fixture();
             uc.execute(ConfigPatch::Settings(SettingsPayload {
                 port: 8787,
-                proxy_db: None,
-                pricing_db: None,
                 affinity: Some(AffinityPayload {
                     enabled: false,
                     headers: vec!["x-session-id".into()],
@@ -2512,6 +2564,7 @@ mod tests {
                     request_timeout_secs: Some(30),
                 }),
             }))
+            .await
             .unwrap();
             let after = snapshot(&config);
             assert_eq!(after.router.num_retries, 2);
@@ -2519,11 +2572,10 @@ mod tests {
 
             uc.execute(ConfigPatch::Settings(SettingsPayload {
                 port: 8787,
-                proxy_db: None,
-                pricing_db: None,
                 affinity: None,
                 router: None,
             }))
+            .await
             .unwrap();
             let again = snapshot(&config);
             assert_eq!(again.router.num_retries, 2, "absent keeps current");
@@ -2532,20 +2584,19 @@ mod tests {
             assert_eq!(again.models, after.models);
         }
 
-        #[test]
-        fn settings_patch_rejects_out_of_range_router_settings() {
+        #[tokio::test]
+        async fn settings_patch_rejects_out_of_range_router_settings() {
             let (_config, repo, uc) = patch_fixture();
             let err = uc
                 .execute(ConfigPatch::Settings(SettingsPayload {
                     port: 8787,
-                    proxy_db: None,
-                    pricing_db: None,
                     affinity: None,
                     router: Some(RouterSettingsPayload {
                         num_retries: 9,
                         request_timeout_secs: None,
                     }),
                 }))
+                .await
                 .unwrap_err();
             assert!(bad_request(err).contains("num_retries"));
             assert_eq!(repo.save_count(), 0);
@@ -2565,13 +2616,14 @@ mod tests {
             }
         }
 
-        #[test]
-        fn models_patch_replaces_the_whole_list() {
+        #[tokio::test]
+        async fn models_patch_replaces_the_whole_list() {
             let (config, repo, uc) = patch_fixture();
             let out = uc
                 .execute(ConfigPatch::Models(ModelsSectionPayload {
                     models: vec![smart("b")],
                 }))
+                .await
                 .unwrap();
             assert_eq!(out.models, vec![smart("b")]);
             let cfg = config.read().unwrap();
@@ -2581,21 +2633,22 @@ mod tests {
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn models_patch_with_unknown_credential_is_rejected() {
+        #[tokio::test]
+        async fn models_patch_with_unknown_credential_is_rejected() {
             let (config, repo, uc) = patch_fixture();
             let err = uc
                 .execute(ConfigPatch::Models(ModelsSectionPayload {
                     models: vec![smart("ghost")],
                 }))
+                .await
                 .unwrap_err();
             assert!(bad_request(err).contains("unknown credential 'ghost'"));
             assert_eq!(config.read().unwrap().models.len(), 1);
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn quota_patch_replaces_quota_section() {
+        #[tokio::test]
+        async fn quota_patch_replaces_quota_section() {
             let (config, _repo, uc) = patch_fixture();
             uc.execute(ConfigPatch::Quota(QuotaSectionPayload {
                 quota: vec![QuotaPayload {
@@ -2607,14 +2660,15 @@ mod tests {
                     warn_pct: 80,
                 }],
             }))
+            .await
             .unwrap();
             let cfg = config.read().unwrap();
             assert_eq!(cfg.quota.len(), 1);
             assert_eq!(cfg.quota[0].max_requests, Some(10));
         }
 
-        #[test]
-        fn update_config_still_replaces_whole_config() {
+        #[tokio::test]
+        async fn update_config_still_replaces_whole_config() {
             let (config, repo, _uc) = patch_fixture();
             let http = reqwest::Client::new();
             let quota: Arc<dyn QuotaPort> = Arc::new(crate::adapters::quota::NoopQuota);
@@ -2630,7 +2684,7 @@ mod tests {
             let uc = UpdateConfig::new(config.clone(), repo.clone(), live, http);
             let mut payload = snapshot(&config);
             payload.port = 1234;
-            uc.execute(payload).unwrap();
+            uc.execute(payload).await.unwrap();
             assert_eq!(config.read().unwrap().port, 1234);
             assert_eq!(repo.save_count(), 1);
         }

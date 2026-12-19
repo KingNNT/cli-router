@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT translation_direction AS \"dir!\", status, COUNT(*) AS \"n!\"\n               FROM requests\n               WHERE translation_direction IS NOT NULL\n               GROUP BY translation_direction, status",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "dir!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "5bce9b8c7f66ab96816d5da0a4c2f66cd85c1a87f754be7502eb7e61237c9e67"
+}

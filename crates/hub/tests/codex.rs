@@ -6,16 +6,15 @@
 //! 3. Provider wiring: CodexProvider works through the RoutingProvider
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use hub::adapters::providers::routing::TargetSpec;
 use hub::adapters::providers::{AuthHeader, CodexProvider, RoutingProvider};
-use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
+use hub::adapters::storage::memory::InMemoryRequestLog;
 use hub::application::ports::{Provider, RequestLogPort};
 use hub::application::use_cases::HandleMessages;
 use hub::config::RoutingStrategy;
-use rusqlite::Connection;
 use shared::adapters::clock::SystemClock;
 use shared::application::ports::{Clock, PricingRepository};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
@@ -53,16 +52,7 @@ impl PricingRepository for NullPricing {
 }
 
 /// Start a proxy with a CodexProvider leaf pointed at the given mock upstream.
-async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteRequestLogRepository>) {
-    let conn = Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let local_user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let conn = Arc::new(Mutex::new(conn));
-
+async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<InMemoryRequestLog>) {
     let leaf: Arc<dyn Provider> = Arc::new(CodexProvider::configure(
         reqwest::Client::new(),
         Some(upstream_url),
@@ -85,7 +75,7 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteReque
             .build(),
     );
 
-    let repo = Arc::new(SqliteRequestLogRepository::new(conn));
+    let repo = Arc::new(InMemoryRequestLog::new());
     let request_log: Arc<dyn RequestLogPort> = repo.clone();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let pricing: Arc<dyn PricingRepository> = Arc::new(NullPricing);
@@ -95,7 +85,7 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteReque
         request_log,
         pricing,
         clock,
-        local_user_id,
+        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -110,10 +100,10 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteReque
     (addr, repo)
 }
 
-fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::AdminState {
+fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminState {
     use hub::adapters::oauth::OAuthSessionStore;
     use hub::adapters::providers::LiveProvider;
-    use hub::adapters::storage::db_config::DbConfigRepository;
+    use hub::adapters::storage::memory::InMemoryConfigRepository;
     use hub::application::ports::{ConfigRepository, Provider, RequestLogReadPort};
     use hub::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
@@ -121,14 +111,11 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::
         UpdateConfig,
     };
     use hub::config::Config;
-    use std::path::PathBuf;
     use std::sync::RwLock;
 
     let read: Arc<dyn RequestLogReadPort> = repo;
     let cfg = Arc::new(RwLock::new(Config {
         port: 0,
-        proxy_db: PathBuf::new(),
-        pricing_db: PathBuf::new(),
         credentials: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
@@ -143,10 +130,8 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::
         AuthHeader::Passthrough,
     ));
 
-    let config_conn = rusqlite::Connection::open_in_memory().unwrap();
-    hub::adapters::storage::ensure_current(&config_conn).unwrap();
     let config_repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
 
     let live = Arc::new(LiveProvider::new(
         stub_provider,

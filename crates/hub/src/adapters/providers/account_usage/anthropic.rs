@@ -643,8 +643,6 @@ mod tests {
         };
         let cfg = Config {
             port: 8787,
-            proxy_db: "".into(),
-            pricing_db: "".into(),
             credentials: vec![CredentialConfig {
                 name: "anthropic".into(),
                 kind: ProviderKind::Anthropic,
@@ -673,8 +671,6 @@ mod tests {
         };
         let cfg = Config {
             port: 8787,
-            proxy_db: "".into(),
-            pricing_db: "".into(),
             credentials: vec![CredentialConfig {
                 name: "Anthropic".into(),
                 kind: ProviderKind::Anthropic,
@@ -712,8 +708,6 @@ mod tests {
         };
         let cfg = Config {
             port: 8787,
-            proxy_db: "".into(),
-            pricing_db: "".into(),
             credentials: vec![CredentialConfig {
                 name: "anthropic".into(),
                 kind: ProviderKind::Anthropic,

@@ -2,14 +2,12 @@
 //! `Config`, with an in-memory request log, served on an ephemeral port.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::providers::{LiveProvider, build_from_config};
 use hub::adapters::quota::InMemoryQuota;
-use hub::adapters::storage::db_config::DbConfigRepository;
-use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
+use hub::adapters::storage::memory::{InMemoryConfigRepository, InMemoryRequestLog};
 use hub::application::ports::{ConfigRepository, QuotaPort, RequestLogPort, RequestLogReadPort};
 use hub::application::use_cases::*;
 use hub::config::{
@@ -96,8 +94,6 @@ pub fn passthrough(pattern: &str, credential: &str) -> ModelEntry {
 pub fn config(credentials: Vec<CredentialConfig>, models: Vec<ModelEntry>) -> Config {
     Config {
         port: 0,
-        proxy_db: PathBuf::new(),
-        pricing_db: PathBuf::new(),
         credentials,
         models,
         affinity: hub::config::AffinityConfig {
@@ -134,14 +130,7 @@ impl std::fmt::Display for Proxy {
 }
 
 pub async fn start_with_config(cfg: Config) -> Proxy {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let repo = Arc::new(SqliteRequestLogRepository::new(Arc::new(Mutex::new(conn))));
+    let repo = Arc::new(InMemoryRequestLog::new());
     let read: Arc<dyn RequestLogReadPort> = repo.clone();
     let metrics = Arc::new(hub::adapters::metrics::Metrics::new());
     let request_log: Arc<dyn RequestLogPort> = Arc::new(
@@ -153,10 +142,8 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
     let initial = build_from_config(&cfg, http.clone(), quota.clone()).unwrap();
     let live = Arc::new(LiveProvider::new(initial, quota.clone()));
 
-    let config_conn = rusqlite::Connection::open_in_memory().unwrap();
-    ensure_current(&config_conn).unwrap();
     let repo_cfg: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
     let cfg = Arc::new(RwLock::new(cfg));
     let oauth = Arc::new(OAuthSessionStore::new());
     let openai = || Arc::new(hub::adapters::oauth::openai::OAuthSessionStore::new());
@@ -222,7 +209,7 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
         request_log,
         Arc::new(NullPricing),
         clock,
-        user_id,
+        None,
         quota,
     ));
     let app = build_router(use_case, admin);

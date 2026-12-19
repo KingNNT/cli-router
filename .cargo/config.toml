@@ -4,3 +4,8 @@
 # Run with: `cargo coverage` (terminal summary) or `cargo coverage-html` (HTML report).
 coverage = "llvm-cov --workspace --all-features --all-targets --summary-only"
 coverage-html = "llvm-cov --workspace --all-features --all-targets --open"
+
+[env]
+# Build sqlx query macros from the committed .sqlx/ cache, so the workspace
+# compiles without a database. `mise run test:pg` / `db:prepare` override it.
+SQLX_OFFLINE = "true"

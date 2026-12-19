@@ -104,7 +104,9 @@ impl Metrics {
         }
     }
 
-    fn prune(&self, cutoff_ms: i64) {
+    /// Forget in-flight requests started before `cutoff_ms`; the stale
+    /// sweeper calls it alongside `RequestLogWriter::sweep_stale`.
+    pub fn prune(&self, cutoff_ms: i64) {
         self.lock()
             .in_flight
             .retain(|_, (_, _, started_at)| *started_at >= cutoff_ms);
@@ -244,11 +246,6 @@ impl RequestLogPort for MetricsRequestLog {
         self.metrics.finished(id, finished_at, "errored", usage);
         self.inner.fail(id, finished_at, error_message, usage)
     }
-
-    fn sweep_stale(&self, cutoff_ms: i64) -> Result<u64, ProxyError> {
-        self.metrics.prune(cutoff_ms);
-        self.inner.sweep_stale(cutoff_ms)
-    }
 }
 
 #[cfg(test)]
@@ -267,9 +264,6 @@ mod tests {
         fn fail(&self, _: &str, _: i64, _: &str, _: &RequestUsage) -> Result<(), ProxyError> {
             Ok(())
         }
-        fn sweep_stale(&self, _: i64) -> Result<u64, ProxyError> {
-            Ok(7)
-        }
     }
 
     fn setup() -> (Arc<Metrics>, MetricsRequestLog) {
@@ -281,7 +275,7 @@ mod tests {
     fn start(log: &MetricsRequestLog, id: &str, model: &str, at: i64) {
         log.insert_started(&RequestStart {
             id: id.into(),
-            user_id: 1,
+            user_id: None,
             provider: "router".into(),
             model: model.into(),
             started_at: at,
@@ -382,11 +376,11 @@ mod tests {
     }
 
     #[test]
-    fn sweep_prunes_stale_in_flight_entries_and_still_delegates() {
+    fn prune_drops_stale_in_flight_entries() {
         let (metrics, log) = setup();
         start(&log, "old", "m", 100);
         start(&log, "new", "m", 10_000);
-        assert_eq!(log.sweep_stale(5_000).unwrap(), 7);
+        metrics.prune(5_000);
         assert_eq!(
             line(&metrics.render(), "cli_router_requests_in_flight "),
             Some("cli_router_requests_in_flight 1")

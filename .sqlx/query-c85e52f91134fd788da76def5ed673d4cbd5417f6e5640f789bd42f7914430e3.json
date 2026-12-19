@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT lookup_key, model_id, provider_id, input_per_token, output_per_token, cache_read_per_token, cache_write_per_token, last_synced_at FROM pricing",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "lookup_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "model_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "provider_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "input_per_token",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 4,
+        "name": "output_per_token",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 5,
+        "name": "cache_read_per_token",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 6,
+        "name": "cache_write_per_token",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 7,
+        "name": "last_synced_at",
+        "type_info": "Date"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "c85e52f91134fd788da76def5ed673d4cbd5417f6e5640f789bd42f7914430e3"
+}

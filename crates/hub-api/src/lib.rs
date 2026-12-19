@@ -113,10 +113,6 @@ pub struct ConfigPayload {
     /// Retries and per-attempt timeout for upstream calls.
     #[serde(default)]
     pub router: RouterSettingsPayload,
-    #[serde(default)]
-    pub proxy_db: Option<String>,
-    #[serde(default)]
-    pub pricing_db: Option<String>,
 }
 
 /// Body of a single-credential update. With `keep_stored_auth`, the server
@@ -147,15 +143,11 @@ pub struct QuotaSectionPayload {
     pub quota: Vec<QuotaPayload>,
 }
 
-/// Daemon-level settings (`PUT /admin/settings`). A `None` path, affinity or
-/// router keeps the current value.
+/// Daemon-level settings (`PUT /admin/settings`). A `None` affinity or router
+/// keeps the current value.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct SettingsPayload {
     pub port: u16,
-    #[serde(default)]
-    pub proxy_db: Option<String>,
-    #[serde(default)]
-    pub pricing_db: Option<String>,
     #[serde(default)]
     pub affinity: Option<AffinityPayload>,
     #[serde(default)]
@@ -775,8 +767,6 @@ mod config_payload_tests {
                 num_retries: 2,
                 request_timeout_secs: Some(30),
             },
-            proxy_db: None,
-            pricing_db: None,
         };
         let json_str = serde_json::to_string(&payload).unwrap();
         let parsed: ConfigPayload = serde_json::from_str(&json_str).unwrap();

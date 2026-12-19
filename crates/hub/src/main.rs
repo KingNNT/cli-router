@@ -1,16 +1,23 @@
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clap::Parser;
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use hub::adapters::import_sqlite::import_sqlite;
 use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::oauth::muse::{MuseEndpoints, MuseSessionStore};
 use hub::adapters::oauth::openai::OAuthSessionStore as OpenAiOAuthSessionStore;
+use hub::adapters::pricing::{PricingSnapshot, PricingStore, run_pricing_sync};
 use hub::adapters::providers::{LiveProvider, build_from_config};
 use hub::adapters::quota::InMemoryQuota;
-use hub::adapters::storage::db_config::DbConfigRepository;
-use hub::adapters::storage::{AsyncRequestLog, SqliteRequestLogRepository, ensure_current};
+use hub::adapters::storage::AsyncRequestLog;
+use hub::adapters::storage::pg::{
+    self, config::PgConfigRepository, pricing::PgPricingStore, request_log::PgRequestLog,
+};
+use hub::adapters::storage::secrets::SecretBox;
 use hub::application::ports::{
-    ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort,
+    ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort, RequestLogWriter,
 };
 use hub::application::use_cases::{
     CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetCredentialKinds,
@@ -19,30 +26,45 @@ use hub::application::use_cases::{
 };
 use hub::frameworks::AdminState;
 use hub::frameworks::listen::{resolve_listen_addr, running_in_container};
-use rusqlite::Connection;
 use shared::adapters::clock::SystemClock;
 use shared::adapters::gateways::CompositePricingRepository;
-use shared::adapters::gateways::sqlite::{SqlitePricingRepository, open_readonly};
-use shared::application::ports::{Clock, PricingRepository};
+use shared::adapters::gateways::http::LiteLlmPricingSource;
+use shared::application::ports::{Clock, PricingRepository, PricingSource};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "llm-hub", about = "llm-hub server")]
+#[command(
+    name = "llm-hub",
+    about = "llm-hub server",
+    long_about = "llm-hub server. Needs DATABASE_URL (Postgres) and LLM_HUB_MASTER_KEY \
+                  (base64 of 32 bytes; generate with `openssl rand -base64 32`)."
+)]
 struct Args {
-    /// Path to the SQLite database file
-    #[arg(long, default_value_t = default_db_path())]
-    db: String,
+    #[command(subcommand)]
+    command: Option<Command>,
 }
 
-fn default_db_path() -> String {
-    std::env::var_os("HOME")
-        .map(|h| {
-            std::path::PathBuf::from(h)
-                .join(".local/share/cli-router/proxy.db")
-                .display()
-                .to_string()
-        })
-        .unwrap_or_else(|| "/tmp/cli-router/proxy.db".to_string())
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server (the default).
+    Serve,
+    /// Copy a cli-router proxy.db (schema 18) and pricing.db into an empty
+    /// database, then exit. The SQLite files are only read.
+    ImportSqlite {
+        /// The cli-router proxy.db to import.
+        #[arg(long)]
+        proxy_db: PathBuf,
+        /// The cli-router pricing.db to import (optional: the server syncs
+        /// pricing on its own).
+        #[arg(long)]
+        pricing_db: Option<PathBuf>,
+    },
+}
+
+/// Print `msg` and exit 1: startup failures the operator must fix.
+fn fail(msg: impl std::fmt::Display) -> ! {
+    eprintln!("error: {msg}");
+    std::process::exit(1)
 }
 
 #[tokio::main]
@@ -51,8 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,hub=debug")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,hub=debug")),
         )
         .init();
 
@@ -62,66 +83,70 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let managed_by_container =
         running_in_container(std::env::var("CLI_ROUTER_CONTAINER").ok().as_deref());
 
-    // Open DB, run migrations
-    let db_path = std::path::PathBuf::from(&args.db);
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let secrets = Arc::new(SecretBox::from_env().unwrap_or_else(|e| fail(e)));
+    let database_url = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| fail("DATABASE_URL is not set (postgres://user:password@host/db)"));
+    let pool = pg::connect(&database_url)
+        .await
+        .unwrap_or_else(|e| fail(format!("cannot connect to Postgres: {e}")));
+    pg::migrate(&pool)
+        .await
+        .unwrap_or_else(|e| fail(format!("database migration failed: {e}")));
+
+    if let Some(Command::ImportSqlite {
+        proxy_db,
+        pricing_db,
+    }) = args.command
+    {
+        let summary = import_sqlite(&pool, secrets, &proxy_db, pricing_db.as_deref())
+            .await
+            .unwrap_or_else(|e| fail(e));
+        println!("{summary}");
+        return Ok(());
     }
-    let proxy_conn = Connection::open(&db_path)?;
-    ensure_current(&proxy_conn)?;
 
-    // Config repository — DB is the single source of truth
+    // Config repository — the database is the single source of truth.
     let config_repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(proxy_conn, args.db));
+        Arc::new(PgConfigRepository::new(pool.clone(), secrets));
+    let cfg = config_repo
+        .load()
+        .await
+        .unwrap_or_else(|e| fail(format!("cannot load config: {e}")));
+    tracing::info!(?cfg, "starting llm-hub (config from DB)");
 
-    let cfg = config_repo.load()?;
-    tracing::info!(?cfg, "starting proxy (config from DB)");
-
-    let proxy_conn = Arc::new(Mutex::new(Connection::open(&db_path)?));
-
-    let local_user_id: i64 = {
-        let c = proxy_conn.lock().unwrap();
-        c.query_row(
-            "SELECT id FROM users WHERE external_id = 'local'",
-            [],
-            |r| r.get(0),
-        )?
-    };
-
-    let request_repo = Arc::new(SqliteRequestLogRepository::new(proxy_conn));
+    let request_store = Arc::new(PgRequestLog::new(pool.clone(), pg::configured_time_zone()));
     // Hot-path writes go through a bounded queue drained by a single background
-    // task, so request handlers never block on the SQLite write lock. Reads and
-    // the stale-row sweeper keep using the synchronous repo directly (off the
-    // request path). 16k is generous headroom; a full queue drops log events
-    // rather than slowing requests.
-    let request_log_sync: Arc<dyn RequestLogPort> = request_repo.clone();
-    let request_log: Arc<dyn RequestLogPort> =
-        Arc::new(AsyncRequestLog::spawn(request_log_sync, 16_384));
+    // task, so request handlers never wait on the database. Reads and the
+    // stale-row sweeper use the store directly (off the request path). 16k is
+    // generous headroom; a full queue drops log events rather than slowing
+    // requests.
+    let request_writer: Arc<dyn RequestLogWriter> = request_store.clone();
+    let (async_log, log_drain) = AsyncRequestLog::spawn(request_writer.clone(), 16_384);
+    let request_log: Arc<dyn RequestLogPort> = Arc::new(async_log);
     // Metrics see every request on its way into the log queue.
     let metrics = Arc::new(hub::adapters::metrics::Metrics::new());
     let request_log: Arc<dyn RequestLogPort> = Arc::new(
         hub::adapters::metrics::MetricsRequestLog::new(request_log, metrics.clone()),
     );
-    let request_read: Arc<dyn RequestLogReadPort> = request_repo;
+    let request_read: Arc<dyn RequestLogReadPort> = request_store;
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
 
-    let pricing: Arc<dyn PricingRepository> = if cfg.pricing_db.exists() {
-        let pc = open_readonly(&cfg.pricing_db)?;
-        let sqlite = SqlitePricingRepository::new(Arc::new(Mutex::new(pc)))?;
-        let const_pricing = shared::domain::services::aliases::canonical_pricing(clock.today());
-        Arc::new(CompositePricingRepository::new(
-            const_pricing,
-            Arc::new(sqlite),
-        ))
-    } else {
-        tracing::warn!(path = %cfg.pricing_db.display(), "pricing.db missing — costs will be NULL");
-        let const_pricing = shared::domain::services::aliases::canonical_pricing(clock.today());
-        Arc::new(CompositePricingRepository::new(
-            const_pricing,
-            Arc::new(NullPricing),
-        ))
-    };
+    // Pricing: served from memory, refreshed from LiteLLM into Postgres.
+    let pricing_store = Arc::new(PgPricingStore::new(pool.clone()));
+    let pricing_snapshot = Arc::new(PricingSnapshot::new(
+        pricing_store.load_all().await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "cannot load pricing — costs stay NULL until a sync");
+            Vec::new()
+        }),
+    ));
+    spawn_pricing_sync(pricing_store, pricing_snapshot.clone(), clock.clone());
+    let pricing: Arc<dyn PricingRepository> = Arc::new(CompositePricingRepository::new(
+        shared::domain::services::aliases::canonical_pricing(clock.today()),
+        pricing_snapshot,
+    ));
 
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
@@ -167,6 +192,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let cutoff_ms = (now_ms_u64 as i64).saturating_sub(max_window_ms as i64);
         let seed_rows = request_read
             .quota_seed(cutoff_ms)
+            .await
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         quota.seed(seed_rows);
     }
@@ -193,7 +219,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         request_log,
         pricing,
         clock,
-        local_user_id,
+        // Requests are not tied to a user until auth lands (phase 3).
+        None,
         quota_port.clone(),
     ));
 
@@ -211,7 +238,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Spawn background stale-request sweeper.  Runs every 5 minutes and marks
     // any request still in "started" state after 10 minutes as "errored".
     {
-        let sweeper_log = use_case.request_log().clone();
+        let sweeper_log = request_writer.clone();
+        let sweeper_metrics = metrics.clone();
         tokio::spawn(async move {
             let interval = std::time::Duration::from_secs(5 * 60);
             let stale_threshold = std::time::Duration::from_secs(10 * 60);
@@ -225,7 +253,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap_or_default()
                     .as_millis() as i64)
                     .saturating_sub(stale_threshold.as_millis() as i64);
-                match sweeper_log.sweep_stale(cutoff_ms) {
+                sweeper_metrics.prune(cutoff_ms);
+                match sweeper_log.sweep_stale(cutoff_ms).await {
                     Ok(0) => {}
                     Ok(n) => {
                         tracing::info!(
@@ -318,7 +347,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = resolve_listen_addr(cli_router_bind.as_deref(), cli_router_port.as_deref(), port)?;
     tracing::info!(address = %addr, "proxy listening on {addr}");
-    hub::serve(addr, use_case, admin).await?;
+    let served = hub::serve(addr, use_case, admin).await;
+    // Requests finished during graceful shutdown queued their final log
+    // events; write them before exiting (inside docker's 10 s stop grace).
+    if !log_drain.shutdown(std::time::Duration::from_secs(5)).await {
+        tracing::warn!("request-log queue not fully written before shutdown");
+    }
+    served?;
     Ok(())
 }
 
@@ -329,35 +364,32 @@ fn now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Placeholder pricing repo when pricing.db is missing — always empty.
-struct NullPricing;
-impl PricingRepository for NullPricing {
-    fn upsert_many(
-        &self,
-        _rows: &[shared::domain::entities::ModelPricing],
-    ) -> Result<usize, shared::application::errors::ApplicationError> {
-        Ok(0)
-    }
-    fn find_many(
-        &self,
-        _keys: &[String],
-    ) -> Result<
-        std::collections::HashMap<String, shared::domain::entities::ModelPricing>,
-        shared::application::errors::ApplicationError,
-    > {
-        Ok(std::collections::HashMap::new())
-    }
-    fn list(
-        &self,
-    ) -> Result<
-        Vec<shared::domain::entities::ModelPricing>,
-        shared::application::errors::ApplicationError,
-    > {
-        Ok(Vec::new())
-    }
-    fn last_sync(
-        &self,
-    ) -> Result<Option<chrono::NaiveDate>, shared::application::errors::ApplicationError> {
-        Ok(None)
-    }
+/// Sync pricing now when it was last synced before today (or never), then
+/// every 24 hours. A failed sync is logged and keeps the current prices.
+fn spawn_pricing_sync(
+    store: Arc<PgPricingStore>,
+    snapshot: Arc<PricingSnapshot>,
+    clock: Arc<dyn Clock>,
+) {
+    let source: Arc<dyn PricingSource> = Arc::new(LiteLlmPricingSource::new(clock.clone()));
+    tokio::spawn(async move {
+        let stale = match store.last_sync().await {
+            Ok(last) => last.is_none_or(|d| d < clock.today()),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read pricing sync date");
+                true
+            }
+        };
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+        if !stale {
+            tick.tick().await; // first tick is immediate; skip it
+        }
+        loop {
+            tick.tick().await;
+            match run_pricing_sync(source.clone(), store.clone(), snapshot.clone()).await {
+                Ok(n) => tracing::info!(rows = n, "pricing synced from LiteLLM"),
+                Err(e) => tracing::warn!(error = %e, "pricing sync failed; keeping old prices"),
+            }
+        }
+    });
 }

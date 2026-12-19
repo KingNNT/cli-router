@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(SUM(cost_usd), 0)::float8 AS \"cost!\"\n               FROM requests\n               WHERE provider = $1\n                 AND started_at BETWEEN now() - interval '30 days' AND now()\n                 AND status = 'completed'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "cost!",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1f84ea70e2c197dee979d289b69858606216b756aedaaa7b67be4842d981b6d9"
+}

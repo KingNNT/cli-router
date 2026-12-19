@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Start the dev Docker stack (proxy + Caddy + Vite) against the dev DB"
+#MISE description="Start the dev Docker stack (proxy + Postgres + Caddy + Vite)"
 #MISE alias="ldu"
 
 set -euo pipefail
@@ -17,12 +17,6 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
-DEV_DB="$HOME/.local/share/cli-router/dev/proxy.db"
-if [ ! -f "$DEV_DB" ]; then
-    echo "error: no dev DB at $DEV_DB. Run 'mise run dev:init' first." >&2
-    exit 1
-fi
-
 COMPOSE_FILE="$(compose_files dev)"
 export COMPOSE_FILE
 
@@ -33,7 +27,7 @@ fi
 
 # Create bind-mount sources first: Docker would create missing ones as root,
 # and the container (running as HOST_UID) could then not write them.
-mkdir -p "$HOME/.local/share/cli-router" "$HOME/.codex"
+mkdir -p "$HOME/.codex"
 
 docker compose up --build --renew-anon-volumes --wait -d
 

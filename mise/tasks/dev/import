@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+#MISE description="Import the prod SQLite DBs into the empty dev Postgres"
+#MISE alias="di"
+
+set -euo pipefail
+
+ROOT_TASKS="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+cd "$PROJECT_ROOT"
+
+DATA_DIR="$HOME/.local/share/cli-router"
+PROD_DB="$DATA_DIR/proxy.db"
+PRICING_DB="$DATA_DIR/pricing.db"
+# Scratch copies live under the prod stack's bind mount, so its container can
+# write the backup; they hold plaintext secrets and are removed on exit.
+IMPORT_DIR="$DATA_DIR/dev/import"
+
+# A running dev hub holds its config in memory: its next admin save would
+# overwrite the imported config.
+if stack_running cli-router-dev; then
+    echo "error: the dev stack is running. Run 'mise run local:docker:down' first." >&2
+    exit 1
+fi
+
+if [ ! -f "$PROD_DB" ]; then
+    echo "error: no prod DB at $PROD_DB." >&2
+    exit 1
+fi
+
+mkdir -p "$IMPORT_DIR"
+trap 'rm -rf "$IMPORT_DIR"' EXIT
+
+if stack_running cli-router; then
+    # Prod stack is up: back up on the container side so the live WAL is read
+    # safely (a host copy of the WAL is not reliable across file sharing).
+    docker compose -p cli-router exec -T proxy sqlite3 "$PROD_DB" ".backup '$IMPORT_DIR/proxy.db'"
+else
+    # `.backup` also reads pending changes from proxy.db-wal; `cp` would not.
+    sqlite3 "$PROD_DB" ".backup '$IMPORT_DIR/proxy.db'"
+fi
+
+pricing_args=()
+if [ -f "$PRICING_DB" ]; then
+    sqlite3 "$PRICING_DB" ".backup '$IMPORT_DIR/pricing.db'"
+    pricing_args=(--pricing-db /import/pricing.db)
+fi
+
+export_docker_env
+COMPOSE_FILE="$(compose_files dev)"
+export COMPOSE_FILE
+
+# The dev image has no llm-hub binary on PATH: build and run it with cargo.
+# The mount is writable: the backups keep WAL mode, so SQLite needs to create
+# a -shm file beside them even for a read-only open.
+docker compose -p cli-router-dev run --rm -v "$IMPORT_DIR:/import" proxy \
+    cargo run -q -p hub -- import-sqlite --proxy-db /import/proxy.db ${pricing_args[@]+"${pricing_args[@]}"}
+
+echo ""
+echo "credentials/models were copied from prod — edit them in the dev web UI."

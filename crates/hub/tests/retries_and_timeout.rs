@@ -83,8 +83,6 @@ fn config(
         .collect();
     let cfg = Config {
         port: 0,
-        proxy_db: Default::default(),
-        pricing_db: Default::default(),
         models: vec![ModelEntry {
             name: "*".into(),
             strategy,

@@ -1,12 +1,9 @@
-//! SQLite storage adapters.
+//! Storage adapters: Postgres, in-memory doubles, and the request-log queue.
 
 pub mod async_request_log;
-pub mod db_config;
-pub mod legacy_migration;
-pub mod schema;
-pub mod sqlite_request_log;
+pub mod config_columns;
+pub mod memory;
+pub mod pg;
+pub mod secrets;
 
 pub use async_request_log::AsyncRequestLog;
-pub use db_config::DbConfigRepository;
-pub use schema::{ensure_current, ensure_version};
-pub use sqlite_request_log::SqliteRequestLogRepository;

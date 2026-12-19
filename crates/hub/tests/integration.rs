@@ -1,15 +1,14 @@
 //! End-to-end proxy integration test against a wiremock upstream.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use hub::adapters::providers::AuthHeader;
 use hub::adapters::providers::upstream::{Quirks, UpstreamProvider};
-use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
-use hub::application::ports::{Provider, RequestLogPort};
+use hub::adapters::storage::memory::InMemoryRequestLog;
+use hub::application::ports::{Provider, RequestLogPort, RequestLogReadPort};
 use hub::application::use_cases::HandleMessages;
-use rusqlite::Connection;
 use shared::adapters::clock::SystemClock;
 use shared::application::ports::{Clock, PricingRepository};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
@@ -46,16 +45,7 @@ impl PricingRepository for NullPricing {
     }
 }
 
-async fn start_proxy(upstream_url: String) -> (SocketAddr, Arc<Mutex<Connection>>) {
-    let conn = Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let local_user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let conn = Arc::new(Mutex::new(conn));
-
+async fn start_proxy(upstream_url: String) -> (SocketAddr, Arc<InMemoryRequestLog>) {
     let http = reqwest::Client::new();
     let provider: Arc<dyn Provider> = Arc::new(UpstreamProvider::new(
         "anthropic".to_string(),
@@ -65,7 +55,7 @@ async fn start_proxy(upstream_url: String) -> (SocketAddr, Arc<Mutex<Connection>
         Quirks::none(),
         http,
     ));
-    let repo = Arc::new(SqliteRequestLogRepository::new(conn.clone()));
+    let repo = Arc::new(InMemoryRequestLog::new());
     let request_log: Arc<dyn RequestLogPort> = repo.clone();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let pricing: Arc<dyn PricingRepository> = Arc::new(NullPricing);
@@ -75,24 +65,24 @@ async fn start_proxy(upstream_url: String) -> (SocketAddr, Arc<Mutex<Connection>
         request_log,
         pricing,
         clock,
-        local_user_id,
+        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = hub::frameworks::build_router(use_case, dummy_admin_state(repo));
+    let app = hub::frameworks::build_router(use_case, dummy_admin_state(repo.clone()));
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    (addr, conn)
+    (addr, repo)
 }
 
-fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::AdminState {
+fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminState {
     use hub::adapters::oauth::OAuthSessionStore;
     use hub::adapters::providers::LiveProvider;
     use hub::adapters::providers::upstream::{Quirks, UpstreamProvider};
-    use hub::adapters::storage::db_config::DbConfigRepository;
+    use hub::adapters::storage::memory::InMemoryConfigRepository;
     use hub::application::ports::{ConfigRepository, Provider, RequestLogReadPort};
     use hub::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
@@ -100,14 +90,11 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::
         UpdateConfig,
     };
     use hub::config::Config;
-    use std::path::PathBuf;
     use std::sync::RwLock;
 
     let read: Arc<dyn RequestLogReadPort> = repo;
     let cfg = Arc::new(RwLock::new(Config {
         port: 0,
-        proxy_db: PathBuf::new(),
-        pricing_db: PathBuf::new(),
         credentials: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
@@ -130,10 +117,8 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::
     ));
 
     // In-memory DB for config storage in tests
-    let config_conn = rusqlite::Connection::open_in_memory().unwrap();
-    hub::adapters::storage::ensure_current(&config_conn).unwrap();
     let config_repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
 
     hub::frameworks::AdminState {
         get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg.clone(), false)),
@@ -314,15 +299,7 @@ async fn admin_config_get_returns_empty_dummy_config() {
 #[tokio::test]
 async fn admin_config_put_saves_to_db_and_replaces_in_memory() {
     // Build a proxy with DB-backed config storage.
-    let conn = Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let local_user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let conn = Arc::new(Mutex::new(conn));
-    let repo = Arc::new(SqliteRequestLogRepository::new(conn));
+    let repo = Arc::new(InMemoryRequestLog::new());
     let upstream = MockServer::start().await;
 
     let provider: Arc<dyn Provider> = Arc::new(UpstreamProvider::new(
@@ -341,7 +318,7 @@ async fn admin_config_put_saves_to_db_and_replaces_in_memory() {
         request_log,
         pricing,
         clock,
-        local_user_id,
+        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -411,7 +388,7 @@ async fn admin_test_credential_returns_failure_for_unknown_credential() {
 #[tokio::test]
 async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
     use hub::adapters::providers::{LiveProvider, build_from_config};
-    use hub::adapters::storage::db_config::DbConfigRepository;
+    use hub::adapters::storage::memory::InMemoryConfigRepository;
     use hub::application::ports::{ConfigRepository, Provider};
     use hub::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
@@ -449,20 +426,10 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         .await;
 
     // Custom proxy setup that wires the LiveProvider end-to-end.
-    let conn = Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let local_user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let conn = Arc::new(Mutex::new(conn));
-    let repo = Arc::new(SqliteRequestLogRepository::new(conn));
+    let repo = Arc::new(InMemoryRequestLog::new());
 
     let cfg = Config {
         port: 0,
-        proxy_db: std::path::PathBuf::new(),
-        pricing_db: std::path::PathBuf::new(),
         credentials: vec![CredentialConfig {
             name: "anthropic".into(),
             kind: ProviderKind::Anthropic,
@@ -516,16 +483,14 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         request_log,
         pricing,
         clock,
-        local_user_id,
+        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
     let oauth_sessions = Arc::new(hub::adapters::oauth::OAuthSessionStore::new());
 
     // In-memory DB for config storage in tests
-    let config_conn = Connection::open_in_memory().unwrap();
-    ensure_current(&config_conn).unwrap();
     let config_repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
 
     let admin = hub::frameworks::AdminState {
         get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg_lock.clone(), false)),
@@ -661,7 +626,7 @@ async fn buffered_request_forwards_and_records_usage() {
         .mount(&upstream)
         .await;
 
-    let (proxy_addr, conn) = start_proxy(upstream.uri()).await;
+    let (proxy_addr, log) = start_proxy(upstream.uri()).await;
     let resp = reqwest::Client::new()
         .post(format!("http://{proxy_addr}/v1/messages"))
         .header("content-type", "application/json")
@@ -675,14 +640,12 @@ async fn buffered_request_forwards_and_records_usage() {
 
     // Allow async write to land.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let c = conn.lock().unwrap();
-    let (status, input, output): (String, i64, i64) = c
-        .query_row(
-            "SELECT status, input_tokens, output_tokens FROM requests LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
+    let row = log.recent(1, 0).await.unwrap().remove(0);
+    let (status, input, output) = (
+        row.status,
+        row.input_tokens.unwrap(),
+        row.output_tokens.unwrap(),
+    );
     assert_eq!(status, "completed");
     assert_eq!(input, 50);
     assert_eq!(output, 7);
@@ -702,7 +665,7 @@ async fn streaming_request_forwards_chunks_and_records_usage() {
         .mount(&upstream)
         .await;
 
-    let (proxy_addr, conn) = start_proxy(upstream.uri()).await;
+    let (proxy_addr, log) = start_proxy(upstream.uri()).await;
     let resp = reqwest::Client::new()
         .post(format!("http://{proxy_addr}/v1/messages"))
         .header("content-type", "application/json")
@@ -715,14 +678,12 @@ async fn streaming_request_forwards_chunks_and_records_usage() {
     assert!(received.contains("message_stop"), "stream body forwarded");
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let c = conn.lock().unwrap();
-    let (status, input, output): (String, i64, i64) = c
-        .query_row(
-            "SELECT status, input_tokens, output_tokens FROM requests LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
+    let row = log.recent(1, 0).await.unwrap().remove(0);
+    let (status, input, output) = (
+        row.status,
+        row.input_tokens.unwrap(),
+        row.output_tokens.unwrap(),
+    );
     assert_eq!(status, "completed");
     assert_eq!(input, 12);
     assert_eq!(output, 34);
@@ -802,7 +763,7 @@ async fn upstream_error_is_forwarded_and_row_is_marked_errored() {
         .mount(&upstream)
         .await;
 
-    let (proxy_addr, conn) = start_proxy(upstream.uri()).await;
+    let (proxy_addr, log) = start_proxy(upstream.uri()).await;
     let resp = reqwest::Client::new()
         .post(format!("http://{proxy_addr}/v1/messages"))
         .header("content-type", "application/json")
@@ -813,10 +774,7 @@ async fn upstream_error_is_forwarded_and_row_is_marked_errored() {
     assert_eq!(resp.status(), 401);
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let c = conn.lock().unwrap();
-    let status: String = c
-        .query_row("SELECT status FROM requests LIMIT 1", [], |r| r.get(0))
-        .unwrap();
+    let status = log.recent(1, 0).await.unwrap().remove(0).status;
     assert_eq!(status, "errored");
 }
 
@@ -824,14 +782,6 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
     use hub::adapters::providers::RoutingProvider;
     use hub::adapters::providers::routing::TargetSpec;
 
-    let conn = Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let local_user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let conn = Arc::new(Mutex::new(conn));
     let http = reqwest::Client::new();
 
     use std::collections::HashMap;
@@ -886,7 +836,7 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
     }
     let provider: Arc<dyn Provider> = Arc::new(builder.build());
 
-    let repo = Arc::new(SqliteRequestLogRepository::new(conn.clone()));
+    let repo = Arc::new(InMemoryRequestLog::new());
     let request_log: Arc<dyn RequestLogPort> = repo.clone();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let pricing: Arc<dyn PricingRepository> = Arc::new(NullPricing);
@@ -896,7 +846,7 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
         request_log,
         pricing,
         clock,
-        local_user_id,
+        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -1342,16 +1292,13 @@ async fn count_tokens_for_a_responses_model_never_reaches_the_responses_endpoint
 
     let router = opencode_go_router(&server);
 
-    let conn = Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let conn = Arc::new(Mutex::new(conn));
-    let request_log: Arc<dyn RequestLogPort> = Arc::new(SqliteRequestLogRepository::new(conn));
+    let request_log: Arc<dyn RequestLogPort> = Arc::new(InMemoryRequestLog::new());
     let use_case = HandleMessages::new(
         router,
         request_log,
         Arc::new(NullPricing),
         Arc::new(SystemClock),
-        1,
+        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     );
 

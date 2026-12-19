@@ -337,10 +337,11 @@ async fn refresh_expiring(
         let expires_at_ms = now_ms + expires_in.unwrap_or(3600) * 1000;
 
         // Update in-memory config, persist, and rebuild the provider tree all
-        // under the write lock so a concurrent admin config patch can't read
-        // the old tokens and commit over the refreshed ones. Only sync calls
-        // happen while the (non-`Send`) guard is held.
-        let committed = {
+        // under the config gate so a concurrent admin config patch can't read
+        // the old tokens and commit over the refreshed ones. The config
+        // `RwLock` guard is only held for the in-memory update.
+        let gate = live.config_gate().lock().await;
+        let updated = {
             let mut cfg = match config.write() {
                 Ok(c) => c,
                 Err(e) => {
@@ -363,21 +364,26 @@ async fn refresh_expiring(
                 );
                 continue;
             }
+            cfg.clone()
+        };
 
-            // Persist to DB — skip for CodexAuto (CodexAuto never writes
-            // tokens to config).
-            if !matches!(kind, OAuthKind::CodexAuto)
-                && let Err(e) = config_repo.save(&cfg)
-            {
-                tracing::warn!(provider = %name, error = %e, "token refresh: save config failed");
-                false
-            } else if let Err(e) = live.reload(&cfg, http.clone()) {
-                tracing::warn!(provider = %name, error = %e, "token refresh: provider reload failed");
-                false
-            } else {
-                true
-            }
-        }; // Write lock dropped here.
+        // Persist to DB — skip for CodexAuto (CodexAuto never writes
+        // tokens to config).
+        let saved = if matches!(kind, OAuthKind::CodexAuto) {
+            Ok(())
+        } else {
+            config_repo.save(&updated).await
+        };
+        let committed = if let Err(e) = saved {
+            tracing::warn!(provider = %name, error = %e, "token refresh: save config failed");
+            false
+        } else if let Err(e) = live.reload(&updated, http.clone()) {
+            tracing::warn!(provider = %name, error = %e, "token refresh: provider reload failed");
+            false
+        } else {
+            true
+        };
+        drop(gate);
         if !committed {
             continue;
         }
@@ -394,8 +400,6 @@ mod tests {
     fn cfg_with_auth(auth: AuthConfig) -> crate::config::Config {
         crate::config::Config {
             port: 8787,
-            proxy_db: std::path::PathBuf::from("/tmp/proxy.db"),
-            pricing_db: std::path::PathBuf::from("/tmp/pricing.db"),
             credentials: vec![crate::config::CredentialConfig {
                 name: "p".into(),
                 kind: crate::config::ProviderKind::Anthropic,

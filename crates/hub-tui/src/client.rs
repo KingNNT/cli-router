@@ -309,9 +309,7 @@ mod config_round_trip_tests {
             ],
             "quota": [],
             "affinity": {"enabled": true, "headers": ["x-session-id"]},
-            "router": {"num_retries": 2, "request_timeout_secs": 30},
-            "proxy_db": null,
-            "pricing_db": null
+            "router": {"num_retries": 2, "request_timeout_secs": 30}
         });
         Mock::given(method("GET"))
             .and(path("/admin/config"))
