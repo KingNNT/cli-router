@@ -1,14 +1,18 @@
 //! Blocking ureq client for the proxy admin API.
 //!
-//! All calls go to `127.0.0.1:<port>` and return the wire types from
-//! `hub_api`. Errors are surfaced as `ClientError` so the TUI can
-//! show "daemon offline" without crashing.
+//! Calls go to the hub's URL with the signed-in session as a bearer token and
+//! return the wire types from `hub_api`. Errors are surfaced as `ClientError`
+//! so the TUI can show "daemon offline" without crashing; a 401 also raises a
+//! flag the event loop turns into the login form.
 
 use hub_api::{
-    AccountUsageResponse, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload,
-    QuotaStatusListDto, RecentRequestsResponse, StartOAuthRequest, StartOAuthResponse,
-    StatusResponse, TestProviderRequest, TestProviderResponse, UsageSummaryResponse,
+    AccountUsageResponse, CompleteOAuthRequest, CompleteOAuthResponse, ConfigPayload, LoginRequest,
+    LoginResponse, QuotaStatusListDto, RecentRequestsResponse, StartOAuthRequest,
+    StartOAuthResponse, StatusResponse, TestProviderRequest, TestProviderResponse,
+    UsageSummaryResponse,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -21,32 +25,121 @@ pub enum ClientError {
     Status(u16, String),
 }
 
+/// Cloned into background fetches: every clone shares the server URL, the
+/// session token and the "a request came back 401" flag.
 #[derive(Clone)]
 pub struct AdminClient {
+    shared: Arc<Mutex<Shared>>,
+    unauthorized: Arc<AtomicBool>,
+}
+
+struct Shared {
     base_url: String,
+    token: Option<String>,
 }
 
 impl AdminClient {
     pub fn new(base_url: impl Into<String>) -> Self {
+        Self::with_token(base_url, None)
+    }
+
+    pub fn with_token(base_url: impl Into<String>, token: Option<String>) -> Self {
         Self {
-            base_url: base_url.into(),
+            shared: Arc::new(Mutex::new(Shared {
+                base_url: base_url.into(),
+                token,
+            })),
+            unauthorized: Arc::new(AtomicBool::new(false)),
         }
     }
 
+    pub fn base_url(&self) -> String {
+        self.lock().base_url.clone()
+    }
+
+    pub fn set_base_url(&self, base_url: impl Into<String>) {
+        self.lock().base_url = base_url.into();
+    }
+
+    pub fn token(&self) -> Option<String> {
+        self.lock().token.clone()
+    }
+
+    pub fn set_token(&self, token: Option<String>) {
+        self.lock().token = token;
+    }
+
+    /// Whether a request came back 401 since the last call; clears the flag.
+    pub fn take_unauthorized(&self) -> bool {
+        self.unauthorized.swap(false, Ordering::SeqCst)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn request(&self, method: &str, url: &str) -> ureq::Request {
+        let req = ureq::request(method, url);
+        match self.token() {
+            Some(t) => req.set("authorization", &format!("Bearer {t}")),
+            None => req,
+        }
+    }
+
+    fn map_err(&self, e: ureq::Error) -> ClientError {
+        if matches!(e, ureq::Error::Status(401, _)) {
+            self.unauthorized.store(true, Ordering::SeqCst);
+        }
+        map_ureq_err(e)
+    }
+
+    fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, ClientError> {
+        let resp = self
+            .request("GET", url)
+            .call()
+            .map_err(|e| self.map_err(e))?;
+        resp.into_json::<T>()
+            .map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    /// Signs in and keeps the returned session token for later requests.
+    pub fn login(&self, username: &str, password: &str) -> Result<String, ClientError> {
+        let url = format!("{}/auth/login", self.base_url());
+        let resp = ureq::post(&url)
+            .send_json(LoginRequest {
+                username: username.into(),
+                password: password.into(),
+            })
+            .map_err(map_ureq_err)?;
+        let body: LoginResponse = resp
+            .into_json()
+            .map_err(|e| ClientError::Decode(e.to_string()))?;
+        self.set_token(Some(body.token.clone()));
+        Ok(body.token)
+    }
+
+    /// Ends the session on the server (best effort) and forgets the token.
+    pub fn logout(&self) {
+        let url = format!("{}/auth/logout", self.base_url());
+        let _ = self.request("POST", &url).call();
+        self.set_token(None);
+    }
+
     pub fn get_status(&self) -> Result<StatusResponse, ClientError> {
-        get_json(&format!("{}/admin/status", self.base_url))
+        self.get_json(&format!("{}/admin/status", self.base_url()))
     }
 
     pub fn get_config(&self) -> Result<ConfigPayload, ClientError> {
-        get_json(&format!("{}/admin/config", self.base_url))
+        self.get_json(&format!("{}/admin/config", self.base_url()))
     }
 
     pub fn put_config(&self, payload: &ConfigPayload) -> Result<ConfigPayload, ClientError> {
-        let url = format!("{}/admin/config", self.base_url);
-        let resp = ureq::put(&url)
+        let url = format!("{}/admin/config", self.base_url());
+        let resp = self
+            .request("PUT", &url)
             .set("content-type", "application/json")
             .send_json(payload)
-            .map_err(map_ureq_err)?;
+            .map_err(|e| self.map_err(e))?;
         resp.into_json::<ConfigPayload>()
             .map_err(|e| ClientError::Decode(e.to_string()))
     }
@@ -56,9 +149,9 @@ impl AdminClient {
         limit: u32,
         offset: u32,
     ) -> Result<RecentRequestsResponse, ClientError> {
-        get_json(&format!(
+        self.get_json(&format!(
             "{}/admin/requests/recent?limit={limit}&offset={offset}",
-            self.base_url
+            self.base_url()
         ))
     }
 
@@ -67,21 +160,22 @@ impl AdminClient {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<UsageSummaryResponse, ClientError> {
-        get_json(&format!(
+        self.get_json(&format!(
             "{}/admin/usage/summary?from={from_ms}&to={to_ms}",
-            self.base_url
+            self.base_url()
         ))
     }
 
     pub fn oauth_start(&self, credential_name: &str) -> Result<StartOAuthResponse, ClientError> {
-        let url = format!("{}/admin/oauth/anthropic/start", self.base_url);
+        let url = format!("{}/admin/oauth/anthropic/start", self.base_url());
         let body = StartOAuthRequest {
             credential_name: credential_name.into(),
         };
-        let resp = ureq::post(&url)
+        let resp = self
+            .request("POST", &url)
             .set("content-type", "application/json")
             .send_json(&body)
-            .map_err(map_ureq_err)?;
+            .map_err(|e| self.map_err(e))?;
         resp.into_json::<StartOAuthResponse>()
             .map_err(|e| ClientError::Decode(e.to_string()))
     }
@@ -92,16 +186,17 @@ impl AdminClient {
         code: &str,
         credential_name: &str,
     ) -> Result<CompleteOAuthResponse, ClientError> {
-        let url = format!("{}/admin/oauth/anthropic/complete", self.base_url);
+        let url = format!("{}/admin/oauth/anthropic/complete", self.base_url());
         let body = CompleteOAuthRequest {
             state_id: state_id.into(),
             code: code.into(),
             credential_name: credential_name.into(),
         };
-        let resp = ureq::post(&url)
+        let resp = self
+            .request("POST", &url)
             .set("content-type", "application/json")
             .send_json(&body)
-            .map_err(map_ureq_err)?;
+            .map_err(|e| self.map_err(e))?;
         resp.into_json::<CompleteOAuthResponse>()
             .map_err(|e| ClientError::Decode(e.to_string()))
     }
@@ -110,14 +205,15 @@ impl AdminClient {
         &self,
         credential_name: &str,
     ) -> Result<StartOAuthResponse, ClientError> {
-        let url = format!("{}/admin/oauth/openai/start", self.base_url);
+        let url = format!("{}/admin/oauth/openai/start", self.base_url());
         let body = StartOAuthRequest {
             credential_name: credential_name.into(),
         };
-        let resp = ureq::post(&url)
+        let resp = self
+            .request("POST", &url)
             .set("content-type", "application/json")
             .send_json(&body)
-            .map_err(map_ureq_err)?;
+            .map_err(|e| self.map_err(e))?;
         resp.into_json::<StartOAuthResponse>()
             .map_err(|e| ClientError::Decode(e.to_string()))
     }
@@ -128,16 +224,17 @@ impl AdminClient {
         code: &str,
         credential_name: &str,
     ) -> Result<CompleteOAuthResponse, ClientError> {
-        let url = format!("{}/admin/oauth/openai/complete", self.base_url);
+        let url = format!("{}/admin/oauth/openai/complete", self.base_url());
         let body = CompleteOAuthRequest {
             state_id: state_id.into(),
             code: code.into(),
             credential_name: credential_name.into(),
         };
-        let resp = ureq::post(&url)
+        let resp = self
+            .request("POST", &url)
             .set("content-type", "application/json")
             .send_json(&body)
-            .map_err(map_ureq_err)?;
+            .map_err(|e| self.map_err(e))?;
         resp.into_json::<CompleteOAuthResponse>()
             .map_err(|e| ClientError::Decode(e.to_string()))
     }
@@ -146,14 +243,15 @@ impl AdminClient {
         &self,
         credential_name: &str,
     ) -> Result<StartOAuthResponse, ClientError> {
-        let url = format!("{}/admin/oauth/muse/start", self.base_url);
+        let url = format!("{}/admin/oauth/muse/start", self.base_url());
         let body = StartOAuthRequest {
             credential_name: credential_name.into(),
         };
-        let resp = ureq::post(&url)
+        let resp = self
+            .request("POST", &url)
             .set("content-type", "application/json")
             .send_json(&body)
-            .map_err(map_ureq_err)?;
+            .map_err(|e| self.map_err(e))?;
         resp.into_json::<StartOAuthResponse>()
             .map_err(|e| ClientError::Decode(e.to_string()))
     }
@@ -164,26 +262,27 @@ impl AdminClient {
         state_id: &str,
         credential_name: &str,
     ) -> Result<CompleteOAuthResponse, ClientError> {
-        let url = format!("{}/admin/oauth/muse/complete", self.base_url);
+        let url = format!("{}/admin/oauth/muse/complete", self.base_url());
         let body = CompleteOAuthRequest {
             state_id: state_id.into(),
             code: String::new(),
             credential_name: credential_name.into(),
         };
-        let resp = ureq::post(&url)
+        let resp = self
+            .request("POST", &url)
             .set("content-type", "application/json")
             .send_json(&body)
-            .map_err(map_ureq_err)?;
+            .map_err(|e| self.map_err(e))?;
         resp.into_json::<CompleteOAuthResponse>()
             .map_err(|e| ClientError::Decode(e.to_string()))
     }
 
     pub fn get_quota_status(&self) -> Result<QuotaStatusListDto, ClientError> {
-        get_json(&format!("{}/admin/quota/status", self.base_url))
+        self.get_json(&format!("{}/admin/quota/status", self.base_url()))
     }
 
     pub fn get_account_usage(&self) -> Result<AccountUsageResponse, ClientError> {
-        get_json(&format!("{}/admin/account/usage", self.base_url))
+        self.get_json(&format!("{}/admin/account/usage", self.base_url()))
     }
 
     pub fn test_credential(
@@ -191,23 +290,18 @@ impl AdminClient {
         name: &str,
         model: &str,
     ) -> Result<TestProviderResponse, ClientError> {
-        let url = format!("{}/admin/credentials/{name}/test", self.base_url);
+        let url = format!("{}/admin/credentials/{name}/test", self.base_url());
         let body = TestProviderRequest {
             model: model.into(),
         };
-        let resp = ureq::post(&url)
+        let resp = self
+            .request("POST", &url)
             .set("content-type", "application/json")
             .send_json(&body)
-            .map_err(map_ureq_err)?;
+            .map_err(|e| self.map_err(e))?;
         resp.into_json::<TestProviderResponse>()
             .map_err(|e| ClientError::Decode(e.to_string()))
     }
-}
-
-fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, ClientError> {
-    let resp = ureq::get(url).call().map_err(map_ureq_err)?;
-    resp.into_json::<T>()
-        .map_err(|e| ClientError::Decode(e.to_string()))
 }
 
 fn map_ureq_err(e: ureq::Error) -> ClientError {
@@ -333,5 +427,64 @@ mod config_round_trip_tests {
         assert_eq!(echoed.router, got.router);
         assert_eq!(got.models.len(), 2);
         assert_eq!(got.router.num_retries, 2);
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+    use serde_json::json;
+    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn requests_carry_bearer_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/admin/quota/status"))
+            .and(header("authorization", "Bearer tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"quotas": []})))
+            .mount(&server)
+            .await;
+        let client = AdminClient::with_token(server.uri(), Some("tok".into()));
+        let uri = server.uri();
+        let c = client.clone();
+        tokio::task::spawn_blocking(move || c.get_quota_status().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(client.base_url(), uri);
+    }
+
+    #[tokio::test]
+    async fn login_stores_the_token_and_a_401_raises_the_flag() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth/login"))
+            .and(body_json(json!({"username": "admin", "password": "pw"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "token": "new-token",
+                "user": {"id": 1, "username": "admin", "permissions": []}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/admin/status"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": {}})))
+            .mount(&server)
+            .await;
+        let client = AdminClient::new(server.uri());
+        let c = client.clone();
+        let (token, unauthorized) = tokio::task::spawn_blocking(move || {
+            let token = c.login("admin", "pw").unwrap();
+            assert!(!c.take_unauthorized());
+            assert!(c.get_status().is_err());
+            (token, c.take_unauthorized())
+        })
+        .await
+        .unwrap();
+        assert_eq!(token, "new-token");
+        assert_eq!(client.token().as_deref(), Some("new-token"));
+        assert!(unauthorized);
+        assert!(!client.take_unauthorized(), "taking the flag clears it");
     }
 }

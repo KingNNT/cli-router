@@ -13,6 +13,62 @@ use hub_api::{
 pub enum AppMode {
     Connected,
     ProxyRequired,
+    /// No valid session: the login form fills the screen.
+    Login,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginField {
+    ServerUrl,
+    Username,
+    Password,
+}
+
+impl LoginField {
+    pub fn next(self) -> Self {
+        match self {
+            Self::ServerUrl => Self::Username,
+            Self::Username => Self::Password,
+            Self::Password => Self::ServerUrl,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::ServerUrl => Self::Password,
+            Self::Username => Self::ServerUrl,
+            Self::Password => Self::Username,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginForm {
+    pub server_url: String,
+    pub username: String,
+    pub password: String,
+    pub focus: LoginField,
+    pub error: Option<String>,
+}
+
+impl LoginForm {
+    pub fn new(server_url: String) -> Self {
+        Self {
+            server_url,
+            username: String::new(),
+            password: String::new(),
+            focus: LoginField::Username,
+            error: None,
+        }
+    }
+
+    pub fn field_mut(&mut self) -> &mut String {
+        match self.focus {
+            LoginField::ServerUrl => &mut self.server_url,
+            LoginField::Username => &mut self.username,
+            LoginField::Password => &mut self.password,
+        }
+    }
 }
 
 /// Sub-sections within the Config tab.
@@ -822,6 +878,9 @@ impl QuotaFormModal {
 
 pub struct AppState {
     pub mode: AppMode,
+    pub login: LoginForm,
+    /// Where the signed-in session is kept between runs.
+    pub session_path: std::path::PathBuf,
     pub view: View,
     pub modal: Modal,
     pub status: Option<Result<StatusResponse, String>>,
@@ -846,6 +905,8 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             mode: AppMode::ProxyRequired,
+            login: LoginForm::new(String::new()),
+            session_path: crate::session::path(),
             view: View::Status,
             modal: Modal::None,
             status: None,
