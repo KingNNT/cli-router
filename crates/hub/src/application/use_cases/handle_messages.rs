@@ -1,6 +1,6 @@
 //! HandleMessages use case — orchestrates the proxy's /v1/messages flow.
 //!
-//! Depends only on ports. No axum, no reqwest, no rusqlite.
+//! Depends only on ports. No axum, no reqwest, no database driver.
 
 use crate::application::errors::ProxyError;
 use crate::application::ports::{

@@ -20,7 +20,6 @@ use hub_api::{
     QuotaPayload, QuotaSectionPayload, RecentRequestItem, RecentRequestsResponse,
     RouterSettingsPayload, SettingsPayload, StatusResponse, TestProviderResponse,
 };
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -224,7 +223,6 @@ impl UpdateConfig {
         }
         commit_gated(
             &self.config,
-            &current,
             payload,
             self.config_repo.as_ref(),
             &self.live,
@@ -235,21 +233,15 @@ impl UpdateConfig {
     }
 }
 
-/// In a container the listen port comes from `CLI_ROUTER_PORT` and the DB
-/// paths must stay inside the bind mount, so a saved change would either do
-/// nothing or point the proxy at a file outside the mount after a restart.
+/// In a container the listen port comes from `CLI_ROUTER_PORT`, so a saved
+/// change would do nothing after a restart.
 fn refuse_container_field_changes(
     current: &ConfigPayload,
     next: &ConfigPayload,
 ) -> Result<(), ProxyError> {
-    let changed = |cur: &Option<String>, new: &Option<String>| new.is_some() && new != cur;
-    if next.port != current.port
-        || changed(&current.proxy_db, &next.proxy_db)
-        || changed(&current.pricing_db, &next.pricing_db)
-    {
+    if next.port != current.port {
         return Err(ProxyError::BadRequest(
-            "port and database paths are managed by the container and cannot be changed here"
-                .into(),
+            "the port is managed by the container and cannot be changed here".into(),
         ));
     }
     Ok(())
@@ -257,8 +249,8 @@ fn refuse_container_field_changes(
 
 /// Turn `payload` into a `Config`, validate, persist, hot-reload, then install
 /// it in `config`. Callers hold the [`ConfigGate`] for the whole call (and
-/// read `current` under it) so a background token refresh can't interleave
-/// between read and commit.
+/// build `payload` from the config read under it) so a background token
+/// refresh can't interleave between read and commit.
 ///
 /// A reload failure is surfaced to the caller; the persisted config is
 /// already updated but the live provider (and `config`) keep the previous one.
@@ -266,23 +258,12 @@ fn refuse_container_field_changes(
 /// [`ConfigGate`]: crate::application::config_gate::ConfigGate
 async fn commit_gated(
     config: &RwLock<Config>,
-    current: &Config,
     payload: ConfigPayload,
     repo: &dyn ConfigRepository,
     live: &crate::adapters::providers::LiveProvider,
     http: &reqwest::Client,
 ) -> Result<Config, ProxyError> {
-    let proxy_db = payload
-        .proxy_db
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| current.proxy_db.clone());
-    let pricing_db = payload
-        .pricing_db
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| current.pricing_db.clone());
-    let new_cfg = payload_to_config(payload, proxy_db, pricing_db)?;
+    let new_cfg = payload_to_config(payload)?;
     new_cfg
         .validate()
         .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
@@ -389,7 +370,6 @@ impl PatchConfig {
         }
         let new_cfg = commit_gated(
             &self.config,
-            &current_cfg,
             payload,
             self.config_repo.as_ref(),
             &self.live,
@@ -499,12 +479,6 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
         }
         ConfigPatch::Settings(settings) => {
             payload.port = settings.port;
-            if settings.proxy_db.is_some() {
-                payload.proxy_db = settings.proxy_db;
-            }
-            if settings.pricing_db.is_some() {
-                payload.pricing_db = settings.pricing_db;
-            }
             if let Some(affinity) = settings.affinity {
                 payload.affinity = affinity;
             }
@@ -1104,8 +1078,6 @@ fn config_to_payload(c: &Config) -> ConfigPayload {
             num_retries: c.router.num_retries,
             request_timeout_secs: c.router.request_timeout_secs,
         },
-        proxy_db: c.proxy_db.to_str().map(|s| s.to_owned()),
-        pricing_db: c.pricing_db.to_str().map(|s| s.to_owned()),
     }
 }
 
@@ -1260,11 +1232,7 @@ fn payload_to_model(m: ModelEntryPayload) -> Result<ModelEntry, ProxyError> {
     })
 }
 
-fn payload_to_config(
-    p: ConfigPayload,
-    proxy_db: PathBuf,
-    pricing_db: PathBuf,
-) -> Result<Config, ProxyError> {
+fn payload_to_config(p: ConfigPayload) -> Result<Config, ProxyError> {
     let credentials = p
         .credentials
         .into_iter()
@@ -1289,8 +1257,6 @@ fn payload_to_config(
         .collect();
     Ok(Config {
         port: p.port,
-        proxy_db,
-        pricing_db,
         credentials,
         models,
         affinity: AffinityConfig {
@@ -1584,7 +1550,6 @@ mod tests {
     use crate::domain::account_usage::{AccountUsageStatus, UsageWindow};
     use crate::domain::{DailyTotal, ModelTotal, RequestRow, UsageSummary};
     use std::collections::{BTreeMap, HashMap};
-    use std::path::PathBuf;
 
     fn empty_stub_read() -> Arc<StubRead> {
         Arc::new(StubRead {
@@ -1677,8 +1642,6 @@ mod tests {
     async fn get_status_aggregates_counts() {
         let cfg = Arc::new(RwLock::new(Config {
             port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
             credentials: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
@@ -1698,8 +1661,6 @@ mod tests {
     async fn status_reports_container_flag() {
         let cfg = Arc::new(RwLock::new(Config {
             port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
             credentials: vec![],
             affinity: Default::default(),
             quota: Vec::new(),
@@ -1748,8 +1709,6 @@ mod tests {
     fn cfg_with(credentials: Vec<CredentialConfig>, models: Vec<ModelEntry>) -> Config {
         Config {
             port: 8787,
-            proxy_db: PathBuf::from("/tmp/proxy.db"),
-            pricing_db: PathBuf::from("/tmp/pricing.db"),
             credentials,
             models,
             affinity: AffinityConfig::default(),
@@ -1759,12 +1718,7 @@ mod tests {
     }
 
     fn round_trip(cfg: &Config) -> Config {
-        payload_to_config(
-            config_to_payload(cfg),
-            cfg.proxy_db.clone(),
-            cfg.pricing_db.clone(),
-        )
-        .unwrap()
+        payload_to_config(config_to_payload(cfg)).unwrap()
     }
 
     #[test]
@@ -1842,7 +1796,7 @@ mod tests {
             );
             let mut payload = config_to_payload(&cfg);
             payload.models[0].targets[0].thinking_level = value;
-            let restored = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap();
+            let restored = payload_to_config(payload).unwrap();
             assert_eq!(
                 restored.models[0].targets[0].thinking_level,
                 crate::config::ThinkingLevel::Unset
@@ -1862,12 +1816,12 @@ mod tests {
         );
         let mut payload = config_to_payload(&cfg);
         payload.models[0].targets[0].format = Some("grpc".into());
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(err.to_string().contains("grpc"), "{err}");
 
         let mut payload = config_to_payload(&cfg);
         payload.models[0].targets[0].thinking_level = Some("galaxy-brain".into());
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(err.to_string().contains("galaxy-brain"), "{err}");
     }
 
@@ -1902,7 +1856,7 @@ mod tests {
         );
         let mut payload = config_to_payload(&cfg);
         payload.credentials[0].thinking_mode = Some("garbage".into());
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(err.to_string().contains("invalid thinking_mode"));
     }
 
@@ -1933,7 +1887,7 @@ mod tests {
         );
         let mut payload = config_to_payload(&cfg);
         payload.credentials[0].kind = "bogus".into();
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(format!("{err}").contains("bogus"));
     }
 
@@ -1993,7 +1947,7 @@ mod tests {
         let mut payload = config_to_payload(&cfg);
         payload.credentials[0].mode = None;
         payload.credentials[0].enabled = false;
-        let restored = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap();
+        let restored = payload_to_config(payload).unwrap();
         assert_eq!(restored.credentials[0].mode, ProviderMode::Disabled);
     }
 
@@ -2009,7 +1963,7 @@ mod tests {
         );
         let mut payload = config_to_payload(&cfg);
         payload.credentials[0].mode = Some("paused".into());
-        let err = payload_to_config(payload, PathBuf::new(), PathBuf::new()).unwrap_err();
+        let err = payload_to_config(payload).unwrap_err();
         assert!(format!("{err:?}").contains("paused"), "{err:?}");
     }
 
@@ -2081,8 +2035,6 @@ mod tests {
             &mut payload,
             ConfigPatch::Settings(SettingsPayload {
                 port: 9,
-                proxy_db: None,
-                pricing_db: None,
                 affinity: None,
                 router: Some(RouterSettingsPayload {
                     num_retries: 4,
@@ -2250,8 +2202,6 @@ mod tests {
         fn patch_fixture() -> (Arc<RwLock<Config>>, Arc<CountingRepo>, PatchConfig) {
             let cfg = Config {
                 port: 8787,
-                proxy_db: PathBuf::from("/tmp/proxy.db"),
-                pricing_db: PathBuf::from("/tmp/pricing.db"),
                 credentials: vec![
                     patch_credential(
                         "a",
@@ -2358,8 +2308,6 @@ mod tests {
             let settings = |port: u16, retries: u32| {
                 ConfigPatch::Settings(SettingsPayload {
                     port,
-                    proxy_db: None,
-                    pricing_db: None,
                     affinity: None,
                     router: Some(RouterSettingsPayload {
                         num_retries: retries,
@@ -2579,32 +2527,12 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn settings_patch_overrides_db_paths() {
-            let (config, _repo, uc) = patch_fixture();
-            let out = uc
-                .execute(ConfigPatch::Settings(SettingsPayload {
-                    port: 8787,
-                    proxy_db: Some("/tmp/other-proxy.db".into()),
-                    pricing_db: Some("/tmp/other-pricing.db".into()),
-                    affinity: None,
-                    router: None,
-                }))
-                .await
-                .unwrap();
-            assert_eq!(out.proxy_db.as_deref(), Some("/tmp/other-proxy.db"));
-            let cfg = config.read().unwrap();
-            assert_eq!(cfg.pricing_db, PathBuf::from("/tmp/other-pricing.db"));
-        }
-
-        #[tokio::test]
-        async fn container_managed_settings_refuse_port_and_db_changes() {
+        async fn container_managed_settings_refuse_port_changes() {
             let (config, repo, uc) = patch_fixture();
             let uc = uc.container_managed(true);
-            let settings = |port: u16, proxy_db: Option<&str>| {
+            let settings = |port: u16| {
                 ConfigPatch::Settings(SettingsPayload {
                     port,
-                    proxy_db: proxy_db.map(Into::into),
-                    pricing_db: None,
                     affinity: Some(AffinityPayload {
                         enabled: false,
                         headers: vec![],
@@ -2612,16 +2540,12 @@ mod tests {
                     router: None,
                 })
             };
-            for patch in [settings(9999, None), settings(8787, Some("/elsewhere.db"))] {
-                let msg = bad_request(uc.execute(patch).await.unwrap_err());
-                assert!(msg.contains("managed by the container"), "got: {msg}");
-            }
+            let msg = bad_request(uc.execute(settings(9999)).await.unwrap_err());
+            assert!(msg.contains("managed by the container"), "got: {msg}");
             assert_eq!(repo.save_count(), 0);
 
-            // Unchanged values (what the locked web form sends) still save.
-            uc.execute(settings(8787, Some("/tmp/proxy.db")))
-                .await
-                .unwrap();
+            // An unchanged port (what the locked web form sends) still saves.
+            uc.execute(settings(8787)).await.unwrap();
             assert!(!config.read().unwrap().affinity.enabled);
             assert_eq!(repo.save_count(), 1);
         }
@@ -2631,8 +2555,6 @@ mod tests {
             let (config, _repo, uc) = patch_fixture();
             uc.execute(ConfigPatch::Settings(SettingsPayload {
                 port: 8787,
-                proxy_db: None,
-                pricing_db: None,
                 affinity: Some(AffinityPayload {
                     enabled: false,
                     headers: vec!["x-session-id".into()],
@@ -2650,8 +2572,6 @@ mod tests {
 
             uc.execute(ConfigPatch::Settings(SettingsPayload {
                 port: 8787,
-                proxy_db: None,
-                pricing_db: None,
                 affinity: None,
                 router: None,
             }))
@@ -2670,8 +2590,6 @@ mod tests {
             let err = uc
                 .execute(ConfigPatch::Settings(SettingsPayload {
                     port: 8787,
-                    proxy_db: None,
-                    pricing_db: None,
                     affinity: None,
                     router: Some(RouterSettingsPayload {
                         num_retries: 9,

@@ -187,8 +187,6 @@ mod tests {
                 headers: vec![],
             },
             router: RouterSettingsPayload::default(),
-            proxy_db: None,
-            pricing_db: None,
         }
     }
 

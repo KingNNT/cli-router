@@ -90,14 +90,11 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         UpdateConfig,
     };
     use hub::config::Config;
-    use std::path::PathBuf;
     use std::sync::RwLock;
 
     let read: Arc<dyn RequestLogReadPort> = repo;
     let cfg = Arc::new(RwLock::new(Config {
         port: 0,
-        proxy_db: PathBuf::new(),
-        pricing_db: PathBuf::new(),
         credentials: vec![],
         affinity: Default::default(),
         quota: Vec::new(),
@@ -433,8 +430,6 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
 
     let cfg = Config {
         port: 0,
-        proxy_db: std::path::PathBuf::new(),
-        pricing_db: std::path::PathBuf::new(),
         credentials: vec![CredentialConfig {
             name: "anthropic".into(),
             kind: ProviderKind::Anthropic,

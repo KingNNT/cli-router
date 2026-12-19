@@ -110,7 +110,8 @@ export HOST_UID HOST_GID
 # --- helpers ------------------------------------------------------
 reset_env() {
     unset TZ TZ_READLINK_TARGET DOCKER_STACK_UP SERVICE_UNIT_STATE PORT_IN_USE \
-          HOST_MACHINE_CADDY_PORT HOST_MACHINE_PROD_CADDY_PORT HOST_MACHINE_POSTGRES_PORT 2>/dev/null || true
+          HOST_MACHINE_CADDY_PORT HOST_MACHINE_PROD_CADDY_PORT HOST_MACHINE_POSTGRES_PORT \
+          HOST_MACHINE_PROD_POSTGRES_PORT 2>/dev/null || true
     : > "$SHIM_LOG"
     rm -rf "$HOME/.local/share/cli-router"
 }
@@ -163,7 +164,7 @@ reset_env
 HOST_MACHINE_PROD_CADDY_PORT=8787
 HOST_MACHINE_POSTGRES_PORT=5433
 compose_files prod > "$TMP/out"
-assert "compose_files prod skips port files of services the prod stack lacks" \
+assert "compose_files prod ignores the dev postgres port (prod postgres is unpublished)" \
     "$(cat "$TMP/out")" \
     "docker-compose.yml:.docker/compose/ports/caddy.yml"
 

@@ -166,7 +166,6 @@ impl ConfigRepository for PgConfigRepository {
             credentials,
             models,
             quota,
-            ..defaults
         })
     }
 

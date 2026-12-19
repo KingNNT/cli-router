@@ -1,11 +1,9 @@
 //! Non-blocking `RequestLogPort` that moves all request-log writes off the
 //! request hot path.
 //!
-//! The previous design called `rusqlite` directly inside the async request
-//! handler behind a shared `Mutex<Connection>` — so every request serialized
-//! on one lock and paid an `INSERT`/`UPDATE` *before* the upstream call could
-//! even start (`insert_started`) and again on completion. Under concurrency
-//! that lock is the proxy's single biggest serialization point.
+//! Writing to the database inside the request handler would make every
+//! request pay an `INSERT`/`UPDATE` *before* the upstream call could even
+//! start (`insert_started`) and again on completion.
 //!
 //! `AsyncRequestLog` replaces that with a bounded channel: the hot-path
 //! methods only `try_send` a command (no lock, no DB I/O) and a single drain

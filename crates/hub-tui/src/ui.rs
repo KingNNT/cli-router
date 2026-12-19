@@ -799,8 +799,6 @@ fn draw_settings_content(f: &mut Frame, area: Rect, state: &AppState) {
     } else {
         "disabled"
     };
-    let proxy_db_str = cfg.proxy_db.as_deref().unwrap_or("default");
-    let pricing_db_str = cfg.pricing_db.as_deref().unwrap_or("default");
     let headers_str = if cfg.affinity.headers.is_empty() {
         "—".to_string()
     } else {
@@ -818,20 +816,6 @@ fn draw_settings_content(f: &mut Frame, area: Rect, state: &AppState) {
                 Style::default().add_modifier(Modifier::BOLD),
             ),
             Span::raw(cfg.port.to_string()),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  Proxy DB:   ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(proxy_db_str),
-        ]),
-        Line::from(vec![
-            Span::styled(
-                "  Pricing DB: ",
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(pricing_db_str),
         ]),
         Line::from(""),
         Line::from(Span::styled(
@@ -1679,8 +1663,6 @@ mod tests {
                 headers: vec!["x-session-id".into(), "anthropic-conversation-id".into()],
             },
             router: RouterSettingsPayload::default(),
-            proxy_db: None,
-            pricing_db: None,
         }
     }
 
@@ -1913,8 +1895,6 @@ mod tests {
     #[test]
     fn config_settings_renders_grouped_runtime_and_affinity_sections() {
         let mut config = empty_config();
-        config.proxy_db = None;
-        config.pricing_db = Some("/tmp/pricing.db".into());
         config.affinity.headers = vec![];
         let mut state = config_state(config);
         state.config_section = ConfigSection::Settings;
@@ -1923,8 +1903,11 @@ mod tests {
 
         assert!(rendered.contains("Runtime"));
         assert!(rendered.contains("Port:"));
-        assert!(rendered.contains("Proxy DB:"));
-        assert!(rendered.contains("Pricing DB:"));
+        assert!(
+            !rendered.contains("Proxy DB"),
+            "DB paths live on the server now"
+        );
+        assert!(!rendered.contains("Pricing DB"));
         assert!(rendered.contains("Affinity"));
         assert!(rendered.contains("Status:"));
         assert!(rendered.contains("[e] Toggle"));

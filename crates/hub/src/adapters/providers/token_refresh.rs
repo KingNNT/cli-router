@@ -400,8 +400,6 @@ mod tests {
     fn cfg_with_auth(auth: AuthConfig) -> crate::config::Config {
         crate::config::Config {
             port: 8787,
-            proxy_db: std::path::PathBuf::from("/tmp/proxy.db"),
-            pricing_db: std::path::PathBuf::from("/tmp/pricing.db"),
             credentials: vec![crate::config::CredentialConfig {
                 name: "p".into(),
                 kind: crate::config::ProviderKind::Anthropic,

@@ -101,8 +101,6 @@ fn config(
 ) -> Config {
     let cfg = Config {
         port: 0,
-        proxy_db: std::path::PathBuf::new(),
-        pricing_db: std::path::PathBuf::new(),
         credentials,
         models: exact.into_iter().chain(wildcards).collect(),
         affinity: hub::config::AffinityConfig {

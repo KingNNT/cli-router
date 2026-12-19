@@ -14,7 +14,6 @@ use hub::config::Config;
 use hub::frameworks::{AdminState, build_router};
 use shared::adapters::clock::SystemClock;
 use shared::application::ports::{Clock, PricingRepository};
-use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct NullPricing;
@@ -54,8 +53,6 @@ async fn start() -> std::net::SocketAddr {
     let read: Arc<dyn RequestLogReadPort> = repo.clone();
     let cfg = Arc::new(RwLock::new(Config {
         port: 0,
-        proxy_db: PathBuf::new(),
-        pricing_db: PathBuf::new(),
         credentials: vec![],
         affinity: Default::default(),
         quota: Vec::new(),

@@ -1,14 +1,18 @@
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::oauth::muse::{MuseEndpoints, MuseSessionStore};
 use hub::adapters::oauth::openai::OAuthSessionStore as OpenAiOAuthSessionStore;
+use hub::adapters::pricing::{PricingSnapshot, PricingStore, run_pricing_sync};
 use hub::adapters::providers::{LiveProvider, build_from_config};
 use hub::adapters::quota::InMemoryQuota;
-use hub::adapters::storage::db_config::DbConfigRepository;
-use hub::adapters::storage::{AsyncRequestLog, SqliteRequestLogRepository, ensure_current};
+use hub::adapters::storage::AsyncRequestLog;
+use hub::adapters::storage::pg::{
+    self, config::PgConfigRepository, pricing::PgPricingStore, request_log::PgRequestLog,
+};
+use hub::adapters::storage::secrets::SecretBox;
 use hub::application::ports::{
     ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort, RequestLogWriter,
 };
@@ -19,35 +23,30 @@ use hub::application::use_cases::{
 };
 use hub::frameworks::AdminState;
 use hub::frameworks::listen::{resolve_listen_addr, running_in_container};
-use rusqlite::Connection;
 use shared::adapters::clock::SystemClock;
 use shared::adapters::gateways::CompositePricingRepository;
-use shared::adapters::gateways::sqlite::{SqlitePricingRepository, open_readonly};
-use shared::application::ports::{Clock, PricingRepository};
+use shared::adapters::gateways::http::LiteLlmPricingSource;
+use shared::application::ports::{Clock, PricingRepository, PricingSource};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "llm-hub", about = "llm-hub server")]
-struct Args {
-    /// Path to the SQLite database file
-    #[arg(long, default_value_t = default_db_path())]
-    db: String,
-}
+#[command(
+    name = "llm-hub",
+    about = "llm-hub server",
+    long_about = "llm-hub server. Needs DATABASE_URL (Postgres) and LLM_HUB_MASTER_KEY \
+                  (base64 of 32 bytes; generate with `openssl rand -base64 32`)."
+)]
+struct Args {}
 
-fn default_db_path() -> String {
-    std::env::var_os("HOME")
-        .map(|h| {
-            std::path::PathBuf::from(h)
-                .join(".local/share/cli-router/proxy.db")
-                .display()
-                .to_string()
-        })
-        .unwrap_or_else(|| "/tmp/cli-router/proxy.db".to_string())
+/// Print `msg` and exit 1: startup failures the operator must fix.
+fn fail(msg: impl std::fmt::Display) -> ! {
+    eprintln!("error: {msg}");
+    std::process::exit(1)
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
+    let _args = Args::parse();
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -61,38 +60,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let managed_by_container =
         running_in_container(std::env::var("CLI_ROUTER_CONTAINER").ok().as_deref());
 
-    // Open DB, run migrations
-    let db_path = std::path::PathBuf::from(&args.db);
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let proxy_conn = Connection::open(&db_path)?;
-    ensure_current(&proxy_conn)?;
+    let secrets = Arc::new(SecretBox::from_env().unwrap_or_else(|e| fail(e)));
+    let database_url = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| fail("DATABASE_URL is not set (postgres://user:password@host/db)"));
+    let pool = pg::connect(&database_url)
+        .await
+        .unwrap_or_else(|e| fail(format!("cannot connect to Postgres: {e}")));
+    pg::migrate(&pool)
+        .await
+        .unwrap_or_else(|e| fail(format!("database migration failed: {e}")));
 
-    // Config repository — DB is the single source of truth
+    // Config repository — the database is the single source of truth.
     let config_repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(proxy_conn, args.db));
+        Arc::new(PgConfigRepository::new(pool.clone(), secrets));
+    let cfg = config_repo
+        .load()
+        .await
+        .unwrap_or_else(|e| fail(format!("cannot load config: {e}")));
+    tracing::info!(?cfg, "starting llm-hub (config from DB)");
 
-    let cfg = config_repo.load().await?;
-    tracing::info!(?cfg, "starting proxy (config from DB)");
-
-    let proxy_conn = Arc::new(Mutex::new(Connection::open(&db_path)?));
-
-    let local_user_id: i64 = {
-        let c = proxy_conn.lock().unwrap();
-        c.query_row(
-            "SELECT id FROM users WHERE external_id = 'local'",
-            [],
-            |r| r.get(0),
-        )?
-    };
-
-    let request_repo = Arc::new(SqliteRequestLogRepository::new(proxy_conn));
+    let request_store = Arc::new(PgRequestLog::new(pool.clone(), pg::configured_time_zone()));
     // Hot-path writes go through a bounded queue drained by a single background
-    // task, so request handlers never wait on storage. Reads and the stale-row
-    // sweeper use the writer directly (off the request path). 16k is generous
-    // headroom; a full queue drops log events rather than slowing requests.
-    let request_writer: Arc<dyn RequestLogWriter> = request_repo.clone();
+    // task, so request handlers never wait on the database. Reads and the
+    // stale-row sweeper use the store directly (off the request path). 16k is
+    // generous headroom; a full queue drops log events rather than slowing
+    // requests.
+    let request_writer: Arc<dyn RequestLogWriter> = request_store.clone();
     let request_log: Arc<dyn RequestLogPort> =
         Arc::new(AsyncRequestLog::spawn(request_writer.clone(), 16_384));
     // Metrics see every request on its way into the log queue.
@@ -100,26 +95,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request_log: Arc<dyn RequestLogPort> = Arc::new(
         hub::adapters::metrics::MetricsRequestLog::new(request_log, metrics.clone()),
     );
-    let request_read: Arc<dyn RequestLogReadPort> = request_repo;
+    let request_read: Arc<dyn RequestLogReadPort> = request_store;
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
 
-    let pricing: Arc<dyn PricingRepository> = if cfg.pricing_db.exists() {
-        let pc = open_readonly(&cfg.pricing_db)?;
-        let sqlite = SqlitePricingRepository::new(Arc::new(Mutex::new(pc)))?;
-        let const_pricing = shared::domain::services::aliases::canonical_pricing(clock.today());
-        Arc::new(CompositePricingRepository::new(
-            const_pricing,
-            Arc::new(sqlite),
-        ))
-    } else {
-        tracing::warn!(path = %cfg.pricing_db.display(), "pricing.db missing — costs will be NULL");
-        let const_pricing = shared::domain::services::aliases::canonical_pricing(clock.today());
-        Arc::new(CompositePricingRepository::new(
-            const_pricing,
-            Arc::new(NullPricing),
-        ))
-    };
+    // Pricing: served from memory, refreshed from LiteLLM into Postgres.
+    let pricing_store = Arc::new(PgPricingStore::new(pool.clone()));
+    let pricing_snapshot = Arc::new(PricingSnapshot::new(
+        pricing_store.load_all().await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "cannot load pricing — costs stay NULL until a sync");
+            Vec::new()
+        }),
+    ));
+    spawn_pricing_sync(pricing_store, pricing_snapshot.clone(), clock.clone());
+    let pricing: Arc<dyn PricingRepository> = Arc::new(CompositePricingRepository::new(
+        shared::domain::services::aliases::canonical_pricing(clock.today()),
+        pricing_snapshot,
+    ));
 
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
@@ -192,8 +184,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         request_log,
         pricing,
         clock,
-        // Interim: the SQLite log still requires a user; phase-2 Task 7 passes None.
-        Some(local_user_id),
+        // Requests are not tied to a user until auth lands (phase 3).
+        None,
         quota_port.clone(),
     ));
 
@@ -331,35 +323,32 @@ fn now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Placeholder pricing repo when pricing.db is missing — always empty.
-struct NullPricing;
-impl PricingRepository for NullPricing {
-    fn upsert_many(
-        &self,
-        _rows: &[shared::domain::entities::ModelPricing],
-    ) -> Result<usize, shared::application::errors::ApplicationError> {
-        Ok(0)
-    }
-    fn find_many(
-        &self,
-        _keys: &[String],
-    ) -> Result<
-        std::collections::HashMap<String, shared::domain::entities::ModelPricing>,
-        shared::application::errors::ApplicationError,
-    > {
-        Ok(std::collections::HashMap::new())
-    }
-    fn list(
-        &self,
-    ) -> Result<
-        Vec<shared::domain::entities::ModelPricing>,
-        shared::application::errors::ApplicationError,
-    > {
-        Ok(Vec::new())
-    }
-    fn last_sync(
-        &self,
-    ) -> Result<Option<chrono::NaiveDate>, shared::application::errors::ApplicationError> {
-        Ok(None)
-    }
+/// Sync pricing now when it was last synced before today (or never), then
+/// every 24 hours. A failed sync is logged and keeps the current prices.
+fn spawn_pricing_sync(
+    store: Arc<PgPricingStore>,
+    snapshot: Arc<PricingSnapshot>,
+    clock: Arc<dyn Clock>,
+) {
+    let source: Arc<dyn PricingSource> = Arc::new(LiteLlmPricingSource::new(clock.clone()));
+    tokio::spawn(async move {
+        let stale = match store.last_sync().await {
+            Ok(last) => last.is_none_or(|d| d < clock.today()),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read pricing sync date");
+                true
+            }
+        };
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+        if !stale {
+            tick.tick().await; // first tick is immediate; skip it
+        }
+        loop {
+            tick.tick().await;
+            match run_pricing_sync(source.clone(), store.clone(), snapshot.clone()).await {
+                Ok(n) => tracing::info!(rows = n, "pricing synced from LiteLLM"),
+                Err(e) => tracing::warn!(error = %e, "pricing sync failed; keeping old prices"),
+            }
+        }
+    });
 }

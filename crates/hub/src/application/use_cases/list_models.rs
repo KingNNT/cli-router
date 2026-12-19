@@ -56,8 +56,6 @@ mod tests {
     fn list(models: Vec<crate::config::ModelEntry>) -> Vec<ModelEntry> {
         let cfg = Config {
             port: 0,
-            proxy_db: Default::default(),
-            pricing_db: Default::default(),
             credentials: vec![],
             affinity: Default::default(),
             quota: vec![],

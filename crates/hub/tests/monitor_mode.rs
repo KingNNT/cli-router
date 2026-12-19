@@ -66,8 +66,6 @@ fn model(name: &str, credentials: &[&str]) -> ModelEntry {
 fn config(credentials: Vec<CredentialConfig>, models: Vec<ModelEntry>) -> Config {
     Config {
         port: 0,
-        proxy_db: std::path::PathBuf::new(),
-        pricing_db: std::path::PathBuf::new(),
         credentials,
         models,
         affinity: Default::default(),

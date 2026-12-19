@@ -67,14 +67,11 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         UpdateConfig,
     };
     use hub::config::Config;
-    use std::path::PathBuf;
     use std::sync::RwLock;
 
     let read: Arc<dyn RequestLogReadPort> = repo;
     let cfg = Arc::new(RwLock::new(Config {
         port: 0,
-        proxy_db: PathBuf::new(),
-        pricing_db: PathBuf::new(),
         credentials: vec![],
         affinity: Default::default(),
         quota: Vec::new(),

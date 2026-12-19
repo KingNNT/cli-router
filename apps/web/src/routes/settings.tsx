@@ -16,8 +16,6 @@ import { Field, SwitchField } from "./accounts/fields";
 
 type Draft = {
   port: string;
-  proxyDb: string;
-  pricingDb: string;
   affinityEnabled: boolean;
   /** One header per line. */
   affinityHeaders: string;
@@ -28,8 +26,6 @@ type Draft = {
 
 const toDraft = (c: components["schemas"]["ConfigPayload"]): Draft => ({
   port: String(c.port),
-  proxyDb: c.proxy_db ?? "",
-  pricingDb: c.pricing_db ?? "",
   affinityEnabled: c.affinity?.enabled ?? false,
   affinityHeaders: (c.affinity?.headers ?? []).join("\n"),
   retries: String(c.router?.num_retries ?? 0),
@@ -57,11 +53,8 @@ function timeoutError(value: string) {
     : `Timeout must be 1 to ${MAX_TIMEOUT_SECS} seconds`;
 }
 
-/** An empty path is left out, which tells the daemon to keep its current value. */
 const toPayload = (d: Draft): components["schemas"]["SettingsPayload"] => ({
   port: Number(d.port),
-  proxy_db: d.proxyDb.trim() || undefined,
-  pricing_db: d.pricingDb.trim() || undefined,
   affinity: {
     enabled: d.affinityEnabled,
     headers: d.affinityHeaders
@@ -76,18 +69,13 @@ const toPayload = (d: Draft): components["schemas"]["SettingsPayload"] => ({
   },
 });
 
-/** Settings the daemon reads only at startup, as changed by this save. */
-type Restart = { port: number | null; paths: string[] };
+/** The port the daemon listens on after a restart, when this save changed it. */
+type Restart = { port: number };
 
 function pendingRestart(server: Draft, draft: Draft): Restart | null {
-  const port = draft.port.trim() !== server.port ? Number(draft.port) : null;
-  const pathChanged = (next: string, current: string) =>
-    next.trim() !== "" && next.trim() !== current;
-  const paths = [
-    pathChanged(draft.proxyDb, server.proxyDb) && "proxy database path",
-    pathChanged(draft.pricingDb, server.pricingDb) && "pricing database path",
-  ].filter((p): p is string => Boolean(p));
-  return port === null && paths.length === 0 ? null : { port, paths };
+  return draft.port.trim() !== server.port
+    ? { port: Number(draft.port) }
+    : null;
 }
 
 function portError(port: string) {
@@ -116,16 +104,9 @@ export function SettingsScreen() {
 
   const save = () => {
     if (!draft || !server) return;
-    // Port and database paths are fixed by the Docker setup: send the server's
-    // values and take only affinity and router from the draft.
-    const sent: Draft = managed
-      ? {
-          ...draft,
-          port: server.port,
-          proxyDb: server.proxyDb,
-          pricingDb: server.pricingDb,
-        }
-      : draft;
+    // The port is fixed by the Docker setup: send the server's value and take
+    // only affinity and router from the draft.
+    const sent: Draft = managed ? { ...draft, port: server.port } : draft;
     revealErrors();
     if (
       portError(sent.port) ||
@@ -157,7 +138,7 @@ export function SettingsScreen() {
       <UnsavedGuard dirty={dirty} />
       <PageHeader
         title="Settings"
-        description="Where the proxy listens, which database files it uses, and how it retries upstream calls and keeps conversations on one credential. Port and database changes need a restart."
+        description="Where the proxy listens, how it retries upstream calls, and how it keeps conversations on one credential. A port change needs a restart."
       />
 
       {config.error && (
@@ -168,19 +149,10 @@ export function SettingsScreen() {
         <Alert>
           <AlertTitle>Restart required</AlertTitle>
           <AlertDescription>
-            {restart.port !== null && (
-              <p>
-                The proxy keeps listening on its current port until it is
-                restarted. After a restart it will listen on {restart.port}.
-              </p>
-            )}
-            {restart.paths.length > 0 && (
-              <p>
-                The new {restart.paths.join(" and ")}{" "}
-                {restart.paths.length > 1 ? "take" : "takes"} effect after the
-                proxy is restarted. Until then it keeps using the current files.
-              </p>
-            )}
+            <p>
+              The proxy keeps listening on its current port until it is
+              restarted. After a restart it will listen on {restart.port}.
+            </p>
           </AlertDescription>
         </Alert>
       )}
@@ -190,9 +162,7 @@ export function SettingsScreen() {
         <SectionCard
           title="Daemon"
           description={
-            managed
-              ? "Port and database paths are managed by the Docker setup."
-              : undefined
+            managed ? "The port is managed by the Docker setup." : undefined
           }
         >
           <div className="grid max-w-xl gap-4">
@@ -205,34 +175,6 @@ export function SettingsScreen() {
                   value={draft.port}
                   disabled={managed}
                   onChange={(e) => change({ port: e.target.value })}
-                />
-              )}
-            </Field>
-            <Field
-              label="Proxy database path"
-              hint="Request log. Leave empty to keep the current path."
-            >
-              {(id, describedBy) => (
-                <Input
-                  id={id}
-                  aria-describedby={describedBy}
-                  value={draft.proxyDb}
-                  disabled={managed}
-                  onChange={(e) => change({ proxyDb: e.target.value })}
-                />
-              )}
-            </Field>
-            <Field
-              label="Pricing database path"
-              hint="Leave empty to keep the current path."
-            >
-              {(id, describedBy) => (
-                <Input
-                  id={id}
-                  aria-describedby={describedBy}
-                  value={draft.pricingDb}
-                  disabled={managed}
-                  onChange={(e) => change({ pricingDb: e.target.value })}
                 />
               )}
             </Field>

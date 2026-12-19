@@ -65,8 +65,11 @@ compose_defines_service() {
 compose_files() {
     local mode="${1:-}"
     if [ "$mode" = "prod" ]; then
+        # The prod stack publishes only what its HOST_MACHINE_PROD_* names;
+        # the dev values never leak in. Postgres stays unpublished by default.
         HOST_MACHINE_CADDY_PORT="${HOST_MACHINE_PROD_CADDY_PORT:-}"
-        export HOST_MACHINE_CADDY_PORT
+        HOST_MACHINE_POSTGRES_PORT="${HOST_MACHINE_PROD_POSTGRES_PORT:-}"
+        export HOST_MACHINE_CADDY_PORT HOST_MACHINE_POSTGRES_PORT
     fi
 
     local files="docker-compose.yml"
@@ -81,8 +84,7 @@ compose_files() {
         var="HOST_MACHINE_$(printf '%s' "$svc" | tr '[:lower:]' '[:upper:]')_PORT"
         eval "val=\"\${$var:-}\""
         [ -n "$val" ] && [ "$val" != "false" ] || continue
-        # Only publish a port for a service this stack defines (the dev-only
-        # postgres has no service in the prod stack).
+        # Only publish a port for a service this stack defines.
         if compose_defines_service "$files" "$svc"; then
             files="$files:$f"
         fi

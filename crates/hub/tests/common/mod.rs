@@ -2,7 +2,6 @@
 //! `Config`, with an in-memory request log, served on an ephemeral port.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use hub::adapters::oauth::OAuthSessionStore;
@@ -95,8 +94,6 @@ pub fn passthrough(pattern: &str, credential: &str) -> ModelEntry {
 pub fn config(credentials: Vec<CredentialConfig>, models: Vec<ModelEntry>) -> Config {
     Config {
         port: 0,
-        proxy_db: PathBuf::new(),
-        pricing_db: PathBuf::new(),
         credentials,
         models,
         affinity: hub::config::AffinityConfig {

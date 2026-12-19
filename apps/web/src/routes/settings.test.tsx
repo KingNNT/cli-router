@@ -10,11 +10,7 @@ type Schemas = components["schemas"];
 type ConfigPayload = Schemas["ConfigPayload"];
 type Settings = Schemas["SettingsPayload"];
 
-const current: ConfigPayload = {
-  ...config,
-  proxy_db: "/data/proxy.db",
-  pricing_db: null,
-};
+const current: ConfigPayload = config;
 
 /** The config the daemon returns after applying `body`. */
 function applied(stored: ConfigPayload, body: Settings): ConfigPayload {
@@ -52,14 +48,12 @@ describe("Settings screen", () => {
   it("shows the current settings", async () => {
     setup();
     expect(await screen.findByLabelText("Port")).toHaveValue(8787);
-    expect(screen.getByLabelText("Proxy database path")).toHaveValue(
-      "/data/proxy.db",
-    );
-    expect(screen.getByLabelText("Pricing database path")).toHaveValue("");
+    // Database paths are server deployment settings, not editable here.
+    expect(screen.queryByLabelText(/database path/i)).toBeNull();
     expect(screen.queryByText(/Restart required/)).not.toBeInTheDocument();
   });
 
-  it("shows port and database paths read-only when the proxy runs in a container", async () => {
+  it("shows the port read-only when the proxy runs in a container", async () => {
     const { bodies } = setup(undefined, true);
 
     expect(
@@ -67,8 +61,6 @@ describe("Settings screen", () => {
     ).toBeInTheDocument();
 
     expect(screen.getByLabelText("Port")).toBeDisabled();
-    expect(screen.getByLabelText("Proxy database path")).toBeDisabled();
-    expect(screen.getByLabelText("Pricing database path")).toBeDisabled();
 
     // Nothing was edited, so there is no Save bar and no request is sent.
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
@@ -79,14 +71,12 @@ describe("Settings screen", () => {
     setup();
 
     expect(await screen.findByLabelText("Port")).toBeEnabled();
-    expect(screen.getByLabelText("Proxy database path")).toBeEnabled();
-    expect(screen.getByLabelText("Pricing database path")).toBeEnabled();
     expect(
       screen.queryByText(/managed by the Docker setup/),
     ).not.toBeInTheDocument();
   });
 
-  it("sends the original port and paths when a port edit predates the container-managed status", async () => {
+  it("sends the original port when a port edit predates the container-managed status", async () => {
     let managed = false;
     const user = userEvent.setup();
     const bodies: Settings[] = [];
@@ -119,14 +109,13 @@ describe("Settings screen", () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toEqual({
       port: 8787,
-      proxy_db: "/data/proxy.db",
       affinity: { enabled: true, headers: [] },
       router: { num_retries: 0, request_timeout_secs: null },
     });
     expect(screen.queryByText(/Restart required/)).not.toBeInTheDocument();
   });
 
-  it("saves affinity and retries when container-managed, keeping port and paths", async () => {
+  it("saves affinity and retries when container-managed, keeping the port", async () => {
     const { user, bodies } = setup(undefined, true);
     const retries = await screen.findByLabelText("Retries");
     await screen.findByText(/managed by the Docker setup/);
@@ -141,7 +130,6 @@ describe("Settings screen", () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toEqual({
       port: 8787,
-      proxy_db: "/data/proxy.db",
       affinity: { enabled: true, headers: ["x-session"] },
       router: { num_retries: 2, request_timeout_secs: null },
     });
@@ -177,7 +165,6 @@ describe("Settings screen", () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toEqual({
       port: 8787,
-      proxy_db: "/data/proxy.db",
       affinity: { enabled: false, headers: ["x-session"] },
       router: { num_retries: 3, request_timeout_secs: 60 },
     });
@@ -207,7 +194,6 @@ describe("Settings screen", () => {
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toEqual({
       port: 9000,
-      proxy_db: "/data/proxy.db",
       affinity: { enabled: true, headers: [] },
       router: { num_retries: 0, request_timeout_secs: null },
     });
@@ -215,38 +201,9 @@ describe("Settings screen", () => {
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
   });
 
-  it("shows a restart notice after saving a changed pricing path", async () => {
-    const { user, bodies } = setup();
-    const path = await screen.findByLabelText("Pricing database path");
-    await user.type(path, "/data/pricing.db");
-    await user.click(save());
-    await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0].pricing_db).toBe("/data/pricing.db");
-    expect(await screen.findByText(/Restart required/)).toBeVisible();
-    expect(
-      screen.getByText(/new pricing database path takes effect/),
-    ).toBeVisible();
-    expect(screen.queryByText(/listen on/)).not.toBeInTheDocument();
-  });
-
-  it("shows a restart notice after saving a changed proxy path", async () => {
-    const { user, bodies } = setup();
-    const path = await screen.findByLabelText("Proxy database path");
-    await user.clear(path);
-    await user.type(path, "/data/other.db");
-    await user.click(save());
-    await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0].proxy_db).toBe("/data/other.db");
-    expect(await screen.findByText(/Restart required/)).toBeVisible();
-    expect(
-      screen.getByText(/new proxy database path takes effect/),
-    ).toBeVisible();
-  });
-
   it("shows no restart notice when a save changes nothing that needs one", async () => {
     const { user, bodies } = setup();
-    const path = await screen.findByLabelText("Proxy database path");
-    await user.type(path, " ");
+    await user.type(await screen.findByLabelText("Retries"), "{Backspace}1");
     await user.click(save());
     await waitFor(() => expect(bodies).toHaveLength(1));
     await waitFor(() =>
@@ -331,14 +288,14 @@ describe("Settings screen", () => {
         return json<ConfigPayload>(stored);
       },
     });
-    const path = await screen.findByLabelText("Pricing database path");
-    await user.type(path, "/a");
+    const headers = await screen.findByLabelText("Affinity headers");
+    await user.type(headers, "x-a");
     await user.click(save());
-    await user.type(path, "b");
+    await user.type(headers, "b");
     release();
 
     await waitFor(() => expect(save()).toBeEnabled());
-    expect(screen.getByLabelText("Pricing database path")).toHaveValue("/ab");
+    expect(screen.getByLabelText("Affinity headers")).toHaveValue("x-ab");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
   });
 });

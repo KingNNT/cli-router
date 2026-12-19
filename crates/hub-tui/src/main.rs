@@ -1720,8 +1720,6 @@ mod modal_key_tests {
             quota: Vec::new(),
             affinity: AffinityPayload::default(),
             router: Default::default(),
-            proxy_db: None,
-            pricing_db: None,
         }));
         state
     }
