@@ -5,6 +5,7 @@ pub mod db_config;
 pub mod legacy_migration;
 pub mod pg;
 pub mod schema;
+pub mod secrets;
 pub mod sqlite_request_log;
 
 pub use async_request_log::AsyncRequestLog;
