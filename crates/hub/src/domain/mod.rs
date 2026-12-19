@@ -3,6 +3,7 @@
 
 pub mod account_usage;
 pub mod auth;
+pub mod collected_usage;
 pub mod quota;
 pub mod request_log;
 pub mod usage_record;
