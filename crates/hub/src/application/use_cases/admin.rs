@@ -216,18 +216,22 @@ impl UpdateConfig {
     /// Validate, persist to the config repository, swap in-memory config,
     /// then rebuild the live provider tree so subsequent requests use the new
     /// config without requiring a daemon restart.
-    pub fn execute(&self, payload: ConfigPayload) -> Result<(), ProxyError> {
-        let mut slot = self.config.write().expect("config rwlock poisoned");
+    pub async fn execute(&self, payload: ConfigPayload) -> Result<(), ProxyError> {
+        let _gate = self.live.config_gate().lock().await;
+        let current = self.config.read().expect("config rwlock poisoned").clone();
         if self.container_managed {
-            refuse_container_field_changes(&config_to_payload(&slot), &payload)?;
+            refuse_container_field_changes(&config_to_payload(&current), &payload)?;
         }
-        commit_locked(
-            &mut slot,
+        commit_gated(
+            &self.config,
+            &current,
             payload,
             self.config_repo.as_ref(),
             &self.live,
             &self.http,
         )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -251,46 +255,53 @@ fn refuse_container_field_changes(
     Ok(())
 }
 
-/// Turn `payload` into a `Config`, validate, persist, hot-reload, then swap
-/// it into `slot`. Callers hold the config write lock for the whole call so a
-/// background token refresh can't interleave between read and commit.
+/// Turn `payload` into a `Config`, validate, persist, hot-reload, then install
+/// it in `config`. Callers hold the [`ConfigGate`] for the whole call (and
+/// read `current` under it) so a background token refresh can't interleave
+/// between read and commit.
 ///
 /// A reload failure is surfaced to the caller; the persisted config is
-/// already updated but the live provider (and `slot`) keep the previous one.
-fn commit_locked(
-    slot: &mut Config,
+/// already updated but the live provider (and `config`) keep the previous one.
+///
+/// [`ConfigGate`]: crate::application::config_gate::ConfigGate
+async fn commit_gated(
+    config: &RwLock<Config>,
+    current: &Config,
     payload: ConfigPayload,
     repo: &dyn ConfigRepository,
     live: &crate::adapters::providers::LiveProvider,
     http: &reqwest::Client,
-) -> Result<(), ProxyError> {
+) -> Result<Config, ProxyError> {
     let proxy_db = payload
         .proxy_db
         .as_ref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| slot.proxy_db.clone());
+        .unwrap_or_else(|| current.proxy_db.clone());
     let pricing_db = payload
         .pricing_db
         .as_ref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| slot.pricing_db.clone());
+        .unwrap_or_else(|| current.pricing_db.clone());
     let new_cfg = payload_to_config(payload, proxy_db, pricing_db)?;
     new_cfg
         .validate()
         .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
     repo.save(&new_cfg)
+        .await
         .map_err(|e| ProxyError::BadRequest(format!("{e}")))?;
     live.reload(&new_cfg, http.clone())
         .map_err(|e| ProxyError::BadRequest(format!("provider rebuild: {e}")))?;
-    *slot = new_cfg;
-    Ok(())
+    *config.write().expect("config rwlock poisoned") = new_cfg.clone();
+    Ok(new_cfg)
 }
 
-/// Set `credential`'s auth, persist, and hot-reload — all under one config
-/// write guard so no other writer (background refresh, config patch) can
+/// Set `credential`'s auth, persist, and hot-reload — all under the
+/// [`ConfigGate`] so no other writer (background refresh, config patch) can
 /// interleave. The in-memory auth is updated even if the save or reload then
 /// fails, as before this was serialized.
-fn commit_credential_auth(
+///
+/// [`ConfigGate`]: crate::application::config_gate::ConfigGate
+async fn commit_credential_auth(
     config: &RwLock<Config>,
     repo: &dyn ConfigRepository,
     live: &crate::adapters::providers::LiveProvider,
@@ -298,17 +309,23 @@ fn commit_credential_auth(
     credential: &str,
     auth: AuthConfig,
 ) -> Result<ConfigPayload, String> {
-    let mut cur = config.write().expect("config rwlock poisoned");
-    let prov = cur
-        .credentials
-        .iter_mut()
-        .find(|p| p.name == credential)
-        .ok_or_else(|| format!("credential '{credential}' not in current config"))?;
-    prov.auth = auth;
-    repo.save(&cur).map_err(|e| format!("save config: {e}"))?;
-    live.reload(&cur, http.clone())
+    let _gate = live.config_gate().lock().await;
+    let updated = {
+        let mut cur = config.write().expect("config rwlock poisoned");
+        let prov = cur
+            .credentials
+            .iter_mut()
+            .find(|p| p.name == credential)
+            .ok_or_else(|| format!("credential '{credential}' not in current config"))?;
+        prov.auth = auth;
+        cur.clone()
+    };
+    repo.save(&updated)
+        .await
+        .map_err(|e| format!("save config: {e}"))?;
+    live.reload(&updated, http.clone())
         .map_err(|e| format!("provider rebuild: {e}"))?;
-    Ok(config_to_payload(&cur))
+    Ok(config_to_payload(&updated))
 }
 
 // ---- PatchConfig ----
@@ -361,22 +378,25 @@ impl PatchConfig {
     }
 
     /// Apply `patch` and return the config as it stands after the change.
-    pub fn execute(&self, patch: ConfigPatch) -> Result<ConfigPayload, ProxyError> {
-        let mut slot = self.config.write().expect("config rwlock poisoned");
-        let current = config_to_payload(&slot);
+    pub async fn execute(&self, patch: ConfigPatch) -> Result<ConfigPayload, ProxyError> {
+        let _gate = self.live.config_gate().lock().await;
+        let current_cfg = self.config.read().expect("config rwlock poisoned").clone();
+        let current = config_to_payload(&current_cfg);
         let mut payload = current.clone();
         apply_patch(&mut payload, patch)?;
         if self.container_managed {
             refuse_container_field_changes(&current, &payload)?;
         }
-        commit_locked(
-            &mut slot,
+        let new_cfg = commit_gated(
+            &self.config,
+            &current_cfg,
             payload,
             self.config_repo.as_ref(),
             &self.live,
             &self.http,
-        )?;
-        Ok(config_to_payload(&slot))
+        )
+        .await?;
+        Ok(config_to_payload(&new_cfg))
     }
 }
 
@@ -731,7 +751,9 @@ impl CompleteMuseLogin {
             &self.http,
             &req.credential_name,
             auth,
-        ) {
+        )
+        .await
+        {
             Ok(payload) => hub_api::CompleteOAuthResponse {
                 pending: false,
                 success: true,
@@ -837,7 +859,9 @@ impl CompleteOpenAiOAuth {
             &self.http,
             &req.credential_name,
             auth,
-        ) {
+        )
+        .await
+        {
             Ok(payload) => hub_api::CompleteOAuthResponse {
                 pending: false,
                 success: true,
@@ -933,7 +957,9 @@ impl CompleteAnthropicOAuth {
             &self.http,
             &req.credential_name,
             auth,
-        ) {
+        )
+        .await
+        {
             Ok(payload) => hub_api::CompleteOAuthResponse {
                 pending: false,
                 success: true,
@@ -2184,12 +2210,13 @@ mod tests {
             }
         }
 
+        #[async_trait::async_trait]
         impl ConfigRepository for CountingRepo {
-            fn load(&self) -> Result<Config, crate::config::ConfigError> {
+            async fn load(&self) -> Result<Config, crate::config::ConfigError> {
                 Err(crate::config::ConfigError::Validation("unused".into()))
             }
 
-            fn save(&self, config: &Config) -> Result<(), crate::config::ConfigError> {
+            async fn save(&self, config: &Config) -> Result<(), crate::config::ConfigError> {
                 self.saves.lock().unwrap().push(config.clone());
                 Ok(())
             }
@@ -2281,8 +2308,87 @@ mod tests {
             }
         }
 
-        #[test]
-        fn update_credential_keeps_tokens_refreshed_after_client_read() {
+        /// A repo whose `save` yields for a while, so two unserialized
+        /// writers would both read the old config before either commits.
+        struct SlowRepo {
+            last: std::sync::Mutex<Option<Config>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ConfigRepository for SlowRepo {
+            async fn load(&self) -> Result<Config, crate::config::ConfigError> {
+                Err(crate::config::ConfigError::Validation("unused".into()))
+            }
+
+            async fn save(&self, config: &Config) -> Result<(), crate::config::ConfigError> {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                *self.last.lock().unwrap() = Some(config.clone());
+                Ok(())
+            }
+        }
+
+        #[tokio::test]
+        async fn config_writes_are_serialized() {
+            let (config, _repo, _uc) = patch_fixture();
+            let repo = Arc::new(SlowRepo {
+                last: std::sync::Mutex::new(None),
+            });
+            let http = reqwest::Client::new();
+            let quota: Arc<dyn QuotaPort> = Arc::new(crate::adapters::quota::NoopQuota);
+            let initial = crate::adapters::providers::builder::build_from_config(
+                &config.read().unwrap(),
+                http.clone(),
+                quota.clone(),
+            )
+            .unwrap();
+            let live = Arc::new(crate::adapters::providers::LiveProvider::new(
+                initial, quota,
+            ));
+            let uc = Arc::new(PatchConfig::new(config.clone(), repo.clone(), live, http));
+
+            let settings = |port: u16, retries: u32| {
+                ConfigPatch::Settings(SettingsPayload {
+                    port,
+                    proxy_db: None,
+                    pricing_db: None,
+                    affinity: None,
+                    router: Some(RouterSettingsPayload {
+                        num_retries: retries,
+                        request_timeout_secs: None,
+                    }),
+                })
+            };
+            let quota_patch = ConfigPatch::Quota(QuotaSectionPayload {
+                quota: vec![hub_api::QuotaPayload {
+                    provider: "a".into(),
+                    window: "1h".into(),
+                    max_requests: Some(5),
+                    max_input_tokens: None,
+                    max_output_tokens: None,
+                    warn_pct: 80,
+                }],
+            });
+
+            let (a, b) = tokio::join!(
+                {
+                    let uc = uc.clone();
+                    async move { uc.execute(settings(8787, 3)).await }
+                },
+                {
+                    let uc = uc.clone();
+                    async move { uc.execute(quota_patch).await }
+                }
+            );
+            a.unwrap();
+            b.unwrap();
+
+            let saved = repo.last.lock().unwrap().clone().expect("saved");
+            assert_eq!(saved.router.num_retries, 3, "settings edit lost");
+            assert_eq!(saved.quota.len(), 1, "quota edit lost");
+        }
+
+        #[tokio::test]
+        async fn update_credential_keeps_tokens_refreshed_after_client_read() {
             let (config, repo, uc) = patch_fixture();
             let stale = snapshot(&config);
             config.write().unwrap().credentials[0].auth = AuthConfig::AnthropicOAuth {
@@ -2293,7 +2399,7 @@ mod tests {
             let mut credential = stale.credentials[0].clone();
             credential.max_concurrent = Some(3);
 
-            uc.execute(update("a", credential, true)).unwrap();
+            uc.execute(update("a", credential, true)).await.unwrap();
 
             let cfg = config.read().unwrap();
             match &cfg.credentials[0].auth {
@@ -2304,112 +2410,122 @@ mod tests {
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn update_credential_replaces_auth_when_not_keeping() {
+        #[tokio::test]
+        async fn update_credential_replaces_auth_when_not_keeping() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[0].clone();
             credential.auth = AuthPayload::ApiKey {
                 value: "new".into(),
             };
-            uc.execute(update("a", credential, false)).unwrap();
+            uc.execute(update("a", credential, false)).await.unwrap();
             match &config.read().unwrap().credentials[0].auth {
                 AuthConfig::ApiKey { value } => assert_eq!(value, "new"),
                 other => panic!("unexpected auth {other:?}"),
             }
         }
 
-        #[test]
-        fn update_credential_with_new_auth_type_replaces_even_when_keeping() {
+        #[tokio::test]
+        async fn update_credential_with_new_auth_type_replaces_even_when_keeping() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[0].clone();
             credential.auth = AuthPayload::ApiKey {
                 value: "switched".into(),
             };
-            uc.execute(update("a", credential, true)).unwrap();
+            uc.execute(update("a", credential, true)).await.unwrap();
             match &config.read().unwrap().credentials[0].auth {
                 AuthConfig::ApiKey { value } => assert_eq!(value, "switched"),
                 other => panic!("unexpected auth {other:?}"),
             }
         }
 
-        #[test]
-        fn update_credential_with_new_kind_replaces_even_when_keeping() {
+        #[tokio::test]
+        async fn update_credential_with_new_kind_replaces_even_when_keeping() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[1].clone();
             credential.kind = "zai".into();
             credential.auth = AuthPayload::ApiKey {
                 value: "zai-key".into(),
             };
-            uc.execute(update("b", credential, true)).unwrap();
+            uc.execute(update("b", credential, true)).await.unwrap();
             match &config.read().unwrap().credentials[1].auth {
                 AuthConfig::ApiKey { value } => assert_eq!(value, "zai-key"),
                 other => panic!("unexpected auth {other:?}"),
             }
         }
 
-        #[test]
-        fn create_credential_rejects_duplicate_name() {
+        #[tokio::test]
+        async fn create_credential_rejects_duplicate_name() {
             let (config, repo, uc) = patch_fixture();
             let dup = snapshot(&config).credentials[1].clone();
-            let err = uc.execute(ConfigPatch::CreateCredential(dup)).unwrap_err();
+            let err = uc
+                .execute(ConfigPatch::CreateCredential(dup))
+                .await
+                .unwrap_err();
             assert!(conflict(err).contains("already exists"));
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn create_credential_appends() {
+        #[tokio::test]
+        async fn create_credential_appends() {
             let (config, repo, uc) = patch_fixture();
             let mut fresh = snapshot(&config).credentials[1].clone();
             fresh.name = "c".into();
-            let out = uc.execute(ConfigPatch::CreateCredential(fresh)).unwrap();
+            let out = uc
+                .execute(ConfigPatch::CreateCredential(fresh))
+                .await
+                .unwrap();
             assert_eq!(out.credentials.len(), 3);
             assert_eq!(config.read().unwrap().credentials[2].name, "c");
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn renaming_a_referenced_credential_is_a_conflict() {
+        #[tokio::test]
+        async fn renaming_a_referenced_credential_is_a_conflict() {
             let (config, repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[0].clone();
             credential.name = "renamed".into();
-            let msg = conflict(uc.execute(update("a", credential, true)).unwrap_err());
+            let msg = conflict(uc.execute(update("a", credential, true)).await.unwrap_err());
             assert!(msg.contains("model '*'"), "{msg}");
             assert_eq!(config.read().unwrap().credentials[0].name, "a");
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn renaming_onto_an_existing_name_is_rejected() {
+        #[tokio::test]
+        async fn renaming_onto_an_existing_name_is_rejected() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[1].clone();
             credential.name = "a".into();
-            let err = uc.execute(update("b", credential, true)).unwrap_err();
+            let err = uc.execute(update("b", credential, true)).await.unwrap_err();
             assert!(conflict(err).contains("already exists"));
         }
 
-        #[test]
-        fn renaming_an_unreferenced_credential_succeeds() {
+        #[tokio::test]
+        async fn renaming_an_unreferenced_credential_succeeds() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[1].clone();
             credential.name = "b2".into();
-            uc.execute(update("b", credential, true)).unwrap();
+            uc.execute(update("b", credential, true)).await.unwrap();
             assert_eq!(config.read().unwrap().credentials[1].name, "b2");
         }
 
-        #[test]
-        fn update_unknown_credential_is_rejected() {
+        #[tokio::test]
+        async fn update_unknown_credential_is_rejected() {
             let (config, _repo, uc) = patch_fixture();
             let mut credential = snapshot(&config).credentials[0].clone();
             credential.name = "zzz".into();
-            let err = uc.execute(update("zzz", credential, false)).unwrap_err();
+            let err = uc
+                .execute(update("zzz", credential, false))
+                .await
+                .unwrap_err();
             assert!(bad_request(err).contains("not found"));
         }
 
-        #[test]
-        fn delete_credential_named_by_a_model_is_a_conflict() {
+        #[tokio::test]
+        async fn delete_credential_named_by_a_model_is_a_conflict() {
             let (config, repo, uc) = patch_fixture();
             let msg = conflict(
                 uc.execute(ConfigPatch::DeleteCredential("a".into()))
+                    .await
                     .unwrap_err(),
             );
             assert_eq!(msg, "cannot delete credential 'a': referenced by model '*'");
@@ -2417,8 +2533,8 @@ mod tests {
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn delete_credential_named_by_quota_is_a_conflict() {
+        #[tokio::test]
+        async fn delete_credential_named_by_quota_is_a_conflict() {
             let (config, repo, uc) = patch_fixture();
             config.write().unwrap().quota = vec![crate::config::QuotaRule {
                 provider: "b".into(),
@@ -2430,6 +2546,7 @@ mod tests {
             }];
             let msg = conflict(
                 uc.execute(ConfigPatch::DeleteCredential("b".into()))
+                    .await
                     .unwrap_err(),
             );
             assert_eq!(
@@ -2440,10 +2557,11 @@ mod tests {
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn delete_unreferenced_credential_succeeds() {
+        #[tokio::test]
+        async fn delete_unreferenced_credential_succeeds() {
             let (config, repo, uc) = patch_fixture();
             uc.execute(ConfigPatch::DeleteCredential("b".into()))
+                .await
                 .unwrap();
             let cfg = config.read().unwrap();
             assert_eq!(cfg.credentials.len(), 1);
@@ -2451,8 +2569,8 @@ mod tests {
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn settings_patch_overrides_db_paths() {
+        #[tokio::test]
+        async fn settings_patch_overrides_db_paths() {
             let (config, _repo, uc) = patch_fixture();
             let out = uc
                 .execute(ConfigPatch::Settings(SettingsPayload {
@@ -2462,14 +2580,15 @@ mod tests {
                     affinity: None,
                     router: None,
                 }))
+                .await
                 .unwrap();
             assert_eq!(out.proxy_db.as_deref(), Some("/tmp/other-proxy.db"));
             let cfg = config.read().unwrap();
             assert_eq!(cfg.pricing_db, PathBuf::from("/tmp/other-pricing.db"));
         }
 
-        #[test]
-        fn container_managed_settings_refuse_port_and_db_changes() {
+        #[tokio::test]
+        async fn container_managed_settings_refuse_port_and_db_changes() {
             let (config, repo, uc) = patch_fixture();
             let uc = uc.container_managed(true);
             let settings = |port: u16, proxy_db: Option<&str>| {
@@ -2485,19 +2604,21 @@ mod tests {
                 })
             };
             for patch in [settings(9999, None), settings(8787, Some("/elsewhere.db"))] {
-                let msg = bad_request(uc.execute(patch).unwrap_err());
+                let msg = bad_request(uc.execute(patch).await.unwrap_err());
                 assert!(msg.contains("managed by the container"), "got: {msg}");
             }
             assert_eq!(repo.save_count(), 0);
 
             // Unchanged values (what the locked web form sends) still save.
-            uc.execute(settings(8787, Some("/tmp/proxy.db"))).unwrap();
+            uc.execute(settings(8787, Some("/tmp/proxy.db")))
+                .await
+                .unwrap();
             assert!(!config.read().unwrap().affinity.enabled);
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn settings_patch_sets_router_and_affinity_and_keeps_them_when_absent() {
+        #[tokio::test]
+        async fn settings_patch_sets_router_and_affinity_and_keeps_them_when_absent() {
             let (config, _repo, uc) = patch_fixture();
             uc.execute(ConfigPatch::Settings(SettingsPayload {
                 port: 8787,
@@ -2512,6 +2633,7 @@ mod tests {
                     request_timeout_secs: Some(30),
                 }),
             }))
+            .await
             .unwrap();
             let after = snapshot(&config);
             assert_eq!(after.router.num_retries, 2);
@@ -2524,6 +2646,7 @@ mod tests {
                 affinity: None,
                 router: None,
             }))
+            .await
             .unwrap();
             let again = snapshot(&config);
             assert_eq!(again.router.num_retries, 2, "absent keeps current");
@@ -2532,8 +2655,8 @@ mod tests {
             assert_eq!(again.models, after.models);
         }
 
-        #[test]
-        fn settings_patch_rejects_out_of_range_router_settings() {
+        #[tokio::test]
+        async fn settings_patch_rejects_out_of_range_router_settings() {
             let (_config, repo, uc) = patch_fixture();
             let err = uc
                 .execute(ConfigPatch::Settings(SettingsPayload {
@@ -2546,6 +2669,7 @@ mod tests {
                         request_timeout_secs: None,
                     }),
                 }))
+                .await
                 .unwrap_err();
             assert!(bad_request(err).contains("num_retries"));
             assert_eq!(repo.save_count(), 0);
@@ -2565,13 +2689,14 @@ mod tests {
             }
         }
 
-        #[test]
-        fn models_patch_replaces_the_whole_list() {
+        #[tokio::test]
+        async fn models_patch_replaces_the_whole_list() {
             let (config, repo, uc) = patch_fixture();
             let out = uc
                 .execute(ConfigPatch::Models(ModelsSectionPayload {
                     models: vec![smart("b")],
                 }))
+                .await
                 .unwrap();
             assert_eq!(out.models, vec![smart("b")]);
             let cfg = config.read().unwrap();
@@ -2581,21 +2706,22 @@ mod tests {
             assert_eq!(repo.save_count(), 1);
         }
 
-        #[test]
-        fn models_patch_with_unknown_credential_is_rejected() {
+        #[tokio::test]
+        async fn models_patch_with_unknown_credential_is_rejected() {
             let (config, repo, uc) = patch_fixture();
             let err = uc
                 .execute(ConfigPatch::Models(ModelsSectionPayload {
                     models: vec![smart("ghost")],
                 }))
+                .await
                 .unwrap_err();
             assert!(bad_request(err).contains("unknown credential 'ghost'"));
             assert_eq!(config.read().unwrap().models.len(), 1);
             assert_eq!(repo.save_count(), 0);
         }
 
-        #[test]
-        fn quota_patch_replaces_quota_section() {
+        #[tokio::test]
+        async fn quota_patch_replaces_quota_section() {
             let (config, _repo, uc) = patch_fixture();
             uc.execute(ConfigPatch::Quota(QuotaSectionPayload {
                 quota: vec![QuotaPayload {
@@ -2607,14 +2733,15 @@ mod tests {
                     warn_pct: 80,
                 }],
             }))
+            .await
             .unwrap();
             let cfg = config.read().unwrap();
             assert_eq!(cfg.quota.len(), 1);
             assert_eq!(cfg.quota[0].max_requests, Some(10));
         }
 
-        #[test]
-        fn update_config_still_replaces_whole_config() {
+        #[tokio::test]
+        async fn update_config_still_replaces_whole_config() {
             let (config, repo, _uc) = patch_fixture();
             let http = reqwest::Client::new();
             let quota: Arc<dyn QuotaPort> = Arc::new(crate::adapters::quota::NoopQuota);
@@ -2630,7 +2757,7 @@ mod tests {
             let uc = UpdateConfig::new(config.clone(), repo.clone(), live, http);
             let mut payload = snapshot(&config);
             payload.port = 1234;
-            uc.execute(payload).unwrap();
+            uc.execute(payload).await.unwrap();
             assert_eq!(config.read().unwrap().port, 1234);
             assert_eq!(repo.save_count(), 1);
         }

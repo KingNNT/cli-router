@@ -2,6 +2,7 @@
 //! Imports: domain, std/serde/chrono, the workspace `application` crate's ports
 //! (Clock, PricingRepository).
 
+pub mod config_gate;
 pub mod errors;
 pub mod ports;
 pub mod use_cases;

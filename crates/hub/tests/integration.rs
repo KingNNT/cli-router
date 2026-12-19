@@ -92,7 +92,7 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::
     use hub::adapters::oauth::OAuthSessionStore;
     use hub::adapters::providers::LiveProvider;
     use hub::adapters::providers::upstream::{Quirks, UpstreamProvider};
-    use hub::adapters::storage::db_config::DbConfigRepository;
+    use hub::adapters::storage::memory::InMemoryConfigRepository;
     use hub::application::ports::{ConfigRepository, Provider, RequestLogReadPort};
     use hub::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
@@ -130,10 +130,8 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::
     ));
 
     // In-memory DB for config storage in tests
-    let config_conn = rusqlite::Connection::open_in_memory().unwrap();
-    hub::adapters::storage::ensure_current(&config_conn).unwrap();
     let config_repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
 
     hub::frameworks::AdminState {
         get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg.clone(), false)),
@@ -411,7 +409,7 @@ async fn admin_test_credential_returns_failure_for_unknown_credential() {
 #[tokio::test]
 async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
     use hub::adapters::providers::{LiveProvider, build_from_config};
-    use hub::adapters::storage::db_config::DbConfigRepository;
+    use hub::adapters::storage::memory::InMemoryConfigRepository;
     use hub::application::ports::{ConfigRepository, Provider};
     use hub::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
@@ -522,10 +520,8 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
     let oauth_sessions = Arc::new(hub::adapters::oauth::OAuthSessionStore::new());
 
     // In-memory DB for config storage in tests
-    let config_conn = Connection::open_in_memory().unwrap();
-    ensure_current(&config_conn).unwrap();
     let config_repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
 
     let admin = hub::frameworks::AdminState {
         get_status: Arc::new(GetStatus::new(read.clone(), 0, cfg_lock.clone(), false)),

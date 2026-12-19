@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::providers::upstream::{Quirks, UpstreamProvider};
 use hub::adapters::providers::{AuthHeader, LiveProvider};
-use hub::adapters::storage::db_config::DbConfigRepository;
+use hub::adapters::storage::memory::InMemoryConfigRepository;
 use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
 use hub::application::ports::{ConfigRepository, Provider, RequestLogPort, RequestLogReadPort};
 use hub::application::use_cases::*;
@@ -82,10 +82,8 @@ async fn start() -> std::net::SocketAddr {
         stub,
         Arc::new(hub::adapters::quota::NoopQuota),
     ));
-    let config_conn = rusqlite::Connection::open_in_memory().unwrap();
-    ensure_current(&config_conn).unwrap();
     let repo_cfg: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
     let oauth = Arc::new(OAuthSessionStore::new());
     let openai = || Arc::new(hub::adapters::oauth::openai::OAuthSessionStore::new());
     let muse = || Arc::new(hub::adapters::oauth::muse::MuseSessionStore::new());

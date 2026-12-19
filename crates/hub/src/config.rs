@@ -31,6 +31,22 @@ pub struct Config {
     pub router: RouterSettings,
 }
 
+impl Default for Config {
+    /// The config an empty store loads as (same values as the serde defaults).
+    fn default() -> Self {
+        Self {
+            port: default_port(),
+            proxy_db: default_proxy_db(),
+            pricing_db: default_pricing_db(),
+            credentials: Vec::new(),
+            models: Vec::new(),
+            affinity: AffinityConfig::default(),
+            quota: Vec::new(),
+            router: RouterSettings::default(),
+        }
+    }
+}
+
 /// How the router retries transient failures and bounds upstream calls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterSettings {

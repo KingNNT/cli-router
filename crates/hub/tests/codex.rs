@@ -113,7 +113,7 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteReque
 fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::AdminState {
     use hub::adapters::oauth::OAuthSessionStore;
     use hub::adapters::providers::LiveProvider;
-    use hub::adapters::storage::db_config::DbConfigRepository;
+    use hub::adapters::storage::memory::InMemoryConfigRepository;
     use hub::application::ports::{ConfigRepository, Provider, RequestLogReadPort};
     use hub::application::use_cases::{
         CompleteAnthropicOAuth, CompleteOpenAiOAuth, GetConfig, GetQuotaStatus, GetRecentRequests,
@@ -143,10 +143,8 @@ fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::
         AuthHeader::Passthrough,
     ));
 
-    let config_conn = rusqlite::Connection::open_in_memory().unwrap();
-    hub::adapters::storage::ensure_current(&config_conn).unwrap();
     let config_repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
 
     let live = Arc::new(LiveProvider::new(
         stub_provider,

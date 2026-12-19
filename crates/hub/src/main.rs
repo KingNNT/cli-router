@@ -73,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config_repo: Arc<dyn ConfigRepository> =
         Arc::new(DbConfigRepository::new(proxy_conn, args.db));
 
-    let cfg = config_repo.load()?;
+    let cfg = config_repo.load().await?;
     tracing::info!(?cfg, "starting proxy (config from DB)");
 
     let proxy_conn = Arc::new(Mutex::new(Connection::open(&db_path)?));

@@ -30,8 +30,22 @@ impl DbConfigRepository {
     }
 }
 
+// Interim: the SQLite repository keeps sync inherent methods (used by its
+// own tests) and implements the async port by delegating to them. It is
+// deleted when the server switches to Postgres.
+#[async_trait::async_trait]
 impl ConfigRepository for DbConfigRepository {
-    fn load(&self) -> Result<Config, ConfigError> {
+    async fn load(&self) -> Result<Config, ConfigError> {
+        DbConfigRepository::load(self)
+    }
+
+    async fn save(&self, config: &Config) -> Result<(), ConfigError> {
+        DbConfigRepository::save(self, config)
+    }
+}
+
+impl DbConfigRepository {
+    pub fn load(&self) -> Result<Config, ConfigError> {
         let conn = self
             .conn
             .lock()
@@ -81,7 +95,7 @@ impl ConfigRepository for DbConfigRepository {
         })
     }
 
-    fn save(&self, config: &Config) -> Result<(), ConfigError> {
+    pub fn save(&self, config: &Config) -> Result<(), ConfigError> {
         let conn = self
             .conn
             .lock()

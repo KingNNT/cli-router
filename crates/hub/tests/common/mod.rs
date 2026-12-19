@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::providers::{LiveProvider, build_from_config};
 use hub::adapters::quota::InMemoryQuota;
-use hub::adapters::storage::db_config::DbConfigRepository;
+use hub::adapters::storage::memory::InMemoryConfigRepository;
 use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
 use hub::application::ports::{ConfigRepository, QuotaPort, RequestLogPort, RequestLogReadPort};
 use hub::application::use_cases::*;
@@ -153,10 +153,8 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
     let initial = build_from_config(&cfg, http.clone(), quota.clone()).unwrap();
     let live = Arc::new(LiveProvider::new(initial, quota.clone()));
 
-    let config_conn = rusqlite::Connection::open_in_memory().unwrap();
-    ensure_current(&config_conn).unwrap();
     let repo_cfg: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(config_conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
     let cfg = Arc::new(RwLock::new(cfg));
     let oauth = Arc::new(OAuthSessionStore::new());
     let openai = || Arc::new(hub::adapters::oauth::openai::OAuthSessionStore::new());

@@ -3,6 +3,7 @@
 pub mod async_request_log;
 pub mod db_config;
 pub mod legacy_migration;
+pub mod memory;
 pub mod pg;
 pub mod schema;
 pub mod secrets;

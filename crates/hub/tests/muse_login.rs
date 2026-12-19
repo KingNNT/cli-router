@@ -7,7 +7,7 @@ use hub::adapters::oauth::muse::{MuseEndpoints, MuseSessionStore};
 use hub::adapters::providers::AuthHeader;
 use hub::adapters::providers::LiveProvider;
 use hub::adapters::providers::upstream::{Quirks, UpstreamProvider};
-use hub::adapters::storage::db_config::DbConfigRepository;
+use hub::adapters::storage::memory::InMemoryConfigRepository;
 use hub::application::ports::{ConfigRepository, Provider};
 use hub::application::use_cases::{CompleteMuseLogin, StartMuseLogin};
 use hub::config::{AuthConfig, Config, ProviderKind};
@@ -41,10 +41,8 @@ fn harness(server: &MockServer) -> Harness {
     }))
     .unwrap();
     let config = Arc::new(RwLock::new(config));
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    hub::adapters::storage::ensure_current(&conn).unwrap();
     let repo: Arc<dyn ConfigRepository> =
-        Arc::new(DbConfigRepository::new(conn, ":memory:".to_string()));
+        Arc::new(InMemoryConfigRepository::new(hub::config::Config::default()));
     let http = reqwest::Client::new();
     let stub: Arc<dyn Provider> = Arc::new(UpstreamProvider::new(
         "stub".into(),
@@ -151,7 +149,7 @@ async fn pending_then_approved_stores_minted_key_as_bearer() {
 
     let live_auth = h.config.read().unwrap().credentials[0].auth.clone();
     assert!(matches!(&live_auth, AuthConfig::Bearer { value } if value == KEY));
-    let saved = h.repo.load().unwrap();
+    let saved = h.repo.load().await.unwrap();
     assert_eq!(saved.credentials[0].kind, ProviderKind::Muse);
     assert!(matches!(&saved.credentials[0].auth, AuthConfig::Bearer { value } if value == KEY));
 

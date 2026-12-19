@@ -7,6 +7,7 @@
 //! requests. Writes (`swap`) are rare (admin PUT, OAuth complete) and quick.
 
 use super::builder::{BuildError, build_from_config};
+use crate::application::config_gate::ConfigGate;
 use crate::application::errors::ProxyError;
 use crate::application::ports::{
     FormatSupport, Provider, QuotaPort, UpstreamResponse, UsageParser,
@@ -22,6 +23,9 @@ use std::sync::Arc;
 pub struct LiveProvider {
     inner: RwLock<Arc<dyn Provider>>,
     quota: Arc<dyn QuotaPort>,
+    /// Every config writer reloads this provider, so it carries the gate
+    /// that serializes them.
+    config_gate: ConfigGate,
 }
 
 impl LiveProvider {
@@ -29,6 +33,7 @@ impl LiveProvider {
         Self {
             inner: RwLock::new(initial),
             quota,
+            config_gate: ConfigGate::new(),
         }
     }
 
@@ -44,6 +49,11 @@ impl LiveProvider {
         let new = build_from_config(cfg, http, self.quota.clone())?;
         self.swap(new);
         Ok(())
+    }
+
+    /// The gate every config writer holds across read → save → reload.
+    pub fn config_gate(&self) -> &ConfigGate {
+        &self.config_gate
     }
 
     fn current(&self) -> Arc<dyn Provider> {
