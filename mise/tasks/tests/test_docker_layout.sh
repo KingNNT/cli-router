@@ -42,7 +42,7 @@ if [ -f "$COMPOSE" ]; then
     assert "caddy keeps X-Forwarded-For on /auth (login rate limit per client)" "$(awk '/handle \/auth\/\* \{/{f=1} f&&/header_up -X-Forwarded-For/{bad=1} f&&/^\}/{f=0} END{print (bad?"stripped":"kept")}' "$ROOT/.docker/caddy/routes.caddy")$(grep -cF 'handle /auth/* {' "$ROOT/.docker/caddy/routes.caddy")" "kept1"
     assert "hub runner image runs as a non-root user" "$(awk '/AS runner/{f=1} f&&/^USER 10001/{print "yes"}' "$ROOT/crates/hub/Dockerfile")" "yes"
     assert "caddy routes keep flush_interval -1" "$(grep -cF 'flush_interval -1' "$ROOT/.docker/caddy/routes.caddy" 2>/dev/null)" "1"
-    assert "no localhost-only /ui guard" "$(cat "$ROOT"/.docker/caddy/* | grep -cF 'foreign_ui')" "0"
+    assert "no localhost-only /ui guard" "$(grep -rlF 'foreign_ui' "$ROOT/.docker/caddy" | wc -l | tr -d ' ')" "0"
     assert "vps site sets HSTS" "$(grep -cF 'Strict-Transport-Security' "$ROOT/.docker/caddy/Caddyfile.vps" 2>/dev/null)" "1"
     assert "both caddy sites import the shared routes" "$(grep -lF 'import routes.caddy' "$ROOT/.docker/caddy/Caddyfile" "$ROOT/.docker/caddy/Caddyfile.vps" 2>/dev/null | wc -l | tr -d ' ')" "2"
     assert "web runner ships Caddyfile.vps" "$(grep -cF '.docker/caddy/' "$ROOT/apps/web/Dockerfile")" "1"
@@ -91,7 +91,7 @@ fi
 CADDY="$ROOT/.docker/caddy/Caddyfile"
 if [ -f "$CADDY" ]; then
     for needle in 'flush_interval -1' 'auto_https off' 'immutable' 'reverse_proxy proxy:8787'; do
-        assert "caddy config contains '$needle'" "$(cat "$ROOT"/.docker/caddy/* | grep -qF "$needle" && echo yes || echo no)" "yes"
+        assert "caddy config contains '$needle'" "$(grep -rqF "$needle" "$ROOT/.docker/caddy" && echo yes || echo no)" "yes"
     done
 else
     assert "Caddyfile exists" "missing" "present"
