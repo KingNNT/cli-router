@@ -2,6 +2,7 @@
 //! Imports: std, serde, chrono only.
 
 pub mod account_usage;
+pub mod auth;
 pub mod quota;
 pub mod request_log;
 pub mod usage_record;
