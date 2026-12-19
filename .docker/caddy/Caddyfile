@@ -1,65 +1,12 @@
+# Local stacks (dev and local prod): plain HTTP on :80 behind a
+# localhost-only published port.
 {
     auto_https off
     admin off
 }
 
-# UI_MODE=static: serve the built SPA from /srv/ui (base/prod).
-# A missing path whose last segment contains a dot returns 404 (not the
-# SPA); every other /ui path falls back to index.html.
-(ui_static) {
-    route {
-        respond @foreign_ui "forbidden host" 403
-        root * /srv
-        header @assets Cache-Control "public, max-age=31536000, immutable"
-        header @not_assets Cache-Control "no-cache"
-        file_server @file
-        try_files {path} /ui/index.html
-        file_server {
-            index index.html
-        }
-    }
-}
-
-# UI_MODE=vite: proxy /ui to the dev Vite server (dev override, Task 5).
-(ui_vite) {
-    route {
-        respond @foreign_ui "forbidden host" 403
-        reverse_proxy web:5173
-    }
-}
+import snippets.caddy
 
 :80 {
-    @assets path /ui/assets/*
-    @not_assets not path /ui/assets/*
-    @file path_regexp ^/ui/.+\.[^/]+$
-    @foreign_ui {
-        path /ui /ui/*
-        not host localhost 127.0.0.1 [::1]
-    }
-
-    redir / /ui/ 302
-    redir /ui /ui/ 308
-
-    handle /ui/* {
-        import ui_{$UI_MODE}
-    }
-
-    # Login rate limiting keys on the client address. Caddy sets
-    # X-Forwarded-For to the address it saw (a client-sent value is
-    # replaced, not trusted), so keep it on these routes; /auth never
-    # forwards headers to an LLM upstream.
-    handle /auth/* {
-        reverse_proxy proxy:8787
-    }
-
-    handle {
-        reverse_proxy proxy:8787 {
-            flush_interval -1
-            # The proxy copies client headers to the LLM upstreams; don't
-            # leak Docker-internal addressing to them.
-            header_up -X-Forwarded-For
-            header_up -X-Forwarded-Host
-            header_up -X-Forwarded-Proto
-        }
-    }
+    import routes.caddy
 }

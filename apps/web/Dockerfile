@@ -32,4 +32,4 @@ RUN bun run build
 FROM caddy:2-alpine AS runner
 
 COPY --from=builder /app/dist /srv/ui
-COPY .docker/caddy/Caddyfile /etc/caddy/Caddyfile
+COPY .docker/caddy/ /etc/caddy/

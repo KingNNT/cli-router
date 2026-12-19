@@ -1,0 +1,20 @@
+# VPS: HTTPS for LLM_HUB_DOMAIN with automatic Let's Encrypt certificates.
+# The domain's DNS record must point straight at the VPS (no CDN proxy:
+# a proxy's origin timeout cuts long streams).
+{
+    email {$LLM_HUB_ACME_EMAIL}
+    admin off
+}
+
+import snippets.caddy
+
+{$LLM_HUB_DOMAIN} {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+        X-Frame-Options DENY
+        -Server
+    }
+    import routes.caddy
+}

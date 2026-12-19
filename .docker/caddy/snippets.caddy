@@ -1,0 +1,22 @@
+# UI_MODE=static: serve the built SPA from /srv/ui (base/prod).
+# A missing path whose last segment contains a dot returns 404 (not the
+# SPA); every other /ui path falls back to index.html.
+(ui_static) {
+    route {
+        root * /srv
+        header @assets Cache-Control "public, max-age=31536000, immutable"
+        header @not_assets Cache-Control "no-cache"
+        file_server @file
+        try_files {path} /ui/index.html
+        file_server {
+            index index.html
+        }
+    }
+}
+
+# UI_MODE=vite: proxy /ui to the dev Vite server (dev override).
+(ui_vite) {
+    route {
+        reverse_proxy web:5173
+    }
+}
