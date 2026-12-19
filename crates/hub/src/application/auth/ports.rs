@@ -2,8 +2,28 @@
 
 use async_trait::async_trait;
 
+use crate::application::auth::PermissionSet;
 use crate::application::errors::ProxyError;
 use crate::domain::auth::{ApiKeyRecord, Role, SessionRecord, SubjectRef, UserRecord};
+
+/// An authenticated caller: a user, and the key they called with if any.
+/// `permissions` are the key's own for key calls, the user's otherwise.
+#[derive(Debug, Clone)]
+pub struct Principal {
+    pub user_id: i64,
+    pub username: String,
+    pub api_key_id: Option<i64>,
+    pub permissions: PermissionSet,
+}
+
+/// Turns a raw credential into a `Principal`, or `Unauthorized`.
+#[async_trait]
+pub trait Authenticator: Send + Sync {
+    /// A virtual key (`sk-hub-…`) from `x-api-key` or a bearer header.
+    async fn by_api_key(&self, raw: Option<&str>) -> Result<Principal, ProxyError>;
+    /// A login session token from the cookie or a bearer header.
+    async fn by_session(&self, token: Option<&str>) -> Result<Principal, ProxyError>;
+}
 
 /// Users, sessions and API keys.
 #[async_trait]
