@@ -148,7 +148,7 @@ mod tests {
             name.to_string(),
             Some("https://example.invalid".to_string()),
             None,
-            AuthHeader::Passthrough,
+            AuthHeader::ApiKey("test-key".into()),
             Quirks::none(),
             reqwest::Client::new(),
         ))

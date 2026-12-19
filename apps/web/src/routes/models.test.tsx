@@ -24,7 +24,7 @@ const disabledCredential: Schemas["CredentialPayload"] = {
   kind: "zai",
   mode: "disabled",
   enabled: false,
-  auth: { type: "passthrough" },
+  auth: { type: "api_key", value: "retired-key" },
 };
 
 const withModel: ConfigPayload = {

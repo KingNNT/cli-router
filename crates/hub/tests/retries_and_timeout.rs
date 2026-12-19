@@ -56,7 +56,9 @@ fn credential(name: &str, server: &MockServer) -> CredentialConfig {
         name: name.into(),
         mode: ProviderMode::Enabled,
         kind: ProviderKind::Anthropic,
-        auth: AuthConfig::Passthrough,
+        auth: AuthConfig::ApiKey {
+            value: "test-key".into(),
+        },
         anthropic_base_url: Some(server.uri()),
         openai_base_url: None,
         format_mode: FormatMode::Both,

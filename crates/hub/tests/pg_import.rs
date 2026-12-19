@@ -83,7 +83,7 @@ async fn imports_config_requests_and_pricing(pool: PgPool) {
     assert_eq!(
         summary,
         ImportSummary {
-            credentials: 3,
+            credentials: 4,
             models: 2,
             quota_rules: 1,
             requests: 3,
@@ -101,7 +101,7 @@ async fn imports_config_requests_and_pricing(pool: PgPool) {
     assert_eq!(config.router.num_retries, 2);
     assert_eq!(config.router.request_timeout_secs, Some(90));
     let names: Vec<&str> = config.credentials.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["zai", "codex", "claude"]);
+    assert_eq!(names, ["zai", "codex", "claude", "legacy"]);
     assert!(matches!(
         &config.credentials[0].auth,
         AuthConfig::ApiKey { value } if value == "sk-zai-secret"
@@ -227,6 +227,29 @@ async fn codex_auto_becomes_openai_oauth(pool: PgPool) {
         .unwrap();
     assert!(matches!(
         &codex.auth,
+        AuthConfig::OpenAiOAuth { access_token, refresh_token, expires_at_ms: 0 }
+            if access_token.is_empty() && refresh_token.is_empty()
+    ));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn passthrough_becomes_openai_oauth(pool: PgPool) {
+    let proxy = proxy_db(18);
+    import_sqlite(&pool, secrets(), proxy.path(), None)
+        .await
+        .unwrap();
+
+    let config = PgConfigRepository::new(pool.clone(), secrets())
+        .load()
+        .await
+        .unwrap();
+    let legacy = config
+        .credentials
+        .iter()
+        .find(|c| c.name == "legacy")
+        .unwrap();
+    assert!(matches!(
+        &legacy.auth,
         AuthConfig::OpenAiOAuth { access_token, refresh_token, expires_at_ms: 0 }
             if access_token.is_empty() && refresh_token.is_empty()
     ));

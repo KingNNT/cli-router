@@ -307,6 +307,91 @@
         }
       }
     },
+    "/admin/keys": {
+      "get": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "list_keys_handler",
+        "responses": {
+          "200": {
+            "description": "The caller's API keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiKeyPayload"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "create_key_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApiKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created; `key` is shown only this once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateApiKeyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No permission or role, unknown name, or past expiry"
+          },
+          "403": {
+            "description": "A permission the caller does not hold"
+          }
+        }
+      }
+    },
+    "/admin/keys/{id}": {
+      "delete": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "revoke_key_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Key id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "404": {
+            "description": "No live key of the caller with this id"
+          }
+        }
+      }
+    },
     "/admin/models": {
       "put": {
         "tags": [
@@ -537,6 +622,26 @@
         }
       }
     },
+    "/admin/permissions": {
+      "get": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "permissions_handler",
+        "responses": {
+          "200": {
+            "description": "The seeded permission catalogue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PermissionCatalogue"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/quota": {
       "put": {
         "tags": [
@@ -625,6 +730,16 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "description": "Only requests made with this API key id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -640,6 +755,124 @@
           },
           "500": {
             "description": "Internal error"
+          }
+        }
+      }
+    },
+    "/admin/roles": {
+      "get": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "list_roles_handler",
+        "responses": {
+          "200": {
+            "description": "Every role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RolePayload"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "create_role_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolePayload"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Name taken"
+          }
+        }
+      }
+    },
+    "/admin/roles/{id}": {
+      "put": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "update_role_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Role id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Permissions replaced"
+          },
+          "409": {
+            "description": "The admin role is fixed"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "delete_role_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Role id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "409": {
+            "description": "The admin role is fixed"
           }
         }
       }
@@ -733,6 +966,16 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "description": "Only requests made with this API key id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -748,6 +991,177 @@
           },
           "500": {
             "description": "Internal error"
+          }
+        }
+      }
+    },
+    "/admin/users": {
+      "get": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "list_users_handler",
+        "responses": {
+          "200": {
+            "description": "Every user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserPayload"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "create_user_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPayload"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Username taken"
+          }
+        }
+      }
+    },
+    "/admin/users/{id}": {
+      "put": {
+        "tags": [
+          "Access"
+        ],
+        "operationId": "update_user_handler",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPayload"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user"
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "login_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; also sets the session cookie",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong username or password"
+          },
+          "429": {
+            "description": "Too many failed attempts for this username or address"
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "logout_handler",
+        "responses": {
+          "204": {
+            "description": "Signed out; the session cookie is cleared"
+          }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "operationId": "me_handler",
+        "responses": {
+          "200": {
+            "description": "The signed-in user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
           }
         }
       }
@@ -1073,22 +1487,70 @@
           }
         }
       },
-      "AuthPayload": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "type"
+      "ApiKeyPayload": {
+        "type": "object",
+        "description": "One virtual API key. The secret itself is never listed.",
+        "required": [
+          "id",
+          "name",
+          "prefix",
+          "created_at_ms",
+          "roles",
+          "permissions"
+        ],
+        "properties": {
+          "created_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_at_ms": {
+            "type": [
+              "integer",
+              "null"
             ],
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": [
-                  "passthrough"
-                ]
-              }
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_used_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           },
+          "prefix": {
+            "type": "string",
+            "description": "First 8 characters after `sk-hub-`, to recognise the key."
+          },
+          "revoked_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AuthPayload": {
+        "oneOf": [
           {
             "type": "object",
             "required": [
@@ -1177,20 +1639,6 @@
                 "type": "string",
                 "enum": [
                   "openai_oauth"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "type"
-            ],
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": [
-                  "codex_auto"
                 ]
               }
             }
@@ -1320,6 +1768,82 @@
           }
         }
       },
+      "CreateApiKeyRequest": {
+        "type": "object",
+        "description": "`POST /admin/keys`",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "expires_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "e.g. `llm.invoke:glm-*`, `usage.ingest`."
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CreateApiKeyResponse": {
+        "type": "object",
+        "description": "`POST /admin/keys` response: `key` is shown only this once.",
+        "required": [
+          "key",
+          "record"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "record": {
+            "$ref": "#/components/schemas/ApiKeyPayload"
+          }
+        }
+      },
+      "CreateUserRequest": {
+        "type": "object",
+        "description": "`POST /admin/users`",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
       "CredentialKindInfo": {
         "type": "object",
         "required": [
@@ -1419,7 +1943,8 @@
         "description": "One upstream account or key.",
         "required": [
           "name",
-          "kind"
+          "kind",
+          "auth"
         ],
         "properties": {
           "anthropic_base_url": {
@@ -1573,6 +2098,63 @@
         "properties": {
           "error": {
             "$ref": "#/components/schemas/ErrorDetail"
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "description": "`POST /auth/login`",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "LoginResponse": {
+        "type": "object",
+        "description": "`POST /auth/login` response. The same token is also set as the\n`llm_hub_session` cookie; clients without cookies (the TUI) send it as\n`Authorization: Bearer`.",
+        "required": [
+          "token",
+          "user"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/MeResponse"
+          }
+        }
+      },
+      "MeResponse": {
+        "type": "object",
+        "description": "`GET /auth/me`, and the user part of a login response.",
+        "required": [
+          "id",
+          "username",
+          "permissions"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective permissions (direct ∪ roles), sorted."
+          },
+          "username": {
+            "type": "string"
           }
         }
       },
@@ -1832,6 +2414,21 @@
           }
         }
       },
+      "PermissionCatalogue": {
+        "type": "object",
+        "description": "`GET /admin/permissions`: the seeded catalogue. `llm.invoke:<glob>`\nnames beyond `llm.invoke:*` are free-form.",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "ProviderAccountUsageDto": {
         "type": "object",
         "required": [
@@ -2049,6 +2646,14 @@
           "status"
         ],
         "properties": {
+          "api_key_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The virtual key the request came with."
+          },
           "cache_creation_tokens": {
             "type": [
               "integer",
@@ -2195,6 +2800,47 @@
             ],
             "items": {},
             "description": "Function tools."
+          }
+        }
+      },
+      "RolePayload": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "permissions"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RoleRequest": {
+        "type": "object",
+        "description": "`POST /admin/roles` and `PUT /admin/roles/{id}` (the name is ignored on\nupdate).",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -2449,6 +3095,42 @@
           }
         }
       },
+      "UpdateUserRequest": {
+        "type": "object",
+        "description": "`PUT /admin/users/{id}` — omitted fields stay unchanged.",
+        "properties": {
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permissions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "roles": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "UsageSubItemDto": {
         "type": "object",
         "required": [
@@ -2549,6 +3231,52 @@
             "format": "double"
           }
         }
+      },
+      "UserPayload": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "is_active",
+          "created_at_ms",
+          "roles",
+          "permissions"
+        ],
+        "properties": {
+          "created_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "last_login_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "username": {
+            "type": "string"
+          }
+        }
       }
     }
   },
@@ -2572,6 +3300,14 @@
     {
       "name": "OAuth",
       "description": "OAuth authentication flows"
+    },
+    {
+      "name": "Auth",
+      "description": "Login sessions"
+    },
+    {
+      "name": "Access",
+      "description": "API keys, users and roles"
     }
   ]
 }

@@ -13,6 +13,62 @@ use hub_api::{
 pub enum AppMode {
     Connected,
     ProxyRequired,
+    /// No valid session: the login form fills the screen.
+    Login,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginField {
+    ServerUrl,
+    Username,
+    Password,
+}
+
+impl LoginField {
+    pub fn next(self) -> Self {
+        match self {
+            Self::ServerUrl => Self::Username,
+            Self::Username => Self::Password,
+            Self::Password => Self::ServerUrl,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::ServerUrl => Self::Password,
+            Self::Username => Self::ServerUrl,
+            Self::Password => Self::Username,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginForm {
+    pub server_url: String,
+    pub username: String,
+    pub password: String,
+    pub focus: LoginField,
+    pub error: Option<String>,
+}
+
+impl LoginForm {
+    pub fn new(server_url: String) -> Self {
+        Self {
+            server_url,
+            username: String::new(),
+            password: String::new(),
+            focus: LoginField::Username,
+            error: None,
+        }
+    }
+
+    pub fn field_mut(&mut self) -> &mut String {
+        match self.focus {
+            LoginField::ServerUrl => &mut self.server_url,
+            LoginField::Username => &mut self.username,
+            LoginField::Password => &mut self.password,
+        }
+    }
 }
 
 /// Sub-sections within the Config tab.
@@ -239,7 +295,6 @@ pub enum TestState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthInputKind {
-    Passthrough,
     ApiKey,
     Bearer,
     /// Triggers the OAuth paste flow against Anthropic — final stored auth
@@ -258,7 +313,6 @@ pub enum AuthInputKind {
 impl AuthInputKind {
     pub fn label(self) -> &'static str {
         match self {
-            AuthInputKind::Passthrough => "passthrough",
             AuthInputKind::ApiKey => "api_key",
             AuthInputKind::Bearer => "bearer",
             AuthInputKind::OAuthAnthropic => "oauth (anthropic)",
@@ -269,19 +323,17 @@ impl AuthInputKind {
 
     pub fn cycle(self) -> Self {
         match self {
-            AuthInputKind::Passthrough => AuthInputKind::ApiKey,
             AuthInputKind::ApiKey => AuthInputKind::Bearer,
             AuthInputKind::Bearer => AuthInputKind::OAuthAnthropic,
             AuthInputKind::OAuthAnthropic => AuthInputKind::OAuthOpenAi,
             AuthInputKind::OAuthOpenAi => AuthInputKind::LoginMuse,
-            AuthInputKind::LoginMuse => AuthInputKind::Passthrough,
+            AuthInputKind::LoginMuse => AuthInputKind::ApiKey,
         }
     }
 
     pub fn cycle_back(self) -> Self {
         match self {
-            AuthInputKind::Passthrough => AuthInputKind::LoginMuse,
-            AuthInputKind::ApiKey => AuthInputKind::Passthrough,
+            AuthInputKind::ApiKey => AuthInputKind::LoginMuse,
             AuthInputKind::Bearer => AuthInputKind::ApiKey,
             AuthInputKind::OAuthAnthropic => AuthInputKind::Bearer,
             AuthInputKind::OAuthOpenAi => AuthInputKind::OAuthAnthropic,
@@ -299,12 +351,10 @@ impl AuthInputKind {
 
     pub fn from_payload(a: &AuthPayload) -> Self {
         match a {
-            AuthPayload::Passthrough => AuthInputKind::Passthrough,
             AuthPayload::ApiKey { .. } => AuthInputKind::ApiKey,
             AuthPayload::Bearer { .. } => AuthInputKind::Bearer,
             AuthPayload::AnthropicOAuth { .. } => AuthInputKind::OAuthAnthropic,
             AuthPayload::OpenAiOAuth { .. } => AuthInputKind::OAuthOpenAi,
-            AuthPayload::CodexAuto => AuthInputKind::Passthrough,
         }
     }
 }
@@ -688,7 +738,7 @@ impl ProviderFormModal {
             thinking_mode: ThinkingModeInput::Unset,
             sanitize_empty_tools: false,
             provider_mode: ProviderModeInput::Enabled,
-            auth_kind: AuthInputKind::Passthrough,
+            auth_kind: AuthInputKind::ApiKey,
             auth_value: String::new(),
             max_concurrent: None,
             state: FormState::Editing,
@@ -828,6 +878,9 @@ impl QuotaFormModal {
 
 pub struct AppState {
     pub mode: AppMode,
+    pub login: LoginForm,
+    /// Where the signed-in session is kept between runs.
+    pub session_path: std::path::PathBuf,
     pub view: View,
     pub modal: Modal,
     pub status: Option<Result<StatusResponse, String>>,
@@ -852,6 +905,8 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             mode: AppMode::ProxyRequired,
+            login: LoginForm::new(String::new()),
+            session_path: crate::session::path(),
             view: View::Status,
             modal: Modal::None,
             status: None,
@@ -1003,10 +1058,10 @@ mod form_field_tests {
     }
 
     #[test]
-    fn passthrough_skips_auth_value_field() {
+    fn browser_login_skips_auth_value_field() {
         let f = FormField::AuthKind;
         assert_eq!(
-            f.next(AuthInputKind::Passthrough, ProviderKind::Anthropic),
+            f.next(AuthInputKind::OAuthAnthropic, ProviderKind::Anthropic),
             FormField::Mode
         );
     }
@@ -1039,7 +1094,7 @@ mod form_field_tests {
 
     #[test]
     fn field_order_includes_mode() {
-        let order = field_order(AuthInputKind::Passthrough, ProviderKind::Anthropic);
+        let order = field_order(AuthInputKind::ApiKey, ProviderKind::Anthropic);
         assert!(order.contains(&FormField::Mode));
         assert_eq!(order.last().copied(), Some(FormField::Save));
     }
@@ -1057,11 +1112,11 @@ mod form_field_tests {
     fn format_mode_field_offered_for_upstream_kinds_and_hidden_for_codex() {
         let f = FormField::OpenaiBaseUrl;
         assert_eq!(
-            f.next(AuthInputKind::Passthrough, ProviderKind::Minimax),
+            f.next(AuthInputKind::ApiKey, ProviderKind::Minimax),
             FormField::FormatMode
         );
         assert_eq!(
-            f.next(AuthInputKind::Passthrough, ProviderKind::Codex),
+            f.next(AuthInputKind::ApiKey, ProviderKind::Codex),
             FormField::AuthKind
         );
     }
@@ -1139,7 +1194,7 @@ mod form_field_tests {
     #[test]
     fn minimax_includes_thinking_mode_field() {
         use super::{AuthInputKind, FormField, ProviderKind, field_order};
-        let order = field_order(AuthInputKind::Passthrough, ProviderKind::Minimax);
+        let order = field_order(AuthInputKind::ApiKey, ProviderKind::Minimax);
         assert!(order.contains(&FormField::ThinkingMode));
     }
 
@@ -1149,14 +1204,6 @@ mod form_field_tests {
         assert_eq!(QuotaField::Save.next(), QuotaField::Provider);
         assert_eq!(QuotaField::Provider.prev(), QuotaField::Save);
         assert_eq!(QuotaField::Save.prev(), QuotaField::WarnPct);
-    }
-
-    #[test]
-    fn codex_auto_auth_uses_non_oauth_form_mode() {
-        assert_eq!(
-            AuthInputKind::from_payload(&AuthPayload::CodexAuto),
-            AuthInputKind::Passthrough
-        );
     }
 
     #[test]
@@ -1185,14 +1232,14 @@ mod form_field_tests {
 
     #[test]
     fn auth_kind_cycles_both_ways_through_every_kind() {
-        let mut k = AuthInputKind::Passthrough;
+        let mut k = AuthInputKind::ApiKey;
         let mut seen = vec![];
-        for _ in 0..6 {
+        for _ in 0..5 {
             seen.push(k);
             assert_eq!(k.cycle().cycle_back(), k);
             k = k.cycle();
         }
-        assert_eq!(k, AuthInputKind::Passthrough);
+        assert_eq!(k, AuthInputKind::ApiKey);
         assert!(seen.contains(&AuthInputKind::LoginMuse));
         assert!(AuthInputKind::LoginMuse.is_browser_login());
         assert!(!AuthInputKind::Bearer.is_browser_login());
@@ -1213,14 +1260,14 @@ mod form_field_tests {
     #[test]
     fn kimi_includes_sanitize_empty_tools_field() {
         use super::{AuthInputKind, FormField, ProviderKind, field_order};
-        let order = field_order(AuthInputKind::Passthrough, ProviderKind::Kimi);
+        let order = field_order(AuthInputKind::ApiKey, ProviderKind::Kimi);
         assert!(order.contains(&FormField::SanitizeEmptyTools));
     }
 
     #[test]
     fn non_kimi_excludes_sanitize_empty_tools_field() {
         use super::{AuthInputKind, FormField, ProviderKind, field_order};
-        let order = field_order(AuthInputKind::Passthrough, ProviderKind::Zai);
+        let order = field_order(AuthInputKind::ApiKey, ProviderKind::Zai);
         assert!(!order.contains(&FormField::SanitizeEmptyTools));
     }
 

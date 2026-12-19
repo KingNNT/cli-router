@@ -43,6 +43,7 @@ clap = { version = "4.6.1", features = ["derive"] }
 parking_lot = "0.12.5"
 sqlx = { workspace = true }
 aes-gcm = { workspace = true }
+argon2 = { workspace = true }
 
 [features]
 # Postgres adapter tests (`#[sqlx::test]`); need DATABASE_URL. Run via `mise run test:pg`.

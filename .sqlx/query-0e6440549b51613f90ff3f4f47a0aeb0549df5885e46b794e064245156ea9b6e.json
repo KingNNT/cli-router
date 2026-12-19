@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET is_active = COALESCE($2, is_active),\n                              password_hash = COALESCE($3, password_hash)\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0e6440549b51613f90ff3f4f47a0aeb0549df5885e46b794e064245156ea9b6e"
+}

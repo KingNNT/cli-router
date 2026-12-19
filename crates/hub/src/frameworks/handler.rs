@@ -57,6 +57,7 @@ pub async fn messages(
     State(use_case): State<Arc<HandleMessages>>,
     req: Request,
 ) -> Result<Response, ProxyError> {
+    let caller = crate::frameworks::auth::principal(&req)?;
     let (parts, body) = req.into_parts();
     let body_bytes = axum::body::to_bytes(body, BODY_LIMIT)
         .await
@@ -67,6 +68,7 @@ pub async fn messages(
             headers: parts.headers,
             body: body_bytes,
             api_format: ApiFormat::Anthropic,
+            caller,
         })
         .await?;
 
@@ -107,6 +109,7 @@ pub async fn count_tokens(
     State(use_case): State<Arc<HandleMessages>>,
     req: Request,
 ) -> Result<Response, ProxyError> {
+    let caller = crate::frameworks::auth::principal(&req)?;
     let (parts, body) = req.into_parts();
     let body_bytes = axum::body::to_bytes(body, BODY_LIMIT)
         .await
@@ -116,6 +119,7 @@ pub async fn count_tokens(
         .count_tokens(CountTokensInput {
             headers: parts.headers,
             body: body_bytes,
+            caller,
         })
         .await?;
 
@@ -142,6 +146,7 @@ pub async fn chat_completions(
     State(use_case): State<Arc<HandleMessages>>,
     req: Request,
 ) -> Result<Response, ProxyError> {
+    let caller = crate::frameworks::auth::principal(&req)?;
     let (parts, body) = req.into_parts();
     let body_bytes = axum::body::to_bytes(body, BODY_LIMIT)
         .await
@@ -152,6 +157,7 @@ pub async fn chat_completions(
             headers: parts.headers,
             body: body_bytes,
             api_format: ApiFormat::OpenAI,
+            caller,
         })
         .await?;
 
@@ -191,6 +197,7 @@ pub async fn responses(
     req: Request,
 ) -> Result<Response, ProxyError> {
     use crate::adapters::translation::responses_to_chat;
+    let caller = crate::frameworks::auth::principal(&req)?;
     let (parts, body) = req.into_parts();
     let body_bytes = axum::body::to_bytes(body, BODY_LIMIT)
         .await
@@ -206,6 +213,7 @@ pub async fn responses(
             headers: parts.headers,
             body: chat.into(),
             api_format: ApiFormat::OpenAI,
+            caller,
         })
         .await?;
 
@@ -279,10 +287,11 @@ pub async fn responses(
 )]
 pub async fn list_models(
     State(use_case): State<Arc<ListModels>>,
+    axum::Extension(caller): axum::Extension<crate::application::auth::Principal>,
     headers: axum::http::HeaderMap,
 ) -> axum::Json<serde_json::Value> {
     use serde_json::json;
-    let models = use_case.execute();
+    let models = use_case.execute(&caller);
     if headers.contains_key("anthropic-version") {
         let data: Vec<_> = models
             .iter()

@@ -1,7 +1,9 @@
 //! String/column mappings for config rows, shared by the storage adapters
 //! and the SQLite importer.
 
-use crate::config::{AuthConfig, FormatMode, ProviderKind, RoutingStrategy, ThinkingMode};
+use crate::config::{
+    AuthConfig, ConfigError, FormatMode, ProviderKind, RoutingStrategy, ThinkingMode,
+};
 
 pub fn parse_kind(s: &str) -> ProviderKind {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -46,15 +48,19 @@ pub fn strategy_to_str(s: RoutingStrategy) -> &'static str {
     }
 }
 
+/// Rebuild a credential's auth from its stored columns. `name` only labels
+/// the error: an `auth_type` this build does not know (including the removed
+/// `passthrough` and `codex_auto`) fails the load rather than guessing.
 pub fn columns_to_auth(
+    name: &str,
     auth_type: &str,
     api_key: Option<String>,
     bearer: Option<String>,
     access_token: Option<String>,
     refresh_token: Option<String>,
     expires_at_ms: Option<u64>,
-) -> AuthConfig {
-    match auth_type {
+) -> Result<AuthConfig, ConfigError> {
+    Ok(match auth_type {
         "api_key" => AuthConfig::ApiKey {
             value: api_key.unwrap_or_default(),
         },
@@ -71,9 +77,12 @@ pub fn columns_to_auth(
             refresh_token: refresh_token.unwrap_or_default(),
             expires_at_ms: expires_at_ms.unwrap_or(0),
         },
-        "codex_auto" => AuthConfig::CodexAuto,
-        _ => AuthConfig::Passthrough,
-    }
+        t => {
+            return Err(ConfigError::Validation(format!(
+                "credential '{name}': unknown auth type '{t}'"
+            )));
+        }
+    })
 }
 
 #[allow(clippy::type_complexity)]
@@ -88,7 +97,6 @@ pub fn auth_to_columns(
     Option<u64>,
 ) {
     match auth {
-        AuthConfig::Passthrough => ("passthrough".into(), None, None, None, None, None),
         AuthConfig::ApiKey { value } => (
             "api_key".into(),
             Some(value.clone()),
@@ -124,7 +132,6 @@ pub fn auth_to_columns(
             Some(refresh_token.clone()),
             Some(*expires_at_ms),
         ),
-        AuthConfig::CodexAuto => ("codex_auto".into(), None, None, None, None, None),
     }
 }
 
@@ -155,5 +162,30 @@ pub fn parse_thinking_mode(s: &str) -> ThinkingMode {
     match s {
         "strip_all" => ThinkingMode::StripAll,
         _ => ThinkingMode::SplitOnly,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_auth_type_is_an_error() {
+        for t in ["passthrough", "codex_auto", "bogus"] {
+            let err = columns_to_auth("acct", t, None, None, None, None, None).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                ConfigError::Validation(format!("credential 'acct': unknown auth type '{t}'"))
+                    .to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn known_auth_types_round_trip() {
+        let auth = AuthConfig::ApiKey { value: "k".into() };
+        let (t, key, bearer, at, rt, exp) = auth_to_columns(&auth);
+        let back = columns_to_auth("acct", &t, key, bearer, at, rt, exp).unwrap();
+        assert!(matches!(back, AuthConfig::ApiKey { value } if value == "k"));
     }
 }

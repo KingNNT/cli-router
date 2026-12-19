@@ -1,7 +1,9 @@
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { ArrowLeftRight, ChevronRight, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { useRecentRequests } from "@/api/queries";
+import { useKeys, useRecentRequests } from "@/api/queries";
 import type { components } from "@/api/schema";
+import { useCan } from "@/auth/session";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { ListEmpty } from "@/components/ListEmpty";
 import { OptionSelect } from "@/components/OptionSelect";
@@ -209,14 +211,41 @@ function RequestDetails({
   );
 }
 
+/** Filters requests by virtual key through `?key=`; only for `keys.manage`. */
+function KeyFilter({
+  value,
+  onChange,
+}: {
+  value: number | undefined;
+  onChange: (key: number | undefined) => void;
+}) {
+  const canManage = useCan("keys.manage");
+  const { data: keys } = useKeys(canManage);
+  if (!canManage) return null;
+  return (
+    <OptionSelect
+      label="Key"
+      className="w-44"
+      value={value === undefined ? "" : String(value)}
+      options={[
+        { value: "", label: "All keys" },
+        ...(keys ?? []).map((k) => ({ value: String(k.id), label: k.name })),
+      ]}
+      onChange={(v) => onChange(v === "" ? undefined : Number(v))}
+    />
+  );
+}
+
 export function RequestsScreen() {
+  const { key } = useSearch({ from: "/app/requests" });
+  const navigate = useNavigate();
   const [offset, setOffset] = useState(0);
   const [provider, setProvider] = useState("");
   const [status, setStatus] = useState("");
   const [model, setModel] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const { data, error, isPending, isFetching, isPlaceholderData, refetch } =
-    useRecentRequests(REQUESTS_PAGE_SIZE, offset);
+    useRecentRequests(REQUESTS_PAGE_SIZE, offset, key);
 
   // Filter options come from the loaded page, so a page change clears them.
   const goTo = (next: number) => {
@@ -261,18 +290,31 @@ export function RequestsScreen() {
         title="Requests"
         description="Every request the proxy served, newest first."
         actions={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-          >
-            <RefreshCw
-              aria-hidden
-              className={isFetching ? "animate-spin" : ""}
+          <>
+            <KeyFilter
+              value={key}
+              onChange={(next) => {
+                goTo(0);
+                void navigate({
+                  to: "/requests",
+                  search: { key: next },
+                  replace: true,
+                });
+              }}
             />
-            Refresh
-          </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+            >
+              <RefreshCw
+                aria-hidden
+                className={isFetching ? "animate-spin" : ""}
+              />
+              Refresh
+            </Button>
+          </>
         }
       />
 
@@ -282,7 +324,9 @@ export function RequestsScreen() {
       {data && total === 0 && (
         <ListEmpty
           icon={ArrowLeftRight}
-          title="No requests yet"
+          title={
+            key === undefined ? "No requests yet" : "No requests with this key"
+          }
           description="They appear here once the proxy serves traffic."
         />
       )}

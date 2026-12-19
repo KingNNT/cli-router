@@ -31,22 +31,16 @@ pub enum BuildError {
 }
 
 /// Resolve a stored auth config into the header form the leaf sends.
-/// `name` only labels the error when Codex auto-auth cannot read its file.
-fn auth_header(name: &str, auth: &AuthConfig) -> Result<AuthHeader, BuildError> {
-    Ok(match auth {
-        AuthConfig::Passthrough => AuthHeader::Passthrough,
+fn auth_header(auth: &AuthConfig) -> AuthHeader {
+    match auth {
         AuthConfig::ApiKey { value } => AuthHeader::ApiKey(value.clone()),
         AuthConfig::Bearer { value } => AuthHeader::Bearer(value.clone()),
         AuthConfig::AnthropicOAuth {
             access_token,
             refresh_token,
             expires_at_ms,
-        } => AuthHeader::OAuth {
-            access_token: access_token.clone(),
-            refresh_token: refresh_token.clone(),
-            expires_at_ms: *expires_at_ms,
-        },
-        AuthConfig::OpenAiOAuth {
+        }
+        | AuthConfig::OpenAiOAuth {
             access_token,
             refresh_token,
             expires_at_ms,
@@ -55,32 +49,7 @@ fn auth_header(name: &str, auth: &AuthConfig) -> Result<AuthHeader, BuildError> 
             refresh_token: refresh_token.clone(),
             expires_at_ms: *expires_at_ms,
         },
-        AuthConfig::CodexAuto => {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            // Tokens the proxy refreshed itself win over a stale file.
-            if let Some(t) = super::codex_auto::fresh(name, now_ms) {
-                return Ok(AuthHeader::OAuth {
-                    access_token: t.access_token,
-                    refresh_token: t.refresh_token,
-                    expires_at_ms: t.expires_at_ms,
-                });
-            }
-            let tokens = crate::adapters::oauth::openai::read_auth_json()
-                .map_err(|e| BuildError::AuthResolve(format!(
-                    "credential '{}': CodexAuto requires ~/.codex/auth.json. Run 'codex login' first. ({e})",
-                    name
-                )))?;
-            let expires_at_ms = now_ms + tokens.expires_in.unwrap_or(3600) * 1000;
-            AuthHeader::OAuth {
-                access_token: tokens.access_token,
-                refresh_token: tokens.refresh_token.unwrap_or_default(),
-                expires_at_ms,
-            }
-        }
-    })
+    }
 }
 
 /// Build the leaf for one credential. Thinking and wire format are not part
@@ -89,7 +58,7 @@ pub fn build_credential_leaf(
     c: &CredentialConfig,
     http: reqwest::Client,
 ) -> Result<Arc<dyn Provider>, BuildError> {
-    let auth = auth_header(&c.name, &c.auth)?;
+    let auth = auth_header(&c.auth);
 
     // Codex is bespoke: translates to the OpenAI Responses API.
     if let ProviderKind::Codex = c.kind {
@@ -404,8 +373,6 @@ fn resolve_auth_token(auth: &AuthConfig) -> String {
         AuthConfig::Bearer { value } => value.clone(),
         AuthConfig::AnthropicOAuth { access_token, .. } => access_token.clone(),
         AuthConfig::OpenAiOAuth { access_token, .. } => access_token.clone(),
-        AuthConfig::CodexAuto => String::new(),
-        AuthConfig::Passthrough => String::new(),
     }
 }
 
@@ -491,22 +458,6 @@ mod tests {
         .unwrap();
         let sup = p.supported_formats();
         assert!(sup.anthropic && sup.openai);
-    }
-
-    #[test]
-    fn codex_auto_prefers_tokens_the_proxy_refreshed() {
-        super::super::codex_auto::store(
-            "codex-auto-builder-test",
-            super::super::codex_auto::CachedTokens {
-                access_token: "cached".into(),
-                refresh_token: "rt".into(),
-                expires_at_ms: u64::MAX / 2,
-            },
-        );
-        match auth_header("codex-auto-builder-test", &AuthConfig::CodexAuto).unwrap() {
-            AuthHeader::OAuth { access_token, .. } => assert_eq!(access_token, "cached"),
-            _ => panic!("expected OAuth"),
-        }
     }
 
     fn credential(name: &str, mode: ProviderMode) -> CredentialConfig {

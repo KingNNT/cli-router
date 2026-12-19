@@ -97,7 +97,10 @@ pub async fn import_sqlite(
     };
 
     let converted: Vec<String> = proxy
-        .prepare("SELECT name FROM credentials WHERE auth_type = 'codex_auto' ORDER BY position")?
+        .prepare(
+            "SELECT name FROM credentials WHERE auth_type IN ('passthrough', 'codex_auto')
+             ORDER BY position",
+        )?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     let mut tx = pool.begin().await?;
@@ -124,8 +127,8 @@ pub async fn import_sqlite(
     if !converted.is_empty() {
         tracing::warn!(
             credentials = ?converted,
-            "codex_auto credentials were imported as openai_oauth without tokens; \
-             sign in again with OpenAI OAuth"
+            "passthrough and codex_auto credentials were imported as openai_oauth without \
+             tokens; they need a new login or key before they can serve requests"
         );
     }
 
@@ -181,7 +184,7 @@ fn read_config(conn: &Connection) -> Result<Config, ImportError> {
     })
 }
 
-fn read_credentials(conn: &Connection) -> Result<Vec<CredentialConfig>, rusqlite::Error> {
+fn read_credentials(conn: &Connection) -> Result<Vec<CredentialConfig>, ImportError> {
     let mut stmt = conn.prepare(
         "SELECT name, kind, mode, base_url, openai_base_url, format_mode, thinking_mode,
                 max_concurrent, sanitize_empty_tools, auth_type, auth_api_key, auth_bearer,
@@ -189,18 +192,21 @@ fn read_credentials(conn: &Connection) -> Result<Vec<CredentialConfig>, rusqlite
          FROM credentials ORDER BY position",
     )?;
     let rows = stmt.query_map([], |row| {
+        let name: String = row.get(0)?;
         let auth_type: String = row.get(9)?;
         let expires: Option<i64> = row.get(14)?;
-        // The server has no ~/.codex/auth.json: a Codex credential signs in
-        // with OpenAI OAuth instead.
-        let auth = if auth_type == "codex_auto" {
-            AuthConfig::OpenAiOAuth {
+        // The hub has neither the client's own auth headers (passthrough) nor
+        // ~/.codex/auth.json (codex_auto): both become an OpenAI OAuth login
+        // still to be done.
+        let auth = if matches!(auth_type.as_str(), "passthrough" | "codex_auto") {
+            Ok(AuthConfig::OpenAiOAuth {
                 access_token: String::new(),
                 refresh_token: String::new(),
                 expires_at_ms: 0,
-            }
+            })
         } else {
             columns_to_auth(
+                &name,
                 &auth_type,
                 row.get(10)?,
                 row.get(11)?,
@@ -209,20 +215,32 @@ fn read_credentials(conn: &Connection) -> Result<Vec<CredentialConfig>, rusqlite
                 expires.map(|v| v.max(0) as u64),
             )
         };
-        Ok(CredentialConfig {
-            name: row.get(0)?,
-            kind: parse_kind(&row.get::<_, String>(1)?),
-            mode: ProviderMode::parse(&row.get::<_, String>(2)?).unwrap_or_default(),
-            anthropic_base_url: row.get::<_, Option<String>>(3)?.filter(|s| !s.is_empty()),
-            openai_base_url: row.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty()),
-            format_mode: parse_format_mode(&row.get::<_, String>(5)?),
-            thinking_mode: parse_thinking_mode(&row.get::<_, String>(6)?),
-            max_concurrent: row.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as usize),
-            sanitize_empty_tools: row.get::<_, i64>(8)? != 0,
+        let kind = parse_kind(&row.get::<_, String>(1)?);
+        let mode = ProviderMode::parse(&row.get::<_, String>(2)?).unwrap_or_default();
+        let anthropic_base_url = row.get::<_, Option<String>>(3)?.filter(|s| !s.is_empty());
+        let openai_base_url = row.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty());
+        let format_mode = parse_format_mode(&row.get::<_, String>(5)?);
+        let thinking_mode = parse_thinking_mode(&row.get::<_, String>(6)?);
+        let max_concurrent = row.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as usize);
+        let sanitize_empty_tools = row.get::<_, i64>(8)? != 0;
+        Ok(auth.map(|auth| CredentialConfig {
+            name,
+            kind,
+            mode,
+            anthropic_base_url,
+            openai_base_url,
+            format_mode,
+            thinking_mode,
+            max_concurrent,
+            sanitize_empty_tools,
             auth,
-        })
+        }))
     })?;
-    rows.collect()
+    let mut credentials = Vec::new();
+    for row in rows {
+        credentials.push(row??);
+    }
+    Ok(credentials)
 }
 
 fn read_models(conn: &Connection) -> Result<Vec<ModelEntry>, ImportError> {

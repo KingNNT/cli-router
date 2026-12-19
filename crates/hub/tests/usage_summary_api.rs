@@ -31,13 +31,14 @@ async fn handler(
     State(uc): State<Arc<GetUsageSummary>>,
     Query(q): Query<UsageSummaryQuery>,
 ) -> Result<Json<UsageSummaryResponse>, ProxyError> {
-    Ok(Json(uc.execute(q.from, q.to).await?))
+    Ok(Json(uc.execute(q.from, q.to, Default::default()).await?))
 }
 
 fn seed(log: &InMemoryRequestLog, id: &str, started_ms: i64, model: &str, cost: f64) {
     log.insert_started(&RequestStart {
         id: id.into(),
         user_id: None,
+        api_key_id: None,
         provider: "anthropic".into(),
         model: model.into(),
         started_at: started_ms,

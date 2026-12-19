@@ -84,7 +84,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         "anthropic".to_string(),
         Some("https://api.anthropic.com".to_string()),
         None,
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));
@@ -159,6 +159,8 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
             read.clone(),
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
+        authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
+        access: Arc::new(hub::frameworks::access::Access::in_memory()),
     }
 }
 
@@ -194,7 +196,6 @@ async fn start_dual_format_proxy(leaf: Arc<dyn Provider>) -> (SocketAddr, Arc<In
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -275,7 +276,7 @@ async fn dual_provider_passes_through_both_client_formats() {
         "dual".to_string(),
         Some(anthropic_upstream.uri()),
         Some(openai_upstream.uri()),
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -373,7 +374,7 @@ async fn dual_provider_passes_through_both_client_formats() {
     );
 
     // Both requests were logged with no translation direction (passthrough).
-    let rows = repo.recent(10, 0).await.unwrap();
+    let rows = repo.recent(10, 0, &Default::default()).await.unwrap();
     assert_eq!(rows.len(), 2, "both requests must be logged");
     assert!(
         rows.iter().all(|r| r.translation_direction.is_none()),
@@ -429,7 +430,7 @@ async fn single_openai_provider_translates_anthropic_client() {
         "openai-only".to_string(),
         None,
         Some(openai_upstream.uri()),
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -506,7 +507,7 @@ async fn single_openai_provider_translates_anthropic_client() {
     );
 
     // The persisted row must record the translation direction.
-    let rows = repo.recent(10, 0).await.unwrap();
+    let rows = repo.recent(10, 0, &Default::default()).await.unwrap();
     assert_eq!(rows.len(), 1, "exactly one request row");
     assert_eq!(
         rows[0].translation_direction.as_deref(),

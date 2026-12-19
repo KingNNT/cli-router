@@ -10,7 +10,7 @@ A Rust workspace named **`llm-hub`** with **3 binary apps** and **2 library crat
   `~/.local/share/opencode/opencode.db`, Claude Code's JSONL session files, and Codex CLI's
   rollout JSONL files at `~/.codex/sessions/`, then renders token/cost usage as a
   ccusage-style dashboard. Menu-driven, not argv-driven. Has both `lib` and `bin` targets.
-- **`hub`** (binary `llm-hub`) — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to Postgres. **Config is stored in Postgres** (single source of truth via `PgConfigRepository`; credential secrets encrypted with AES-256-GCM under `LLM_HUB_MASTER_KEY`), edited only through the admin API / TUI / web UI. Startup needs `DATABASE_URL` and `LLM_HUB_MASTER_KEY` (base64 of 32 bytes); `llm-hub import-sqlite --proxy-db <p> [--pricing-db <p>]` moves a cli-router `proxy.db` (schema 18) into an empty database. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`); admin routes reject non-loopback `Host` headers with 403).
+- **`hub`** (binary `llm-hub`) — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to Postgres. **Config is stored in Postgres** (single source of truth via `PgConfigRepository`; credential secrets encrypted with AES-256-GCM under `LLM_HUB_MASTER_KEY`), edited only through the admin API / TUI / web UI. Startup needs `DATABASE_URL` and `LLM_HUB_MASTER_KEY` (base64 of 32 bytes), plus `LLM_HUB_ADMIN_USERNAME`/`LLM_HUB_ADMIN_PASSWORD` while the database has no users (creates the first admin). **Auth:** `/v1/*` needs a virtual key (`sk-hub-…`, `x-api-key` or Bearer) whose `llm.invoke:<glob>` permissions cover the model (403 otherwise); `/admin/*`, `/metrics` and `/auth/*` need a session (`POST /auth/login` → `llm_hub_session` cookie or Bearer) with per-route permissions (Spatie-style roles/permissions in Postgres; `admin` role holds all); `GET /healthz` is open; `llm-hub import-sqlite --proxy-db <p> [--pricing-db <p>]` moves a cli-router `proxy.db` (schema 18) into an empty database. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`).
 - **`hub-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config (Credentials tab; Models tab is read-only — edit models in the web UI), manage credentials, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
 - **`apps/web`** — Vite + React + TypeScript SPA (bun, TanStack Query/Router, shadcn/ui + Tailwind) for the proxy admin API. Not a Cargo crate: built to `apps/web/dist` and served by Caddy.
 
@@ -190,7 +190,7 @@ crates/
     ├── adapters/
     │   ├── providers/  AnthropicProvider, ZaiProvider, DeepSeekProvider,
     │   │               OpenAiProvider (OpenAI-compatible with OAuth),
-    │   │               CodexProvider (Codex CLI with CodexAuto auth),
+    │   │               CodexProvider (Codex Responses API, openai_oauth),
     │   │               MinimaxProvider (MiniMax with configurable thinking_mode,
     │   │               reasoning_split injection, thinking content stripping),
     │   │               minimax_stream (stream/buffer thinking content filters),
@@ -217,8 +217,8 @@ crates/
     │   │                 stream_wrap
     │   └── quota/      quota enforcement
     ├── config.rs        config types (ProviderKind: anthropic, zai, deepseek,
-    │                   openai, codex, minimax, kimi, opencode_go, muse; AuthConfig: Passthrough, ApiKey,
-    │                   Bearer, AnthropicOAuth, OpenAiOAuth, CodexAuto; CredentialConfig,
+    │                   openai, codex, minimax, kimi, opencode_go, muse; AuthConfig: ApiKey,
+    │                   Bearer, AnthropicOAuth, OpenAiOAuth; CredentialConfig,
     │                   ModelEntry, ModelTarget {credential, model, thinking_level,
     │                   thinking_force, format}; docs_port, docs_enabled;
     │                   per-credential thinking_mode / sanitize_empty_tools /
@@ -231,7 +231,8 @@ crates/
         │                   `/v1/messages/count_tokens`, `/v1/chat/completions`,
         │                   `/v1/responses`, `/v1/models`, `/metrics`, `/admin/*`), admin handler glue, openapi (utoipa spec,
         │                   Swagger UI, ReDoc), TeedStream, ProxyError IntoResponse,
-        │                   host_guard (loopback Host check for /admin)
+        │                   auth (virtual-key / session / permission middleware),
+        │                   access (/auth login, keys, users, roles handlers)
         │                   Config-editing admin routes (serialized under one write lock):
         │                   `POST /admin/credentials`, `PUT|DELETE /admin/credentials/{name}`
         │                   (409 when a model target or quota rule still names it, or on
@@ -298,11 +299,6 @@ TUI → POST /admin/oauth/openai/complete → exchange code for tokens
   → Background task refreshes, persists to DB
 ```
 
-**Codex auto-auth:**
-```
-AuthConfig::CodexAuto → proxy reads ~/.codex/auth.json at startup
-  and during background refresh. No tokens in config/DB.
-```
 
 ## Rules
 
@@ -329,7 +325,7 @@ Detailed conventions live in `.claude/rules/`:
 - **DeepSeek provider account** — spec `docs/superpowers/specs/2026-05-11-deepseek-provider-account-design.md`, plan `docs/superpowers/plans/2026-05-11-deepseek-provider-account.md`.
 - **OpenAI provider** — spec `docs/superpowers/specs/2026-05-18-openai-provider-design.md`, plan `docs/superpowers/plans/2026-05-18-openai-provider.md`.
 - **Codex provider** — spec `docs/superpowers/specs/2026-05-18-codex-provider-design.md`, plan `docs/superpowers/plans/2026-05-18-codex-provider.md`.
-- **Codex auto-auth** — spec `docs/superpowers/specs/2026-05-18-codex-auto-auth-design.md`, plan `docs/superpowers/plans/2026-05-18-codex-auto-auth.md`.
+- **Codex auto-auth** (removed: `codex_auto` imports as `openai_oauth`) — spec `docs/superpowers/specs/2026-05-18-codex-auto-auth-design.md`, plan `docs/superpowers/plans/2026-05-18-codex-auto-auth.md`.
 - **DB config** — spec `docs/superpowers/specs/2026-05-18-db-config-design.md`, plan `docs/superpowers/plans/2026-05-18-db-config.md`.
 - **Swagger OpenAPI** — spec `docs/superpowers/specs/2026-05-19-swagger-openapi-design.md`, plan `docs/superpowers/plans/2026-05-19-swagger-openapi.md`.
 - **Codex account usage** — spec `docs/superpowers/specs/2026-05-21-codex-account-usage-design.md`, plan `docs/superpowers/plans/2026-05-21-codex-account-usage.md`.

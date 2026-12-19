@@ -193,13 +193,14 @@ impl ConfigRepository for PgConfigRepository {
         let mut credentials = Vec::with_capacity(credential_rows.len());
         for r in credential_rows {
             let auth = columns_to_auth(
+                &r.name,
                 &r.auth_type,
                 self.open(&r.name, r.auth_api_key)?,
                 self.open(&r.name, r.auth_bearer)?,
                 self.open(&r.name, r.auth_access_token)?,
                 self.open(&r.name, r.auth_refresh_token)?,
                 r.auth_expires_at.map(ts_to_ms),
-            );
+            )?;
             credentials.push(CredentialConfig {
                 kind: parse_kind(&r.kind),
                 mode: ProviderMode::parse(&r.mode).unwrap_or_default(),

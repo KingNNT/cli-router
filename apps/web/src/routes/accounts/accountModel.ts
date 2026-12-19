@@ -44,7 +44,7 @@ export function emptyFormValues(kind: CredentialKindInfo): AccountFormValues {
     name: "",
     kind: kind.kind,
     mode: "enabled",
-    authType: kind.auth_types[0] ?? "passthrough",
+    authType: kind.auth_types[0] ?? "api_key",
     secret: "",
     anthropicBaseUrl: kind.default_anthropic_base_url ?? "",
     openaiBaseUrl: kind.default_openai_base_url ?? "",
@@ -62,7 +62,7 @@ export function formValuesFromCredential(
     name: p.name,
     kind: p.kind,
     mode: credentialMode(p),
-    authType: p.auth?.type ?? kind?.auth_types[0] ?? "passthrough",
+    authType: p.auth?.type ?? kind?.auth_types[0] ?? "api_key",
     secret: "",
     anthropicBaseUrl: p.anthropic_base_url ?? "",
     openaiBaseUrl: p.openai_base_url ?? "",
@@ -89,7 +89,7 @@ export function switchKind(
     kind: next.kind,
     authType: next.auth_types.includes(values.authType)
       ? values.authType
-      : (next.auth_types[0] ?? "passthrough"),
+      : (next.auth_types[0] ?? "api_key"),
     anthropicBaseUrl: reprefill(
       values.anthropicBaseUrl,
       prev?.default_anthropic_base_url,
@@ -166,9 +166,8 @@ export function validateAccountForm(
 
 function buildAuth(authType: string, secret: string): AuthPayload {
   switch (authType) {
-    case "api_key":
     case "bearer":
-      return { type: authType, value: secret.trim() };
+      return { type: "bearer", value: secret.trim() };
     case "anthropic_oauth":
     case "openai_oauth":
       // Tokens arrive through "Sign in"; until then the credential has none.
@@ -178,10 +177,8 @@ function buildAuth(authType: string, secret: string): AuthPayload {
         refresh_token: "",
         expires_at_ms: 0,
       };
-    case "codex_auto":
-      return { type: "codex_auto" };
     default:
-      return { type: "passthrough" };
+      return { type: "api_key", value: secret.trim() };
   }
 }
 

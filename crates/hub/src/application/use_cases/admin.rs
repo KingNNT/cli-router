@@ -11,7 +11,7 @@ use crate::config::{
     AffinityConfig, AuthConfig, Config, CredentialConfig, ModelEntry, ModelTarget, ProviderKind,
     ProviderMode, QuotaRule, WireFormat,
 };
-use crate::domain::RequestRow;
+use crate::domain::{RequestRow, RequestScope};
 use axum::http::HeaderMap;
 use bytes::Bytes;
 use hub_api::{
@@ -114,11 +114,12 @@ impl GetRecentRequests {
         &self,
         limit: Option<u32>,
         offset: Option<u32>,
+        scope: RequestScope,
     ) -> Result<RecentRequestsResponse, ProxyError> {
         let n = limit.unwrap_or(self.default_limit).clamp(1, 500);
         let o = offset.unwrap_or(0);
-        let rows = self.read.recent(n, o).await?;
-        let total_count = self.read.total_count().await?;
+        let rows = self.read.recent(n, o, &scope).await?;
+        let total_count = self.read.count_in(&scope).await?;
         Ok(RecentRequestsResponse {
             items: rows.into_iter().map(row_to_dto).collect(),
             total_count,
@@ -141,11 +142,12 @@ impl GetUsageSummary {
         &self,
         from_ms: i64,
         to_ms: i64,
+        scope: RequestScope,
     ) -> Result<hub_api::UsageSummaryResponse, ProxyError> {
         if from_ms > to_ms {
             return Err(ProxyError::BadRequest("from must be <= to".into()));
         }
-        let s = self.read.summarize(from_ms, to_ms).await?;
+        let s = self.read.summarize(from_ms, to_ms, &scope).await?;
         Ok(hub_api::UsageSummaryResponse {
             from_ms: s.from_ms,
             to_ms: s.to_ms,
@@ -458,7 +460,7 @@ fn apply_patch(payload: &mut ConfigPayload, patch: ConfigPatch) -> Result<(), Pr
                 && credential.kind == slot.kind
                 && std::mem::discriminant(&credential.auth) == std::mem::discriminant(&slot.auth)
             {
-                credential.auth = std::mem::take(&mut slot.auth);
+                std::mem::swap(&mut credential.auth, &mut slot.auth);
             }
             *slot = credential;
         }
@@ -1037,6 +1039,7 @@ fn now_epoch_ms() -> i64 {
 fn row_to_dto(r: RequestRow) -> RecentRequestItem {
     RecentRequestItem {
         id: r.id,
+        api_key_id: r.api_key_id,
         started_at_ms: r.started_at_ms,
         finished_at_ms: r.finished_at_ms,
         provider: r.provider,
@@ -1318,7 +1321,6 @@ fn str_to_kind(s: &str) -> Result<ProviderKind, ProxyError> {
 
 fn auth_to_payload(a: &AuthConfig) -> AuthPayload {
     match a {
-        AuthConfig::Passthrough => AuthPayload::Passthrough,
         AuthConfig::ApiKey { value } => AuthPayload::ApiKey {
             value: value.clone(),
         },
@@ -1343,13 +1345,11 @@ fn auth_to_payload(a: &AuthConfig) -> AuthPayload {
             refresh_token: refresh_token.clone(),
             expires_at_ms: *expires_at_ms,
         },
-        AuthConfig::CodexAuto => AuthPayload::CodexAuto,
     }
 }
 
 fn payload_to_auth(a: AuthPayload) -> AuthConfig {
     match a {
-        AuthPayload::Passthrough => AuthConfig::Passthrough,
         AuthPayload::ApiKey { value } => AuthConfig::ApiKey { value },
         AuthPayload::Bearer { value } => AuthConfig::Bearer { value },
         AuthPayload::AnthropicOAuth {
@@ -1370,7 +1370,6 @@ fn payload_to_auth(a: AuthPayload) -> AuthConfig {
             refresh_token,
             expires_at_ms,
         },
-        AuthPayload::CodexAuto => AuthConfig::CodexAuto,
     }
 }
 
@@ -1577,10 +1576,23 @@ mod tests {
         async fn count_by_status(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
             Ok(self.by_status.clone())
         }
-        async fn recent(&self, _: u32, _: u32) -> Result<Vec<RequestRow>, ProxyError> {
+        async fn recent(
+            &self,
+            _: u32,
+            _: u32,
+            _: &RequestScope,
+        ) -> Result<Vec<RequestRow>, ProxyError> {
             Ok(self.rows.clone())
         }
-        async fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
+        async fn count_in(&self, _: &RequestScope) -> Result<u64, ProxyError> {
+            Ok(self.rows.len() as u64)
+        }
+        async fn summarize(
+            &self,
+            from_ms: i64,
+            to_ms: i64,
+            _: &RequestScope,
+        ) -> Result<UsageSummary, ProxyError> {
             Ok(UsageSummary {
                 from_ms,
                 to_ms,
@@ -1677,8 +1689,14 @@ mod tests {
         let uc = GetRecentRequests::new(stub());
         // No way to observe the clamp via the stub's fixed return, but we
         // can at least confirm it doesn't panic on extreme values.
-        let _ = uc.execute(Some(0), None).await.unwrap();
-        let _ = uc.execute(Some(u32::MAX), None).await.unwrap();
+        let _ = uc
+            .execute(Some(0), None, RequestScope::default())
+            .await
+            .unwrap();
+        let _ = uc
+            .execute(Some(u32::MAX), None, RequestScope::default())
+            .await
+            .unwrap();
     }
 
     fn credential(name: &str, kind: ProviderKind, mode: ProviderMode) -> CredentialConfig {
@@ -1863,7 +1881,10 @@ mod tests {
     #[tokio::test]
     async fn get_usage_summary_maps_domain_to_dto() {
         let uc = GetUsageSummary::new(stub());
-        let resp = uc.execute(0, i64::MAX).await.unwrap();
+        let resp = uc
+            .execute(0, i64::MAX, RequestScope::default())
+            .await
+            .unwrap();
         assert_eq!(resp.from_ms, 0);
         assert_eq!(resp.to_ms, i64::MAX);
         assert_eq!(resp.daily.len(), 1);
@@ -1875,7 +1896,10 @@ mod tests {
     #[tokio::test]
     async fn get_usage_summary_rejects_inverted_range() {
         let uc = GetUsageSummary::new(stub());
-        let err = uc.execute(100, 50).await.unwrap_err();
+        let err = uc
+            .execute(100, 50, RequestScope::default())
+            .await
+            .unwrap_err();
         assert!(matches!(err, ProxyError::BadRequest(_)));
     }
 

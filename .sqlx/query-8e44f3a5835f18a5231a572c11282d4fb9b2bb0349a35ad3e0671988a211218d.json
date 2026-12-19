@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, user_id,\n                    (extract(epoch FROM expires_at) * 1000)::int8 AS \"expires_at_ms!\",\n                    (extract(epoch FROM last_seen_at) * 1000)::int8 AS \"last_seen_at_ms!\"\n             FROM sessions WHERE token_hash = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "expires_at_ms!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "last_seen_at_ms!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "8e44f3a5835f18a5231a572c11282d4fb9b2bb0349a35ad3e0671988a211218d"
+}

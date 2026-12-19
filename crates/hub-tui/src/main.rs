@@ -4,6 +4,7 @@
 
 mod app;
 mod client;
+mod session;
 mod terminal;
 mod ui;
 mod validate;
@@ -11,11 +12,11 @@ mod views;
 
 use crate::app::{
     ALL_VIEWS, AppMode, AppState, AuthInputKind, ConfigSection, DeleteConfirmModal, FormField,
-    FormMode, FormState, Modal, PROVIDER_TOOLBAR, PROVIDER_TOOLBAR_GAP, ProviderAction,
-    ProviderFormModal, ProviderKind, QuotaField, QuotaFormModal, RangePreset, TestProviderModal,
-    TestState, View,
+    FormMode, FormState, LoginField, LoginForm, Modal, PROVIDER_TOOLBAR, PROVIDER_TOOLBAR_GAP,
+    ProviderAction, ProviderFormModal, ProviderKind, QuotaField, QuotaFormModal, RangePreset,
+    TestProviderModal, TestState, View,
 };
-use crate::client::AdminClient;
+use crate::client::{AdminClient, ClientError};
 use chrono::{Datelike, Local, TimeZone};
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -56,26 +57,8 @@ fn main() -> std::io::Result<()> {
         std::env::var("CLI_ROUTER_PROXY_URL").unwrap_or_else(|_| "http://127.0.0.1:8787".into());
     let client = AdminClient::new(base);
     let mut state = AppState::new();
-
-    let status_result = client.get_status();
-    let flow = decide_startup_flow(status_result.is_ok());
-
-    match flow {
-        StartupFlow::Connected => {
-            // Connected to running proxy. Config edits go through the admin API
-            // and persist to SQLite via the proxy daemon.
-            state.mode = AppMode::Connected;
-            state.set_status(status_result.map_err(|e| e.to_string()));
-            refresh_all(&client, &mut state);
-        }
-        StartupFlow::ProxyRequired => {
-            // DB-backed config is managed by the proxy daemon, so the TUI must
-            // not create or edit config files when the proxy is unavailable.
-            state.mode = AppMode::ProxyRequired;
-            state.set_view(View::Config);
-            state.set_config(Err(proxy_required_message()));
-        }
-    }
+    let saved = session::load(&state.session_path);
+    start(&client, saved, &mut state);
 
     let term = terminal::setup()?;
     let mut guard = TermGuard(Some(term));
@@ -83,6 +66,7 @@ fn main() -> std::io::Result<()> {
 
     loop {
         drain_account_rx(&mut state);
+        check_unauthorized(&client, &mut state);
         term.draw(|f| ui::draw(f, &state))?;
         // Poll faster while a background fetch is pending so the UI flips
         // from "Loading…" to data quickly once the result arrives.
@@ -97,6 +81,7 @@ fn main() -> std::io::Result<()> {
                     .map(|s| Rect::new(0, 0, s.width, s.height))
                     .unwrap_or_default();
                 handle_key(k, &client, &mut state, term_area);
+                check_unauthorized(&client, &mut state);
             }
             Event::Mouse(m) => {
                 let term_area = term
@@ -112,6 +97,102 @@ fn main() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Signs in with the saved session if it still works; otherwise shows the
+/// login form (no session, or the server answered 401).
+fn start(client: &AdminClient, saved: Option<session::SavedSession>, state: &mut AppState) {
+    let Some(saved) = saved else {
+        show_login(client, state);
+        return;
+    };
+    client.set_base_url(saved.server_url);
+    client.set_token(Some(saved.token));
+    let status_result = client.get_status();
+    if client.take_unauthorized() {
+        session::clear(&state.session_path);
+        show_login(client, state);
+        return;
+    }
+    match decide_startup_flow(status_result.is_ok()) {
+        StartupFlow::Connected => {
+            state.mode = AppMode::Connected;
+            state.set_status(status_result.map_err(|e| e.to_string()));
+            refresh_all(client, state);
+        }
+        StartupFlow::ProxyRequired => {
+            state.mode = AppMode::ProxyRequired;
+            state.set_view(View::Config);
+            state.set_config(Err(proxy_required_message()));
+        }
+    }
+}
+
+fn show_login(client: &AdminClient, state: &mut AppState) {
+    client.set_token(None);
+    state.mode = AppMode::Login;
+    state.modal = Modal::None;
+    state.login = LoginForm::new(client.base_url());
+}
+
+/// Any request that came back 401 ends the session.
+fn check_unauthorized(client: &AdminClient, state: &mut AppState) {
+    if client.take_unauthorized() && state.mode != AppMode::Login {
+        session::clear(&state.session_path);
+        show_login(client, state);
+        state.login.error = Some("Session expired, sign in again".into());
+    }
+}
+
+fn submit_login(client: &AdminClient, state: &mut AppState) {
+    let server_url = state
+        .login
+        .server_url
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    let password = std::mem::take(&mut state.login.password);
+    client.set_base_url(server_url.clone());
+    match client.login(state.login.username.trim(), &password) {
+        Ok(token) => {
+            let saved = session::SavedSession { server_url, token };
+            state.login.error = None;
+            state.mode = AppMode::Connected;
+            state.set_view(View::Status);
+            refresh_all(client, state);
+            if let Err(e) = session::save(&state.session_path, &saved) {
+                state.flash(format!("signed in; could not save the session: {e}"));
+            }
+        }
+        Err(e) => {
+            state.login.focus = LoginField::Password;
+            state.login.error = Some(match e {
+                ClientError::Status(401, _) => "Wrong username or password".into(),
+                ClientError::Status(429, _) => "Too many attempts, try again later".into(),
+                other => other.to_string(),
+            });
+        }
+    }
+}
+
+fn logout(client: &AdminClient, state: &mut AppState) {
+    client.logout();
+    session::clear(&state.session_path);
+    show_login(client, state);
+}
+
+fn handle_login_key(k: KeyEvent, client: &AdminClient, state: &mut AppState) {
+    match k.code {
+        KeyCode::Esc => state.should_quit = true,
+        KeyCode::Enter => submit_login(client, state),
+        KeyCode::Tab | KeyCode::Down => state.login.focus = state.login.focus.next(),
+        KeyCode::BackTab | KeyCode::Up => state.login.focus = state.login.focus.prev(),
+        KeyCode::Backspace => {
+            state.login.field_mut().pop();
+        }
+        KeyCode::Char(c) => state.login.field_mut().push(c),
+        _ => {}
+    }
 }
 
 fn refresh_all(client: &AdminClient, state: &mut AppState) {
@@ -140,6 +221,11 @@ fn refresh_view(client: &AdminClient, state: &mut AppState) {
 fn handle_key(k: KeyEvent, client: &AdminClient, state: &mut AppState, term_area: Rect) {
     if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
         state.should_quit = true;
+        return;
+    }
+
+    if state.mode == AppMode::Login {
+        handle_login_key(k, client, state);
         return;
     }
 
@@ -314,6 +400,7 @@ fn handle_key(k: KeyEvent, client: &AdminClient, state: &mut AppState, term_area
 
     // On all other tabs, 1–4 switch tabs.
     match k.code {
+        KeyCode::Char('L') if state.view == View::Status => logout(client, state),
         KeyCode::Char('1') => state.set_view(View::Status),
         KeyCode::Char('2') => state.set_view(View::Config),
         KeyCode::Char('3') => state.set_view(View::Requests),
@@ -1112,7 +1199,6 @@ fn submit_non_oauth_save(
 
     let auth_value = m.auth_value.clone();
     let auth = match m.auth_kind {
-        AuthInputKind::Passthrough => AuthPayload::Passthrough,
         AuthInputKind::ApiKey => AuthPayload::ApiKey { value: auth_value },
         AuthInputKind::Bearer => AuthPayload::Bearer { value: auth_value },
         AuthInputKind::OAuthAnthropic | AuthInputKind::OAuthOpenAi | AuthInputKind::LoginMuse => {
@@ -1251,9 +1337,7 @@ fn cycle_field_value(m: &mut ProviderFormModal, forward: bool) {
                 m.auth_kind.cycle_back()
             };
             // If switching to a kind without AuthValue, move focus off it.
-            if (m.auth_kind == AuthInputKind::Passthrough || m.auth_kind.is_browser_login())
-                && m.focused == FormField::AuthValue
-            {
+            if m.auth_kind.is_browser_login() && m.focused == FormField::AuthValue {
                 m.focused = FormField::AuthKind;
             }
         }
@@ -1272,6 +1356,29 @@ fn edit_focused_text(m: &mut ProviderFormModal, f: impl FnOnce(&mut String)) {
     };
     if let Some(s) = target {
         f(s);
+    }
+}
+
+/// The auth a credential holds while its browser login is still pending: the
+/// login's own type with no tokens yet, so it serves nothing until signed in.
+fn pending_login_auth(kind: AuthInputKind) -> hub_api::AuthPayload {
+    use hub_api::AuthPayload;
+    match kind {
+        AuthInputKind::OAuthAnthropic => AuthPayload::AnthropicOAuth {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            expires_at_ms: 0,
+        },
+        AuthInputKind::OAuthOpenAi => AuthPayload::OpenAiOAuth {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            expires_at_ms: 0,
+        },
+        AuthInputKind::ApiKey | AuthInputKind::Bearer | AuthInputKind::LoginMuse => {
+            AuthPayload::Bearer {
+                value: String::new(),
+            }
+        }
     }
 }
 
@@ -1295,7 +1402,13 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
         !m.name.trim().is_empty() && cfg.credentials.iter().any(|p| p.name == m.name.trim());
 
     if !already_added {
-        let placeholder_auth = AuthPayload::Passthrough;
+        // The login fills in the auth: validate everything else with a
+        // stand-in that has no value to check, then store the pending auth.
+        let stand_in = AuthPayload::AnthropicOAuth {
+            access_token: String::new(),
+            refresh_token: String::new(),
+            expires_at_ms: 0,
+        };
         let input = FormInputs {
             name: &m.name,
             kind: m.kind.label(),
@@ -1307,17 +1420,18 @@ fn submit_oauth_add(client: &AdminClient, state: &mut AppState, mut m: ProviderF
             mode: m.provider_mode,
 
             max_concurrent: m.max_concurrent,
-            auth: &placeholder_auth,
+            auth: &stand_in,
             editing_index: None,
             original_name: None,
         };
-        let credential = match validate_provider_form(&input, &cfg) {
+        let mut credential = match validate_provider_form(&input, &cfg) {
             Ok(c) => c,
             Err(e) => {
                 m.error = Some(format!("{e}"));
                 return Modal::ProviderForm(m);
             }
         };
+        credential.auth = pending_login_auth(m.auth_kind);
 
         cfg.credentials.push(credential);
 
@@ -1559,7 +1673,6 @@ fn submit_oauth_edit(
     mut m: ProviderFormModal,
 ) -> Modal {
     use crate::validate::{FormInputs, validate_provider_form};
-    use hub_api::AuthPayload;
 
     let (original_index, original_name) = match &m.mode {
         FormMode::Edit {
@@ -1582,7 +1695,7 @@ fn submit_oauth_edit(
         .credentials
         .get(original_index)
         .map(|p| p.auth.clone())
-        .unwrap_or(AuthPayload::Passthrough);
+        .unwrap_or_else(|| pending_login_auth(m.auth_kind));
 
     let input = FormInputs {
         name: &m.name,
@@ -1727,6 +1840,7 @@ mod modal_key_tests {
     fn recent_item(id: &str) -> RecentRequestItem {
         RecentRequestItem {
             id: id.to_string(),
+            api_key_id: None,
             started_at_ms: 1_700_000_000_000,
             finished_at_ms: None,
             provider: "anthropic".to_string(),
@@ -1781,7 +1895,7 @@ mod modal_key_tests {
             kind: "anthropic".into(),
             mode: Some("enabled".into()),
             enabled: true,
-            auth: AuthPayload::Passthrough,
+            auth: AuthPayload::ApiKey { value: "k".into() },
             anthropic_base_url: None,
             openai_base_url: None,
             thinking_mode: None,
@@ -1820,6 +1934,7 @@ mod modal_key_tests {
         };
         m.name = name.to_string();
         m.provider_mode = mode;
+        m.auth_value = "k".into();
         m
     }
 
@@ -1978,7 +2093,7 @@ mod modal_key_tests {
             kind: "anthropic".into(),
             mode: None,
             enabled: true,
-            auth: hub_api::AuthPayload::Passthrough,
+            auth: hub_api::AuthPayload::ApiKey { value: "k".into() },
             anthropic_base_url: None,
             openai_base_url: None,
             thinking_mode: None,
@@ -2243,5 +2358,158 @@ mod mouse_hittest_tests {
         assert!(!pos_in_rect(12, 5, r));
         assert!(!pos_in_rect(5, 12, r));
         assert!(!pos_in_rect(1, 5, r));
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    use crate::session::SavedSession;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn state_with_temp_session(name: &str) -> AppState {
+        let mut state = AppState::new();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        state.session_path = std::env::temp_dir()
+            .join(format!(
+                "llm-hub-tui-app-{}-{nanos}-{name}",
+                std::process::id()
+            ))
+            .join("tui.toml");
+        state
+    }
+
+    #[test]
+    fn startup_without_session_shows_login() {
+        let client = AdminClient::new("http://127.0.0.1:9");
+        let mut state = state_with_temp_session("nosession");
+        start(&client, None, &mut state);
+        assert_eq!(state.mode, AppMode::Login);
+        assert_eq!(state.login.server_url, "http://127.0.0.1:9");
+        assert_eq!(state.login.focus, LoginField::Username);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn status_401_returns_to_login() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/admin/status"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": {}})))
+            .mount(&server)
+            .await;
+        let client = AdminClient::new("http://127.0.0.1:9");
+        let mut state = state_with_temp_session("expired");
+        let saved = SavedSession {
+            server_url: server.uri(),
+            token: "stale".into(),
+        };
+        crate::session::save(&state.session_path, &saved).unwrap();
+        start(&client, Some(saved), &mut state);
+        assert_eq!(state.mode, AppMode::Login);
+        assert_eq!(state.login.server_url, server.uri());
+        assert_eq!(crate::session::load(&state.session_path), None);
+
+        // A 401 later on, while connected, also returns to the login form.
+        state.mode = AppMode::Connected;
+        let _ = client.get_status();
+        check_unauthorized(&client, &mut state);
+        assert_eq!(state.mode, AppMode::Login);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn login_submit_stores_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "token": "fresh",
+                "user": {"id": 1, "username": "admin", "permissions": []}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(header("authorization", "Bearer fresh"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let client = AdminClient::new("http://127.0.0.1:9");
+        let mut state = state_with_temp_session("submit");
+        start(&client, None, &mut state);
+        state.login.server_url = format!("{}/", server.uri());
+        state.login.username = "admin".into();
+        state.login.password = "secret-pw".into();
+        submit_login(&client, &mut state);
+        assert_eq!(state.mode, AppMode::Connected);
+        assert!(state.login.password.is_empty(), "the password is not kept");
+        assert_eq!(
+            crate::session::load(&state.session_path),
+            Some(SavedSession {
+                server_url: server.uri(),
+                token: "fresh".into()
+            })
+        );
+        assert_eq!(client.token().as_deref(), Some("fresh"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wrong_password_and_rate_limit_show_errors() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth/login"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": {}})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/auth/login"))
+            .respond_with(ResponseTemplate::new(429).set_body_json(json!({"error": {}})))
+            .mount(&server)
+            .await;
+        let client = AdminClient::new(server.uri());
+        let mut state = state_with_temp_session("wrong");
+        start(&client, None, &mut state);
+        state.login.username = "admin".into();
+        state.login.password = "nope".into();
+        submit_login(&client, &mut state);
+        assert_eq!(state.mode, AppMode::Login);
+        assert_eq!(
+            state.login.error.as_deref(),
+            Some("Wrong username or password")
+        );
+        state.login.password = "nope".into();
+        submit_login(&client, &mut state);
+        assert_eq!(
+            state.login.error.as_deref(),
+            Some("Too many attempts, try again later")
+        );
+    }
+}
+
+#[cfg(test)]
+mod logout_tests {
+    use super::*;
+
+    #[test]
+    fn capital_l_on_status_signs_out() {
+        let client = AdminClient::with_token("http://127.0.0.1:9", Some("t".into()));
+        let mut state = AppState::new();
+        state.session_path = std::env::temp_dir()
+            .join(format!("llm-hub-tui-logout-{}", std::process::id()))
+            .join("tui.toml");
+        state.mode = AppMode::Connected;
+        state.set_view(View::Status);
+        handle_key(
+            KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT),
+            &client,
+            &mut state,
+            Rect::new(0, 0, 80, 24),
+        );
+        assert_eq!(state.mode, AppMode::Login);
+        assert_eq!(client.token(), None);
     }
 }

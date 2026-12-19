@@ -33,14 +33,6 @@ pub struct CodexProvider {
 }
 
 impl CodexProvider {
-    pub fn new(http: reqwest::Client) -> Self {
-        Self::build(http, DEFAULT_BASE_URL.into(), AuthHeader::Passthrough, None)
-    }
-
-    pub fn with_base_url(http: reqwest::Client, base_url: impl Into<String>) -> Self {
-        Self::build(http, base_url.into(), AuthHeader::Passthrough, None)
-    }
-
     pub fn with_auth(http: reqwest::Client, auth: AuthHeader) -> Self {
         Self::build(http, DEFAULT_BASE_URL.into(), auth, None)
     }
@@ -171,7 +163,6 @@ impl Provider for CodexProvider {
             .post(&url)
             .body(serialized)
             .header("accept-encoding", "identity");
-        let strip_auth = !matches!(self.auth, AuthHeader::Passthrough);
         for (k, v) in headers {
             if HOP_BY_HOP.contains(&k.as_str()) {
                 continue;
@@ -180,13 +171,12 @@ impl Provider for CodexProvider {
             if k.as_str() == "content-type" {
                 continue;
             }
-            if strip_auth && matches!(k.as_str(), "x-api-key" | "authorization") {
+            if matches!(k.as_str(), "x-api-key" | "authorization") {
                 continue;
             }
             req = req.header(k, v);
         }
         match &self.auth {
-            AuthHeader::Passthrough => {}
             AuthHeader::ApiKey(v) => {
                 req = req.header("x-api-key", v);
             }
@@ -388,37 +378,39 @@ mod tests {
     use super::*;
     use crate::adapters::translation::openai_to_responses::translate_buffered_response;
 
+    fn provider() -> CodexProvider {
+        CodexProvider::with_auth(reqwest::Client::new(), AuthHeader::Bearer("t".into()))
+    }
+
     // -- Task 2: Construction tests --
 
     #[test]
     fn name_is_codex() {
-        let p = CodexProvider::new(reqwest::Client::new());
+        let p = provider();
         assert_eq!(p.name(), "codex");
     }
 
     #[test]
     fn supported_formats_is_openai_only() {
-        let p = CodexProvider::new(reqwest::Client::new());
+        let p = provider();
         assert!(p.supported_formats().has(ApiFormat::OpenAI));
         assert!(!p.supported_formats().has(ApiFormat::Anthropic));
     }
 
     #[test]
     fn default_base_url_points_to_codex() {
-        let p = CodexProvider::new(reqwest::Client::new());
+        let p = provider();
         assert_eq!(p.base_url, "https://chatgpt.com/backend-api/codex");
     }
 
     #[test]
     fn with_base_url_overrides_default() {
-        let p = CodexProvider::with_base_url(reqwest::Client::new(), "http://localhost:1234");
+        let p = CodexProvider::configure(
+            reqwest::Client::new(),
+            Some("http://localhost:1234".into()),
+            AuthHeader::Bearer("t".into()),
+        );
         assert_eq!(p.base_url, "http://localhost:1234");
-    }
-
-    #[test]
-    fn default_auth_is_passthrough() {
-        let p = CodexProvider::new(reqwest::Client::new());
-        assert!(matches!(p.auth, AuthHeader::Passthrough));
     }
 
     #[test]
@@ -434,19 +426,15 @@ mod tests {
 
     #[test]
     fn configure_uses_default_base_url_when_none() {
-        let p = CodexProvider::configure(reqwest::Client::new(), None, AuthHeader::Passthrough);
+        let p =
+            CodexProvider::configure(reqwest::Client::new(), None, AuthHeader::Bearer("t".into()));
         assert_eq!(p.base_url, "https://chatgpt.com/backend-api/codex");
     }
 
     #[test]
     fn parses_model_from_body() {
         let body = br#"{"model":"codex-mini","messages":[]}"#;
-        assert_eq!(
-            CodexProvider::new(reqwest::Client::new())
-                .parse_model(body)
-                .unwrap(),
-            "codex-mini"
-        );
+        assert_eq!(provider().parse_model(body).unwrap(), "codex-mini");
     }
 
     // -- Task 3: Request translation tests --

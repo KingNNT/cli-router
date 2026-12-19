@@ -3,11 +3,20 @@
 #[derive(Debug, Clone)]
 pub struct RequestStart {
     pub id: String, // uuid v4
-    /// The user the request is billed to; `None` until auth (phase 3).
+    /// The user the request is billed to.
     pub user_id: Option<i64>,
+    /// The virtual key the request came with.
+    pub api_key_id: Option<i64>,
     pub provider: String, // 'anthropic'
     pub model: String,
     pub started_at: i64, // epoch ms
+}
+
+/// Which requests a read covers. `None` means no filter on that column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestScope {
+    pub user_id: Option<i64>,
+    pub api_key_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -48,6 +57,8 @@ impl RequestStatus {
 #[derive(Debug, Clone)]
 pub struct RequestRow {
     pub id: String,
+    pub user_id: Option<i64>,
+    pub api_key_id: Option<i64>,
     pub started_at_ms: i64,
     pub finished_at_ms: Option<i64>,
     pub provider: String,

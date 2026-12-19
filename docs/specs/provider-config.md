@@ -86,7 +86,7 @@ Ràng buộc validate (`Config::validate` → `validate_model_list`):
 | `kind` | `string` | ✅ | — | — | Loại upstream, quyết định endpoint mặc định + cách xử lý format/auth. Xem §3. |
 | `mode` | `string?` | ❌ | `"enabled"` | mọi kind | `enabled`, `monitor`, `disabled`. Xem §5e. |
 | `enabled` | `bool?` | ❌ | `true` | mọi kind | **Legacy.** Chỉ được đọc khi `mode` vắng mặt. Daemon luôn ghi ra `mode != disabled`. |
-| `auth` | `AuthPayload` | ❌ | `{"type":"passthrough"}` | mọi kind | Cách proxy xác thực **tới** upstream. Xem §4. |
+| `auth` | `AuthPayload` | ✅ | — | mọi kind | Cách proxy xác thực **tới** upstream. Xem §4. |
 | `anthropic_base_url` | `string?` | ❌ | theo kind | kind có endpoint Anthropic | Ghi đè endpoint **Anthropic-compatible**. |
 | `openai_base_url` | `string?` | ❌ | theo kind | kind có endpoint OpenAI | Ghi đè endpoint **OpenAI-compatible**. Với `deepseek`/`openai`/`codex` (OpenAI-only) đây là endpoint duy nhất. |
 | `format_mode` | `string?` | ❌ | `"both"` | mọi kind trừ `codex` | Quirk của credential: endpoint nào proxy được phép dùng (`both` / `anthropic` / `openai`). Xem §5b. |
@@ -127,26 +127,24 @@ Ràng buộc validate (`Config::validate` → `validate_model_list`):
 
 ## 4. `auth` (`AuthPayload`) — cách xác thực tới upstream
 
-`auth` là object tagged bằng field `type`. Secrets luôn bị redact trong log.
+`auth` là object tagged bằng field `type`. Secrets luôn bị redact trong log. Proxy luôn bỏ `x-api-key` / `Authorization` client gửi (đó là virtual key llm-hub) rồi chèn auth đã cấu hình.
 
 | `type` | Field kèm theo | Áp dụng | Hành vi |
 |--------|-------|---------|---------|
-| `passthrough` (default) | — | mọi kind | Chuyển tiếp nguyên `x-api-key` / `Authorization` client gửi. |
 | `api_key` | `value` | mọi kind | Chèn `x-api-key: <value>`. Với endpoint OpenAI-format của `zai`/`minimax`/`kimi`/`deepseek`, tự convert sang `Authorization: Bearer <value>`. |
 | `bearer` | `value` | mọi kind | Chèn `Authorization: Bearer <value>`. |
 | `anthropic_oauth` | `access_token`, `refresh_token`, `expires_at_ms` | `anthropic` | Session OAuth Anthropic. Proxy tự refresh trước khi hết hạn và retry 1 lần khi gặp 401. |
 | `openai_oauth` | `access_token`, `refresh_token`, `expires_at_ms` | `openai`, `codex` | Session OAuth OpenAI. Cùng cơ chế refresh như trên. |
-| `codex_auto` | — | `codex`, `openai` | Đọc token từ `~/.codex/auth.json` (cache Codex CLI) lúc khởi động và mỗi lần refresh nền. **Không** lưu token trong DB. |
+
+`passthrough` và `codex_auto` đã bị bỏ: config lưu một `auth_type` lạ là lỗi khi load. `llm-hub import-sqlite` chuyển cả hai thành `openai_oauth` rỗng — cần đăng nhập lại hoặc nhập key mới.
 
 Ví dụ các dạng `auth`:
 
 ```jsonc
-{ "type": "passthrough" }
 { "type": "api_key", "value": "sk-ant-..." }
 { "type": "bearer",  "value": "sk-ant-oat-..." }
 { "type": "anthropic_oauth", "access_token": "...", "refresh_token": "...", "expires_at_ms": 1746300000000 }
 { "type": "openai_oauth",    "access_token": "...", "refresh_token": "...", "expires_at_ms": 1746300000000 }
-{ "type": "codex_auto" }
 ```
 
 - `value` được lưu và gửi **nguyên văn**. **Không** có nội suy biến môi trường kiểu `${VAR}` — nếu ghi `"value": "${MOONSHOT_API_KEY}"` thì proxy gửi đúng chuỗi literal `${MOONSHOT_API_KEY}` lên upstream và bị **401**. Dán key thật vào `value`.
@@ -314,7 +312,7 @@ là phần tử của mảng `credentials` / `models` trong payload `PUT /admin/
 ```
 
 - Nhận cả `/v1/messages` và `/v1/chat/completions` (dịch chéo sang Anthropic).
-- Auth: `api_key`, `bearer` (token `claude setup-token`), `anthropic_oauth` (auto-refresh), hoặc `passthrough`.
+- Auth: `api_key`, `bearer` (token `claude setup-token`), hoặc `anthropic_oauth` (auto-refresh).
 
 ### 6.2 Z.ai (GLM)
 
@@ -387,7 +385,7 @@ Endpoint Anthropic mặc định (`.../api/anthropic`) đã trỏ Coding Plan kh
 ```
 
 - **OpenAI-only**, endpoint default `https://api.openai.com/v1`.
-- Auth: `bearer`/`api_key`, hoặc `openai_oauth`/`codex_auto` (OAuth ChatGPT).
+- Auth: `bearer`/`api_key`, hoặc `openai_oauth` (OAuth ChatGPT).
 
 ### 6.5 Codex
 
@@ -396,7 +394,7 @@ Endpoint Anthropic mặc định (`.../api/anthropic`) đã trỏ Coding Plan kh
 {
   "name": "codex",
   "kind": "codex",
-  "auth": { "type": "codex_auto" }   // đọc ~/.codex/auth.json
+  "auth": { "type": "openai_oauth", "access_token": "...", "refresh_token": "...", "expires_at_ms": 0 }
 }
 // models[]
 {
@@ -406,7 +404,7 @@ Endpoint Anthropic mặc định (`.../api/anthropic`) đã trỏ Coding Plan kh
 ```
 
 - Endpoint Codex Responses API (`https://chatgpt.com/backend-api/codex`); proxy dịch OpenAI-format sang Responses.
-- Auth ưu tiên `codex_auto` (không lưu token trong DB) hoặc `openai_oauth`.
+- Auth: `openai_oauth` (đăng nhập qua web UI / TUI).
 - `thinking_level` của target được chèn vào body OpenAI-format trước khi dịch, rồi map sang `reasoning.effort` của Responses API.
 
 ### 6.6 MiniMax
@@ -670,7 +668,7 @@ giá trị cũ. Áp dụng ngay khi lưu.
   `reasoning.effort`, `text.format` (json_schema/json_object) và `stream`. **Không** hỗ trợ
   `previous_response_id` (trả 400) và tool không phải function.
 - `GET /v1/models` — xem §9.
-- `GET /metrics` — Prometheus (chỉ loopback, như `/admin/*`): `cli_router_requests_total`,
+- `GET /metrics` — Prometheus (cần phiên đăng nhập có `usage.read`): `cli_router_requests_total`,
   `cli_router_tokens_total`, `cli_router_cost_usd_total` theo `provider`/`model` (model thật),
   histogram `cli_router_request_duration_seconds` theo `provider`, gauge
   `cli_router_requests_in_flight`. Số liệu tính từ lúc proxy khởi động.
@@ -678,7 +676,7 @@ giá trị cũ. Áp dụng ngay khi lưu.
 ---
 ## 12. Admin API, web UI, TUI
 
-**Admin API** (loopback-only; mọi route config tuần tự hóa dưới một write lock):
+**Admin API** (cần phiên đăng nhập — cookie `llm_hub_session` hoặc `Authorization: Bearer` từ `POST /auth/login` — và quyền của từng route; mọi route config tuần tự hóa dưới một write lock):
 
 | Route | Việc |
 |---|---|

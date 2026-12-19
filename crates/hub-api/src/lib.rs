@@ -3,6 +3,9 @@
 //! depend on this crate so the on-the-wire shape stays in sync.
 
 use serde::{Deserialize, Serialize};
+
+mod auth;
+pub use auth::*;
 use std::collections::BTreeMap;
 
 /// `GET /admin/status`
@@ -213,7 +216,6 @@ pub struct CredentialPayload {
     /// reads it when `mode` is absent.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
     pub auth: AuthPayload,
     #[serde(default)]
     pub anthropic_base_url: Option<String>,
@@ -235,11 +237,9 @@ pub struct CredentialPayload {
     pub sanitize_empty_tools: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AuthPayload {
-    #[default]
-    Passthrough,
     ApiKey {
         value: String,
     },
@@ -258,8 +258,30 @@ pub enum AuthPayload {
         refresh_token: String,
         expires_at_ms: u64,
     },
-    #[serde(rename = "codex_auto")]
-    CodexAuto,
+}
+
+impl AuthPayload {
+    /// The same auth with every secret blanked, for readers who may not see it.
+    pub fn redacted(&self) -> Self {
+        match self {
+            Self::ApiKey { .. } => Self::ApiKey {
+                value: String::new(),
+            },
+            Self::Bearer { .. } => Self::Bearer {
+                value: String::new(),
+            },
+            Self::AnthropicOAuth { expires_at_ms, .. } => Self::AnthropicOAuth {
+                access_token: String::new(),
+                refresh_token: String::new(),
+                expires_at_ms: *expires_at_ms,
+            },
+            Self::OpenAiOAuth { expires_at_ms, .. } => Self::OpenAiOAuth {
+                access_token: String::new(),
+                refresh_token: String::new(),
+                expires_at_ms: *expires_at_ms,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
@@ -332,6 +354,9 @@ pub struct RecentRequestItem {
     /// `None` when the request was a passthrough (no translation).
     #[serde(default)]
     pub translation_direction: Option<String>,
+    /// The virtual key the request came with.
+    #[serde(default)]
+    pub api_key_id: Option<i64>,
     /// Model actually sent upstream when it differs from `model` (virtual model names,
     /// `credential/model` namespaces). `None` for rows recorded before it was
     /// tracked.
@@ -702,12 +727,9 @@ mod config_payload_tests {
     use super::*;
 
     #[test]
-    fn codex_auto_payload_round_trips() {
-        let auth = AuthPayload::CodexAuto;
-        let json = serde_json::to_string(&auth).unwrap();
-        assert!(json.contains("\"type\":\"codex_auto\""));
-        let back: AuthPayload = serde_json::from_str(&json).unwrap();
-        assert_eq!(auth, back);
+    fn auth_payload_rejects_passthrough() {
+        assert!(serde_json::from_str::<AuthPayload>(r#"{"type":"passthrough"}"#).is_err());
+        assert!(serde_json::from_str::<AuthPayload>(r#"{"type":"codex_auto"}"#).is_err());
     }
 
     #[test]
@@ -732,7 +754,9 @@ mod config_payload_tests {
                 kind: "anthropic".into(),
                 mode: None,
                 enabled: true,
-                auth: AuthPayload::Passthrough,
+                auth: AuthPayload::ApiKey {
+                    value: "sk-test".into(),
+                },
                 anthropic_base_url: None,
                 openai_base_url: None,
                 thinking_mode: None,
@@ -801,14 +825,16 @@ mod config_payload_tests {
 
     #[test]
     fn credential_payload_defaults_enabled_to_true() {
-        let json = r#"{"name":"anthropic","kind":"anthropic","auth":{"type":"passthrough"}}"#;
+        let json =
+            r#"{"name":"anthropic","kind":"anthropic","auth":{"type":"api_key","value":"k"}}"#;
         let payload: CredentialPayload = serde_json::from_str(json).unwrap();
         assert!(payload.enabled);
     }
 
     #[test]
     fn credential_payload_carries_mode() {
-        let json = r#"{"name":"zai","kind":"zai","mode":"monitor"}"#;
+        let json =
+            r#"{"name":"zai","kind":"zai","mode":"monitor","auth":{"type":"api_key","value":"k"}}"#;
         let payload: CredentialPayload = serde_json::from_str(json).unwrap();
         assert_eq!(payload.mode.as_deref(), Some("monitor"));
     }

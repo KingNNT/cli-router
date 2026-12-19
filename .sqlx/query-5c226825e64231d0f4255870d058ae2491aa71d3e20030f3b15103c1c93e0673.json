@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                   model,\n                   provider,\n                   COUNT(*)                                       AS \"reqs!\",\n                   COALESCE(SUM(input_tokens), 0)::bigint          AS \"input_tokens!\",\n                   COALESCE(SUM(output_tokens), 0)::bigint         AS \"output_tokens!\",\n                   COALESCE(SUM(cache_read_tokens), 0)::bigint     AS \"cache_read_tokens!\",\n                   COALESCE(SUM(cache_creation_tokens), 0)::bigint AS \"cache_creation_tokens!\",\n                   COALESCE(SUM(cost_usd), 0)::float8              AS \"cost_usd!\"\n               FROM requests\n               WHERE status = 'completed'\n                 AND started_at BETWEEN to_timestamp($1::float8 / 1000)\n                                    AND to_timestamp($2::float8 / 1000)\n                 AND ($3::int8 IS NULL OR user_id = $3)\n                 AND ($4::int8 IS NULL OR api_key_id = $4)\n               GROUP BY model, provider\n               ORDER BY 8 DESC, model ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "model",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "provider",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "reqs!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "input_tokens!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "output_tokens!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "cache_read_tokens!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "cache_creation_tokens!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "cost_usd!",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Float8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "5c226825e64231d0f4255870d058ae2491aa71d3e20030f3b15103c1c93e0673"
+}

@@ -15,6 +15,7 @@ fn start(id: &str, provider: &str, model: &str, started_at: i64) -> RequestStart
     RequestStart {
         id: id.into(),
         user_id: None,
+        api_key_id: None,
         provider: provider.into(),
         model: model.into(),
         started_at,
@@ -86,7 +87,7 @@ async fn insert_started_creates_row_with_status_started(pool: PgPool) {
             .unwrap();
     assert_eq!(status, "started");
     assert_eq!(model, "claude-3-5-sonnet-20241022");
-    let rows = r.recent(10, 0).await.unwrap();
+    let rows = r.recent(10, 0, &Default::default()).await.unwrap();
     assert_eq!(rows[0].started_at_ms, 1_700_000_000_000);
 }
 
@@ -113,7 +114,7 @@ async fn complete_updates_status_and_tokens(pool: PgPool) {
     .unwrap();
 
     let row = r
-        .recent(10, 0)
+        .recent(10, 0, &Default::default())
         .await
         .unwrap()
         .into_iter()
@@ -149,7 +150,7 @@ async fn complete_writes_provider_and_upstream_model(pool: PgPool) {
         .await
         .unwrap();
 
-    let rows = r.recent(10, 0).await.unwrap();
+    let rows = r.recent(10, 0, &Default::default()).await.unwrap();
     let get = |id: &str| rows.iter().find(|x| x.id == id).unwrap();
     assert_eq!(get("attr-1").provider, "zai");
     assert_eq!(get("attr-1").model, "smart");
@@ -180,7 +181,7 @@ async fn fail_records_error_message_and_partial_usage(pool: PgPool) {
     .await
     .unwrap();
 
-    let row = r.recent(1, 0).await.unwrap().remove(0);
+    let row = r.recent(1, 0, &Default::default()).await.unwrap().remove(0);
     assert_eq!(row.status, "errored");
     assert_eq!(row.error_message.as_deref(), Some("client disconnected"));
     assert_eq!(row.input_tokens, Some(10));
@@ -216,7 +217,10 @@ async fn counts_group_by_provider_and_total(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn summarize_empty_db_returns_empty_arrays(pool: PgPool) {
-    let summary = repo(&pool).summarize(0, i64::MAX).await.unwrap();
+    let summary = repo(&pool)
+        .summarize(0, i64::MAX, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(summary.from_ms, 0);
     assert_eq!(summary.to_ms, i64::MAX);
     assert!(summary.daily.is_empty());
@@ -238,7 +242,10 @@ async fn summarize_single_completed_row_aggregates_into_one_daily_and_one_model(
         0.42,
     )
     .await;
-    let summary = repo(&pool).summarize(0, i64::MAX).await.unwrap();
+    let summary = repo(&pool)
+        .summarize(0, i64::MAX, &Default::default())
+        .await
+        .unwrap();
 
     assert_eq!(summary.daily.len(), 1, "expected one daily bucket");
     let d = &summary.daily[0];
@@ -276,13 +283,13 @@ async fn summarize_buckets_days_in_configured_zone(pool: PgPool) {
     .await;
 
     let utc = PgRequestLog::new(pool.clone(), "UTC".into())
-        .summarize(0, i64::MAX)
+        .summarize(0, i64::MAX, &Default::default())
         .await
         .unwrap();
     assert_eq!(utc.daily[0].date, "2026-03-01");
 
     let hcm = PgRequestLog::new(pool.clone(), "Asia/Ho_Chi_Minh".into())
-        .summarize(0, i64::MAX)
+        .summarize(0, i64::MAX, &Default::default())
         .await
         .unwrap();
     assert_eq!(hcm.daily[0].date, "2026-03-02");
@@ -305,7 +312,10 @@ async fn summarize_excludes_errored_and_started_rows(pool: PgPool) {
         0.10,
     )
     .await;
-    let summary = repo(&pool).summarize(0, i64::MAX).await.unwrap();
+    let summary = repo(&pool)
+        .summarize(0, i64::MAX, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(summary.daily.len(), 1);
     assert_eq!(
         summary.daily[0].requests, 1,
@@ -325,7 +335,10 @@ async fn summarize_excludes_rows_outside_range(pool: PgPool) {
     ] {
         seed_completed(&pool, id, at, "anthropic", "m", 1, 1, 0, 0, 0.01).await;
     }
-    let summary = repo(&pool).summarize(2_000, 3_000).await.unwrap();
+    let summary = repo(&pool)
+        .summarize(2_000, 3_000, &Default::default())
+        .await
+        .unwrap();
     let total: u64 = summary.daily.iter().map(|d| d.requests).sum();
     assert_eq!(total, 2, "boundaries inclusive, outside excluded");
     assert_eq!(summary.models[0].requests, 2);
@@ -336,7 +349,10 @@ async fn summarize_orders_models_by_cost_desc(pool: PgPool) {
     seed_completed(&pool, "a1", 1_000, "anthropic", "low", 1, 1, 0, 0, 0.10).await;
     seed_completed(&pool, "a2", 1_000, "anthropic", "high", 1, 1, 0, 0, 5.00).await;
     seed_completed(&pool, "a3", 1_000, "anthropic", "mid", 1, 1, 0, 0, 1.00).await;
-    let summary = repo(&pool).summarize(0, i64::MAX).await.unwrap();
+    let summary = repo(&pool)
+        .summarize(0, i64::MAX, &Default::default())
+        .await
+        .unwrap();
     let names: Vec<_> = summary.models.iter().map(|m| m.model.clone()).collect();
     assert_eq!(names, vec!["high", "mid", "low"]);
 }
@@ -429,7 +445,62 @@ async fn nul_bytes_in_text_are_stored_replaced(pool: PgPool) {
         .await
         .unwrap();
 
-    let rows = r.recent(10, 0).await.unwrap();
+    let rows = r.recent(10, 0, &Default::default()).await.unwrap();
     assert_eq!(rows[0].model, "glm\u{FFFD}x");
     assert_eq!(rows[0].error_message.as_deref(), Some("bad\u{FFFD}byte"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn recent_and_summary_filter_by_user_and_key(pool: PgPool) {
+    use hub::domain::RequestScope;
+    sqlx::raw_sql(
+        "INSERT INTO users (id, username, password_hash) VALUES (1, 'a', 'x'), (2, 'b', 'x');
+         INSERT INTO api_keys (id, user_id, name, prefix, key_hash)
+         VALUES (10, 1, 'k1', 'p1', 'h1'), (11, 1, 'k2', 'p2', 'h2'), (20, 2, 'k3', 'p3', 'h3')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (id, user, key) in [("r1", 1, 10), ("r2", 1, 11), ("r3", 2, 20)] {
+        sqlx::query(
+            "INSERT INTO requests (id, user_id, api_key_id, provider, model, status, started_at,
+                 finished_at, input_tokens, output_tokens, cost_usd)
+             VALUES ($1, $2, $3, 'p', 'm', 'completed', to_timestamp(1000), to_timestamp(1001),
+                 10, 1, 0.5)",
+        )
+        .bind(id)
+        .bind(user as i64)
+        .bind(key as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let r = repo(&pool);
+    let ids = |rows: Vec<hub::domain::RequestRow>| {
+        let mut v: Vec<String> = rows.into_iter().map(|r| r.id).collect();
+        v.sort();
+        v
+    };
+    let all = RequestScope::default();
+    let alice = RequestScope {
+        user_id: Some(1),
+        api_key_id: None,
+    };
+    let key = RequestScope {
+        user_id: Some(1),
+        api_key_id: Some(11),
+    };
+    assert_eq!(
+        ids(r.recent(10, 0, &all).await.unwrap()),
+        ["r1", "r2", "r3"]
+    );
+    assert_eq!(ids(r.recent(10, 0, &alice).await.unwrap()), ["r1", "r2"]);
+    assert_eq!(ids(r.recent(10, 0, &key).await.unwrap()), ["r2"]);
+    assert_eq!(r.count_in(&alice).await.unwrap(), 2);
+    assert_eq!(r.count_in(&key).await.unwrap(), 1);
+    let s = r.summarize(0, i64::MAX, &alice).await.unwrap();
+    assert_eq!(s.daily.iter().map(|d| d.requests).sum::<u64>(), 2);
+    assert_eq!(s.models.iter().map(|m| m.requests).sum::<u64>(), 2);
+    let s = r.summarize(0, i64::MAX, &key).await.unwrap();
+    assert_eq!(s.daily.iter().map(|d| d.requests).sum::<u64>(), 1);
 }

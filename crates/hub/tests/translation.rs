@@ -80,7 +80,6 @@ async fn start_translation_proxy(leaf: Arc<dyn Provider>) -> SocketAddr {
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -124,7 +123,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         "anthropic".to_string(),
         Some("https://api.anthropic.com".to_string()),
         None,
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));
@@ -199,6 +198,8 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
             read.clone(),
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
+        authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
+        access: Arc::new(hub::frameworks::access::Access::in_memory()),
     }
 }
 
@@ -233,7 +234,6 @@ async fn start_translation_proxy_with_repo(
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -285,7 +285,7 @@ async fn anthropic_client_to_openai_upstream_translates_request() {
         "zai".to_string(),
         None,
         Some(upstream.uri()),
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -376,7 +376,7 @@ async fn openai_client_to_anthropic_upstream_translates_request() {
         "anthropic".to_string(),
         Some(upstream.uri()),
         None,
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -466,7 +466,7 @@ async fn passthrough_when_formats_match_no_translation() {
         "anthropic".to_string(),
         Some(upstream.uri()),
         None,
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -543,7 +543,7 @@ async fn translation_direction_persists_in_request_log() {
         "zai".to_string(),
         None,
         Some(upstream.uri()),
-        hub::adapters::providers::AuthHeader::Passthrough,
+        hub::adapters::providers::AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -568,7 +568,7 @@ async fn translation_direction_persists_in_request_log() {
     assert_eq!(resp.status(), 200, "proxy should return 200");
 
     // Verify the persisted row has translation_direction set.
-    let rows = repo.recent(10, 0).await.unwrap();
+    let rows = repo.recent(10, 0, &Default::default()).await.unwrap();
     assert_eq!(rows.len(), 1, "exactly one request row");
     assert_eq!(
         rows[0].translation_direction.as_deref(),

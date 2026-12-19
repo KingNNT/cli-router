@@ -54,15 +54,3 @@ async fn metrics_reflect_served_requests() {
         )
     );
 }
-
-#[tokio::test]
-async fn metrics_reject_a_foreign_host() {
-    let proxy = common::start_with_config(common::config_with_models()).await;
-    let r = reqwest::Client::new()
-        .get(format!("{proxy}/metrics"))
-        .header("host", "evil.example.com")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 403);
-}

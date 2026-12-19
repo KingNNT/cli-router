@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, provider, model, status, error_message,\n                      translation_direction, upstream_model,\n                      input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,\n                      (extract(epoch from started_at) * 1000)::bigint AS \"started_at_ms!\",\n                      (extract(epoch from finished_at) * 1000)::bigint AS finished_at_ms,\n                      cost_usd::float8 AS cost_usd\n               FROM requests\n               ORDER BY started_at DESC\n               LIMIT $1 OFFSET $2",
+  "query": "SELECT id, user_id, api_key_id, provider, model, status, error_message,\n                      translation_direction, upstream_model,\n                      input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,\n                      (extract(epoch from started_at) * 1000)::bigint AS \"started_at_ms!\",\n                      (extract(epoch from finished_at) * 1000)::bigint AS finished_at_ms,\n                      cost_usd::float8 AS cost_usd\n               FROM requests\n               WHERE ($3::int8 IS NULL OR user_id = $3)\n                 AND ($4::int8 IS NULL OR api_key_id = $4)\n               ORDER BY started_at DESC\n               LIMIT $1 OFFSET $2",
   "describe": {
     "columns": [
       {
@@ -10,66 +10,76 @@
       },
       {
         "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "api_key_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
         "name": "provider",
         "type_info": "Text"
       },
       {
-        "ordinal": 2,
+        "ordinal": 4,
         "name": "model",
         "type_info": "Text"
       },
       {
-        "ordinal": 3,
+        "ordinal": 5,
         "name": "status",
         "type_info": "Text"
       },
       {
-        "ordinal": 4,
+        "ordinal": 6,
         "name": "error_message",
         "type_info": "Text"
       },
       {
-        "ordinal": 5,
+        "ordinal": 7,
         "name": "translation_direction",
         "type_info": "Text"
       },
       {
-        "ordinal": 6,
+        "ordinal": 8,
         "name": "upstream_model",
         "type_info": "Text"
       },
       {
-        "ordinal": 7,
+        "ordinal": 9,
         "name": "input_tokens",
         "type_info": "Int8"
       },
       {
-        "ordinal": 8,
+        "ordinal": 10,
         "name": "output_tokens",
         "type_info": "Int8"
       },
       {
-        "ordinal": 9,
+        "ordinal": 11,
         "name": "cache_read_tokens",
         "type_info": "Int8"
       },
       {
-        "ordinal": 10,
+        "ordinal": 12,
         "name": "cache_creation_tokens",
         "type_info": "Int8"
       },
       {
-        "ordinal": 11,
+        "ordinal": 13,
         "name": "started_at_ms!",
         "type_info": "Int8"
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "finished_at_ms",
         "type_info": "Int8"
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "cost_usd",
         "type_info": "Float8"
       }
@@ -77,11 +87,15 @@
     "parameters": {
       "Left": [
         "Int8",
+        "Int8",
+        "Int8",
         "Int8"
       ]
     },
     "nullable": [
       false,
+      true,
+      true,
       false,
       false,
       false,
@@ -97,5 +111,5 @@
       null
     ]
   },
-  "hash": "2071d009b3aa3e12eab8867ee2971704a0cb8b64f07859c6bf53476902d98e21"
+  "hash": "5f67ae5db1324ffc462143daf9c682e753724bef7a5e9b6ad2ffbc50b9f54a97"
 }

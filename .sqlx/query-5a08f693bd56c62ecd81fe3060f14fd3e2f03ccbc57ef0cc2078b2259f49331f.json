@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"n!\" FROM requests\n               WHERE ($1::int8 IS NULL OR user_id = $1)\n                 AND ($2::int8 IS NULL OR api_key_id = $2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5a08f693bd56c62ecd81fe3060f14fd3e2f03ccbc57ef0cc2078b2259f49331f"
+}

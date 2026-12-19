@@ -107,6 +107,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    // The first admin comes from the environment while there are no users.
+    let auth_repo = Arc::new(hub::adapters::storage::pg::auth::PgAuthRepository::new(
+        pool.clone(),
+    ));
+    let env_value = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let admin_username = env_value("LLM_HUB_ADMIN_USERNAME");
+    let admin_password = env_value("LLM_HUB_ADMIN_PASSWORD");
+    let created = hub::application::auth::BootstrapAdmin::new(
+        auth_repo.clone(),
+        auth_repo.clone(),
+        Arc::new(hub::adapters::auth::Argon2Hasher),
+    )
+    .run(admin_username.as_deref(), admin_password.as_deref())
+    .await
+    .unwrap_or_else(|e| fail(format!("cannot create the first admin: {e}")));
+    if created {
+        tracing::info!(
+            username = admin_username.as_deref().unwrap_or_default(),
+            "created admin user"
+        );
+    }
+
     // Config repository — the database is the single source of truth.
     let config_repo: Arc<dyn ConfigRepository> =
         Arc::new(PgConfigRepository::new(pool.clone(), secrets));
@@ -214,13 +236,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hub::adapters::providers::builder::LiveAccountUsage::new(cfg_lock.clone()),
     );
 
+    let access = Arc::new(hub::frameworks::access::Access::new(
+        auth_repo.clone(),
+        auth_repo.clone(),
+        Arc::new(hub::adapters::auth::Argon2Hasher),
+        Arc::new(hub::adapters::auth::RandomTokens),
+        clock.clone(),
+    ));
+
     let use_case = Arc::new(HandleMessages::new(
         provider,
         request_log,
         pricing,
         clock,
-        // Requests are not tied to a user until auth lands (phase 3).
-        None,
         quota_port.clone(),
     ));
 
@@ -343,6 +371,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         quota_status,
         account_usage,
         metrics,
+        authenticator: access.service.clone(),
+        access,
     };
 
     let addr = resolve_listen_addr(cli_router_bind.as_deref(), cli_router_port.as_deref(), port)?;

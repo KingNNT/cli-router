@@ -139,7 +139,9 @@ fn hot_reload_preserves_quota_enforcement() {
         credentials: vec![CredentialConfig {
             name: "anthropic".into(),
             kind: ProviderKind::Anthropic,
-            auth: AuthConfig::Passthrough,
+            auth: AuthConfig::ApiKey {
+                value: "test-key".into(),
+            },
             anthropic_base_url: Some("https://api.anthropic.com".into()),
             openai_base_url: None,
             thinking_mode: hub::config::ThinkingMode::SplitOnly,

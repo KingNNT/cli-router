@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO requests (id, user_id, api_key_id, provider, model, status, started_at) VALUES ($1, $2, $3, $4, $5, 'started', to_timestamp($6::float8 / 1000))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "26054d90cb26ada1fbd7dbe222306f89f5ec867b237d584d8c0fa7b0132cfef7"
+}

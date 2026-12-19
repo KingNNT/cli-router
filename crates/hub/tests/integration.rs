@@ -51,7 +51,7 @@ async fn start_proxy(upstream_url: String) -> (SocketAddr, Arc<InMemoryRequestLo
         "anthropic".to_string(),
         Some(upstream_url),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http,
     ));
@@ -65,7 +65,6 @@ async fn start_proxy(upstream_url: String) -> (SocketAddr, Arc<InMemoryRequestLo
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -107,7 +106,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         "anthropic".to_string(),
         Some("https://api.anthropic.com".to_string()),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));
@@ -182,6 +181,8 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
             read.clone(),
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
+        authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
+        access: Arc::new(hub::frameworks::access::Access::in_memory()),
     }
 }
 
@@ -306,7 +307,7 @@ async fn admin_config_put_saves_to_db_and_replaces_in_memory() {
         "anthropic".to_string(),
         Some(upstream.uri()),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         reqwest::Client::new(),
     ));
@@ -318,7 +319,6 @@ async fn admin_config_put_saves_to_db_and_replaces_in_memory() {
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -433,7 +433,9 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         credentials: vec![CredentialConfig {
             name: "anthropic".into(),
             kind: ProviderKind::Anthropic,
-            auth: AuthConfig::Passthrough,
+            auth: AuthConfig::ApiKey {
+                value: "test-key".into(),
+            },
             anthropic_base_url: Some(upstream_a.uri()),
             openai_base_url: None,
             thinking_mode: hub::config::ThinkingMode::SplitOnly,
@@ -483,7 +485,6 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
     let oauth_sessions = Arc::new(hub::adapters::oauth::OAuthSessionStore::new());
@@ -554,6 +555,8 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
             read.clone(),
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
+        authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
+        access: Arc::new(hub::frameworks::access::Access::in_memory()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -579,7 +582,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         "credentials": [{
             "name": "anthropic",
             "kind": "anthropic",
-            "auth": {"type": "passthrough"},
+            "auth": {"type": "api_key", "value": "test-key"},
             "anthropic_base_url": upstream_b.uri(),
         }],
         "models": [{
@@ -640,7 +643,11 @@ async fn buffered_request_forwards_and_records_usage() {
 
     // Allow async write to land.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let row = log.recent(1, 0).await.unwrap().remove(0);
+    let row = log
+        .recent(1, 0, &Default::default())
+        .await
+        .unwrap()
+        .remove(0);
     let (status, input, output) = (
         row.status,
         row.input_tokens.unwrap(),
@@ -678,7 +685,11 @@ async fn streaming_request_forwards_chunks_and_records_usage() {
     assert!(received.contains("message_stop"), "stream body forwarded");
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let row = log.recent(1, 0).await.unwrap().remove(0);
+    let row = log
+        .recent(1, 0, &Default::default())
+        .await
+        .unwrap()
+        .remove(0);
     let (status, input, output) = (
         row.status,
         row.input_tokens.unwrap(),
@@ -774,7 +785,12 @@ async fn upstream_error_is_forwarded_and_row_is_marked_errored() {
     assert_eq!(resp.status(), 401);
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let status = log.recent(1, 0).await.unwrap().remove(0).status;
+    let status = log
+        .recent(1, 0, &Default::default())
+        .await
+        .unwrap()
+        .remove(0)
+        .status;
     assert_eq!(status, "errored");
 }
 
@@ -794,7 +810,7 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
                 "anthropic".to_string(),
                 Some(primary_url.clone()),
                 None,
-                AuthHeader::Passthrough,
+                AuthHeader::ApiKey("test-key".into()),
                 Quirks::none(),
                 http.clone(),
             ));
@@ -807,7 +823,7 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
                     "anthropic".to_string(),
                     Some(u.clone()),
                     None,
-                    AuthHeader::Passthrough,
+                    AuthHeader::ApiKey("test-key".into()),
                     Quirks::none(),
                     http.clone(),
                 ));
@@ -846,7 +862,6 @@ async fn start_routing_proxy(rules: Vec<(&'static str, String, Vec<String>)>) ->
         request_log,
         pricing,
         clock,
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -1298,13 +1313,13 @@ async fn count_tokens_for_a_responses_model_never_reaches_the_responses_endpoint
         request_log,
         Arc::new(NullPricing),
         Arc::new(SystemClock),
-        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     );
 
     let body = Bytes::from(r#"{"model":"grok-4.5","messages":[{"role":"user","content":"hi"}]}"#);
     let out = use_case
         .count_tokens(CountTokensInput {
+            caller: hub::adapters::auth::FixedAuthenticator::allow_all().0,
             headers: HeaderMap::new(),
             body,
         })

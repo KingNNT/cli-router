@@ -43,22 +43,13 @@ impl CodexAccountUsage {
     }
 }
 
-fn resolve_token(auth: &AuthConfig) -> Result<Option<String>, ProxyError> {
+fn resolve_token(auth: &AuthConfig) -> Option<String> {
     match auth {
-        AuthConfig::CodexAuto => crate::adapters::oauth::openai::read_auth_json()
-            .map(|tokens| Some(tokens.access_token))
-            .map_err(|e| ProxyError::UpstreamUsage {
-                provider: "codex".to_string(),
-                message: format!(
-                    "CodexAuto requires ~/.codex/auth.json. Run `codex login` first. ({e})"
-                ),
-            }),
         AuthConfig::OpenAiOAuth { access_token, .. }
         | AuthConfig::Bearer {
             value: access_token,
-        } => Ok(Some(access_token.clone())),
-        AuthConfig::ApiKey { .. } | AuthConfig::Passthrough => Ok(None),
-        AuthConfig::AnthropicOAuth { .. } => Ok(None),
+        } => Some(access_token.clone()),
+        AuthConfig::ApiKey { .. } | AuthConfig::AnthropicOAuth { .. } => None,
     }
 }
 
@@ -167,11 +158,7 @@ const PROBE_BACKOFFS: [Duration; MAX_PROBE_ATTEMPTS - 1] =
 
 impl AccountUsagePort for CodexAccountUsage {
     fn fetch_usage(&self) -> Option<Result<ProviderAccountUsage, ProxyError>> {
-        let mut token = match resolve_token(&self.auth) {
-            Ok(Some(token)) => token,
-            Ok(None) => return None,
-            Err(e) => return Some(Err(e)),
-        };
+        let token = resolve_token(&self.auth)?;
 
         if token.trim().is_empty() {
             return None;
@@ -179,9 +166,9 @@ impl AccountUsagePort for CodexAccountUsage {
 
         // Retry transient backend failures (network blips, Cloudflare
         // hiccups, 5xx without rate-limit headers) with backoff before
-        // giving up. The token is the same on every attempt; if it is
-        // genuinely stale, the CodexAuto branch below re-reads it.
-        let mut outcome = run_with_retry(MAX_PROBE_ATTEMPTS, &PROBE_BACKOFFS, |attempt| {
+        // giving up. OpenAiOAuth tokens are managed by the background
+        // refresh task, so the token is the same on every attempt.
+        let outcome = run_with_retry(MAX_PROBE_ATTEMPTS, &PROBE_BACKOFFS, |attempt| {
             if attempt > 0 {
                 tracing::info!(
                     provider = %self.provider_name,
@@ -197,25 +184,6 @@ impl AccountUsagePort for CodexAccountUsage {
                 RetryStep::Done(result)
             }
         });
-
-        // If all retries failed with HttpErrorNoHeaders and the user is
-        // using CodexAuto, the token may be stale — re-read ~/.codex/auth.json
-        // and probe one last time. OpenAiOAuth tokens are managed by the
-        // background refresh task, so we do not touch them here.
-        if matches!(outcome, ProbeOutcome::HttpErrorNoHeaders)
-            && matches!(self.auth, AuthConfig::CodexAuto)
-        {
-            tracing::info!(
-                provider = %self.provider_name,
-                "Codex account probe still failing; re-reading ~/.codex/auth.json and retrying"
-            );
-            if let Ok(Some(fresh_token)) = resolve_token(&self.auth)
-                && fresh_token != token
-            {
-                token = fresh_token;
-                outcome = self.probe_once(&token);
-            }
-        }
 
         Some(match outcome {
             ProbeOutcome::Success(usage) => Ok(usage),
@@ -492,7 +460,7 @@ mod tests {
             value: "token-123".to_string(),
         };
 
-        let token = resolve_token(&auth).expect("bearer auth should resolve");
+        let token = resolve_token(&auth);
 
         assert_eq!(token, Some("token-123".to_string()));
     }
@@ -505,7 +473,7 @@ mod tests {
             expires_at_ms: 1_779_333_600_000,
         };
 
-        let token = resolve_token(&auth).expect("oauth auth should resolve");
+        let token = resolve_token(&auth);
 
         assert_eq!(token, Some("access-123".to_string()));
     }
@@ -516,16 +484,7 @@ mod tests {
             value: "sk-test".to_string(),
         };
 
-        let token = resolve_token(&auth).expect("api key should be cleanly unsupported");
-
-        assert_eq!(token, None);
-    }
-
-    #[test]
-    fn passthrough_auth_is_not_supported_for_account_refresh() {
-        let auth = crate::config::AuthConfig::Passthrough;
-
-        let token = resolve_token(&auth).expect("passthrough should be cleanly unsupported");
+        let token = resolve_token(&auth);
 
         assert_eq!(token, None);
     }

@@ -15,6 +15,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Tabs, Wrap};
 
 pub fn draw(f: &mut Frame, state: &AppState) {
+    if state.mode == AppMode::Login {
+        draw_login(f, f.area(), &state.login);
+        return;
+    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -357,16 +361,12 @@ fn credential_summary(cfg: &hub_api::ConfigPayload) -> String {
     let mut oauth = 0usize;
     let mut api_key = 0usize;
     let mut bearer = 0usize;
-    let mut passthrough = 0usize;
-    let mut codex_auto = 0usize;
 
     for credential in &cfg.credentials {
         match credential.auth {
             AuthPayload::AnthropicOAuth { .. } | AuthPayload::OpenAiOAuth { .. } => oauth += 1,
             AuthPayload::ApiKey { .. } => api_key += 1,
             AuthPayload::Bearer { .. } => bearer += 1,
-            AuthPayload::Passthrough => passthrough += 1,
-            AuthPayload::CodexAuto => codex_auto += 1,
         }
     }
 
@@ -379,12 +379,6 @@ fn credential_summary(cfg: &hub_api::ConfigPayload) -> String {
     }
     if bearer > 0 {
         parts.push(format!("{} Bearer", bearer));
-    }
-    if passthrough > 0 {
-        parts.push(format!("{} passthrough", passthrough));
-    }
-    if codex_auto > 0 {
-        parts.push(format!("{} Codex auto", codex_auto));
     }
     parts.join(" · ")
 }
@@ -992,6 +986,83 @@ fn draw_requests_footer(f: &mut Frame, area: Rect, reqs: &crate::app::RequestsPa
     f.render_widget(footer, area);
 }
 
+// ---- Login ----
+
+fn draw_login(f: &mut Frame, area: Rect, form: &crate::app::LoginForm) {
+    use crate::app::LoginField;
+    let rect = centered_rect(60, 50, area);
+    f.render_widget(Clear, rect);
+    let field = |label: &str, value: String, which: LoginField| {
+        let focused = form.focus == which;
+        let style = if focused {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let cursor = if focused { "▏" } else { "" };
+        Line::from(vec![
+            Span::styled(format!("{label:<10}"), style),
+            Span::raw(format!("{value}{cursor}")),
+        ])
+    };
+    let mut lines = vec![
+        Line::from(""),
+        field("Server", form.server_url.clone(), LoginField::ServerUrl),
+        field("Username", form.username.clone(), LoginField::Username),
+        field(
+            "Password",
+            "•".repeat(form.password.chars().count()),
+            LoginField::Password,
+        ),
+        Line::from(""),
+    ];
+    if let Some(err) = &form.error {
+        lines.push(Line::from(Span::styled(
+            err.clone(),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        "Enter sign in · Tab next field · Esc quit",
+        Style::default().fg(Color::DarkGray),
+    )));
+    let block = Block::default()
+        .title(" Sign in to llm-hub ")
+        .borders(Borders::ALL);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+#[cfg(test)]
+mod login_render_tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn login_screen_masks_the_password() {
+        let mut state = AppState::new();
+        state.mode = AppMode::Login;
+        state.login = crate::app::LoginForm::new("http://127.0.0.1:8787".into());
+        state.login.username = "admin".into();
+        state.login.password = "hunter22".into();
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw(f, &state)).unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Sign in to llm-hub"));
+        assert!(text.contains("admin"));
+        assert!(text.contains("••••••••"));
+        assert!(!text.contains("hunter22"));
+    }
+}
+
 // ---- Status line ----
 
 fn draw_status_line(f: &mut Frame, area: Rect, state: &AppState) {
@@ -1002,7 +1073,7 @@ fn draw_status_line(f: &mut Frame, area: Rect, state: &AppState) {
             .add_modifier(Modifier::BOLD),
     ))];
     match state.mode {
-        AppMode::Connected => {}
+        AppMode::Connected | AppMode::Login => {}
         AppMode::ProxyRequired => {
             line.push(Line::from(Span::styled(
                 "⚠ Proxy required — config lives in SQLite DB",
@@ -1119,12 +1190,10 @@ fn draw_error(f: &mut Frame, area: Rect, err: &str) {
 
 fn auth_summary(a: &AuthPayload) -> String {
     match a {
-        AuthPayload::Passthrough => "passthrough".into(),
         AuthPayload::ApiKey { value } => format!("api_key: {}", redact(value)),
         AuthPayload::Bearer { value } => format!("bearer: {}", redact(value)),
         AuthPayload::AnthropicOAuth { .. } => "anthropic_oauth".into(),
         AuthPayload::OpenAiOAuth { .. } => "openai_oauth".into(),
-        AuthPayload::CodexAuto => "codex_auto".into(),
     }
 }
 
@@ -1453,6 +1522,7 @@ fn draw_help_modal(f: &mut Frame) {
         Line::from("  5                     usage tab"),
         Line::from("  Esc                   back to status (dashboard)"),
         Line::from("  r                     refresh current view"),
+        Line::from("  L (Status tab)        sign out"),
         Line::from("  ?                     toggle this help"),
         Line::from("  q / Ctrl+C            quit"),
         Line::from(""),
@@ -1753,7 +1823,7 @@ mod tests {
                 kind: "anthropic".into(),
                 mode: Some("monitor".into()),
                 enabled: false,
-                auth: AuthPayload::Passthrough,
+                auth: AuthPayload::ApiKey { value: "k".into() },
                 anthropic_base_url: Some("https://api.anthropic.com".into()),
                 openai_base_url: None,
                 thinking_mode: None,
@@ -1766,7 +1836,7 @@ mod tests {
                 kind: "zai".into(),
                 mode: Some("enabled".into()),
                 enabled: true,
-                auth: AuthPayload::Passthrough,
+                auth: AuthPayload::ApiKey { value: "k".into() },
                 anthropic_base_url: Some("https://api.z.ai/api/anthropic".into()),
                 openai_base_url: None,
                 thinking_mode: None,

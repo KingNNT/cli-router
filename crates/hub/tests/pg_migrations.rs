@@ -20,3 +20,20 @@ async fn migrations_create_every_table(pool: sqlx::PgPool) {
         assert!(tables.iter().any(|x| x == t), "missing {t}: {tables:?}");
     }
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn auth_seed_has_catalogue_and_admin_role(pool: sqlx::PgPool) {
+    let permissions: i64 = sqlx::query_scalar("SELECT count(*) FROM permissions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(permissions, 11);
+    let admin: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM role_has_permissions rp
+         JOIN roles r ON r.id = rp.role_id WHERE r.name = 'admin'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(admin, 11);
+}

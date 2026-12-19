@@ -145,19 +145,10 @@ mod tests {
 
     #[test]
     fn auth_types_per_kind_match_provider_config_spec() {
-        const BASIC: &[&str] = &["passthrough", "api_key", "bearer"];
-        const OPENAI: &[&str] = &[
-            "passthrough",
-            "api_key",
-            "bearer",
-            "openai_oauth",
-            "codex_auto",
-        ];
+        const BASIC: &[&str] = &["api_key", "bearer"];
+        const OPENAI: &[&str] = &["api_key", "bearer", "openai_oauth"];
         let expected: Vec<(String, Vec<String>)> = [
-            (
-                "anthropic",
-                &["passthrough", "api_key", "bearer", "anthropic_oauth"][..],
-            ),
+            ("anthropic", &["api_key", "bearer", "anthropic_oauth"][..]),
             ("zai", BASIC),
             ("deepseek", BASIC),
             ("openai", OPENAI),
@@ -193,15 +184,9 @@ mod tests {
     }
 
     #[test]
-    fn codex_auth_types_include_codex_auto() {
-        let codex = kinds().into_iter().find(|k| k.kind == "codex").unwrap();
-        assert!(codex.auth_types.iter().any(|t| t == "codex_auto"));
-    }
-
-    #[test]
     fn auth_types_are_valid_auth_payload_tags() {
         for info in kinds() {
-            assert!(info.auth_types.iter().any(|t| t == "passthrough"));
+            assert!(info.auth_types.iter().any(|t| t == "api_key"));
             for t in &info.auth_types {
                 let parsed: Result<hub_api::AuthPayload, _> =
                     serde_json::from_value(serde_json::json!({

@@ -34,3 +34,4 @@ utoipa-swagger-ui = { version = "8", features = ["axum"] }
 utoipa-redoc = { version = "5", features = ["axum"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "macros", "migrate", "chrono", "json"] }
 aes-gcm = "0.10"
+argon2 = "0.5"

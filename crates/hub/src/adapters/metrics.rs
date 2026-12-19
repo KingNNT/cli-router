@@ -276,6 +276,7 @@ mod tests {
         log.insert_started(&RequestStart {
             id: id.into(),
             user_id: None,
+            api_key_id: None,
             provider: "router".into(),
             model: model.into(),
             started_at: at,

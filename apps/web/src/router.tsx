@@ -3,17 +3,35 @@ import {
   createRoute,
   createRouter,
   lazyRouteComponent,
+  Outlet,
   type RouterHistory,
   redirect,
 } from "@tanstack/react-router";
-import { RootLayout } from "./components/RootLayout";
+import { AuthGate } from "./auth/AuthGate";
 import { RouteError, RoutePending } from "./components/RouteFallbacks";
+import { LoginScreen } from "./routes/login";
 import { StatusScreen } from "./routes/status";
 
-const rootRoute = createRootRoute({ component: RootLayout });
+const rootRoute = createRootRoute({ component: Outlet });
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/login",
+  validateSearch: (search: Record<string, unknown>): { redirect?: string } => ({
+    redirect: typeof search.redirect === "string" ? search.redirect : undefined,
+  }),
+  component: LoginScreen,
+});
+
+/** Every page but `/login`: needs a session, renders inside the sidebar layout. */
+const appRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "app",
+  component: AuthGate,
+});
 
 const indexRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/",
   beforeLoad: () => {
     throw redirect({ to: "/status", replace: true });
@@ -21,13 +39,13 @@ const indexRoute = createRoute({
 });
 
 const statusRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/status",
   component: StatusScreen,
 });
 
 const credentialsRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/credentials",
   component: lazyRouteComponent(
     () => import("./routes/accounts"),
@@ -36,7 +54,7 @@ const credentialsRoute = createRoute({
 });
 
 const modelsRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/models",
   component: lazyRouteComponent(
     () => import("./routes/models"),
@@ -45,13 +63,13 @@ const modelsRoute = createRoute({
 });
 
 const quotaRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/quota",
   component: lazyRouteComponent(() => import("./routes/quota"), "QuotaScreen"),
 });
 
 const settingsRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/settings",
   component: lazyRouteComponent(
     () => import("./routes/settings"),
@@ -60,8 +78,11 @@ const settingsRoute = createRoute({
 });
 
 const requestsRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/requests",
+  validateSearch: (search: Record<string, unknown>): { key?: number } => ({
+    key: typeof search.key === "number" ? search.key : undefined,
+  }),
   component: lazyRouteComponent(
     () => import("./routes/requests"),
     "RequestsScreen",
@@ -69,13 +90,13 @@ const requestsRoute = createRoute({
 });
 
 const usageRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/usage",
   component: lazyRouteComponent(() => import("./routes/usage"), "UsageScreen"),
 });
 
 const accountRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => appRoute,
   path: "/account",
   component: lazyRouteComponent(
     () => import("./routes/account"),
@@ -83,7 +104,19 @@ const accountRoute = createRoute({
   ),
 });
 
-const routeTree = rootRoute.addChildren([
+const keysRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/keys",
+  component: lazyRouteComponent(() => import("./routes/keys"), "KeysScreen"),
+});
+
+const usersRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/users",
+  component: lazyRouteComponent(() => import("./routes/users"), "UsersScreen"),
+});
+
+const appRoutes = appRoute.addChildren([
   indexRoute,
   statusRoute,
   credentialsRoute,
@@ -93,7 +126,11 @@ const routeTree = rootRoute.addChildren([
   usageRoute,
   accountRoute,
   settingsRoute,
+  keysRoute,
+  usersRoute,
 ]);
+
+const routeTree = rootRoute.addChildren([loginRoute, appRoutes]);
 
 export function createAppRouter(history?: RouterHistory) {
   return createRouter({

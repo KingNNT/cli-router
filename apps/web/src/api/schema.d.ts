@@ -100,6 +100,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_keys_handler"];
+        put?: never;
+        post: operations["create_key_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revoke_key_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/models": {
         parameters: {
             query?: never;
@@ -212,6 +244,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["permissions_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/quota": {
         parameters: {
             query?: never;
@@ -260,6 +308,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_roles_handler"];
+        put?: never;
+        post: operations["create_role_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/roles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_role_handler"];
+        post?: never;
+        delete: operations["delete_role_handler"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/settings": {
         parameters: {
             query?: never;
@@ -300,6 +380,86 @@ export interface paths {
             cookie?: never;
         };
         get: operations["usage_summary_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_users_handler"];
+        put?: never;
+        post: operations["create_user_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/users/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_user_handler"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["login_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["logout_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["me_handler"];
         put?: never;
         post?: never;
         delete?: never;
@@ -470,10 +630,25 @@ export interface components {
         ApiError: {
             error: string;
         };
+        /** @description One virtual API key. The secret itself is never listed. */
+        ApiKeyPayload: {
+            /** Format: int64 */
+            created_at_ms: number;
+            /** Format: int64 */
+            expires_at_ms?: number | null;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            last_used_at_ms?: number | null;
+            name: string;
+            permissions: string[];
+            /** @description First 8 characters after `sk-hub-`, to recognise the key. */
+            prefix: string;
+            /** Format: int64 */
+            revoked_at_ms?: number | null;
+            roles: string[];
+        };
         AuthPayload: {
-            /** @enum {string} */
-            type: "passthrough";
-        } | {
             /** @enum {string} */
             type: "api_key";
             value: string;
@@ -495,9 +670,6 @@ export interface components {
             refresh_token: string;
             /** @enum {string} */
             type: "openai_oauth";
-        } | {
-            /** @enum {string} */
-            type: "codex_auto";
         };
         /** @description `POST /admin/oauth/anthropic/complete` request body. */
         CompleteOAuthRequest: {
@@ -548,6 +720,27 @@ export interface components {
             /** @description System prompt (included in count). */
             system?: string | null;
         };
+        /** @description `POST /admin/keys` */
+        CreateApiKeyRequest: {
+            /** Format: int64 */
+            expires_at_ms?: number | null;
+            name: string;
+            /** @description e.g. `llm.invoke:glm-*`, `usage.ingest`. */
+            permissions?: string[];
+            roles?: string[];
+        };
+        /** @description `POST /admin/keys` response: `key` is shown only this once. */
+        CreateApiKeyResponse: {
+            key: string;
+            record: components["schemas"]["ApiKeyPayload"];
+        };
+        /** @description `POST /admin/users` */
+        CreateUserRequest: {
+            password: string;
+            permissions?: string[];
+            roles?: string[];
+            username: string;
+        };
         CredentialKindInfo: {
             /** @description `AuthPayload` `type` tags this kind accepts. */
             auth_types: string[];
@@ -590,7 +783,7 @@ export interface components {
         /** @description One upstream account or key. */
         CredentialPayload: {
             anthropic_base_url?: string | null;
-            auth?: components["schemas"]["AuthPayload"];
+            auth: components["schemas"]["AuthPayload"];
             /**
              * @description Two-state flag. The daemon writes it as `mode == enabled` and only
              *     reads it when `mode` is absent.
@@ -653,6 +846,28 @@ export interface components {
         /** @description Wire body of every `ProxyError` response: `{"error":{"type":...,"message":...}}`. */
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
+        };
+        /** @description `POST /auth/login` */
+        LoginRequest: {
+            password: string;
+            username: string;
+        };
+        /**
+         * @description `POST /auth/login` response. The same token is also set as the
+         *     `llm_hub_session` cookie; clients without cookies (the TUI) send it as
+         *     `Authorization: Bearer`.
+         */
+        LoginResponse: {
+            token: string;
+            user: components["schemas"]["MeResponse"];
+        };
+        /** @description `GET /auth/me`, and the user part of a login response. */
+        MeResponse: {
+            /** Format: int64 */
+            id: number;
+            /** @description Effective permissions (direct ∪ roles), sorted. */
+            permissions: string[];
+            username: string;
         };
         /** @description Per-model usage breakdown item. */
         ModelBreakdownItemDto: {
@@ -763,6 +978,13 @@ export interface components {
              */
             top_p?: number | null;
         };
+        /**
+         * @description `GET /admin/permissions`: the seeded catalogue. `llm.invoke:<glob>`
+         *     names beyond `llm.invoke:*` are free-form.
+         */
+        PermissionCatalogue: {
+            names: string[];
+        };
         ProviderAccountUsageDto: {
             error_message?: string | null;
             model_usage?: null | components["schemas"]["ModelUsageDto"];
@@ -817,6 +1039,11 @@ export interface components {
             quotas: components["schemas"]["QuotaStatusDto"][];
         };
         RecentRequestItem: {
+            /**
+             * Format: int64
+             * @description The virtual key the request came with.
+             */
+            api_key_id?: number | null;
             /** Format: int64 */
             cache_creation_tokens?: number | null;
             /** Format: int64 */
@@ -878,6 +1105,20 @@ export interface components {
             stream?: boolean | null;
             /** @description Function tools. */
             tools?: unknown[] | null;
+        };
+        RolePayload: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            permissions: string[];
+        };
+        /**
+         * @description `POST /admin/roles` and `PUT /admin/roles/{id}` (the name is ignored on
+         *     update).
+         */
+        RoleRequest: {
+            name: string;
+            permissions?: string[];
         };
         /** @description Retries for transient upstream failures and a per-attempt timeout. */
         RouterSettingsPayload: {
@@ -1003,6 +1244,13 @@ export interface components {
             status_code?: number | null;
             success: boolean;
         };
+        /** @description `PUT /admin/users/{id}` — omitted fields stay unchanged. */
+        UpdateUserRequest: {
+            is_active?: boolean | null;
+            password?: string | null;
+            permissions?: string[] | null;
+            roles?: string[] | null;
+        };
         UsageSubItemDto: {
             label: string;
             /** Format: int64 */
@@ -1037,6 +1285,18 @@ export interface components {
             used?: number | null;
             /** Format: double */
             used_pct: number;
+        };
+        UserPayload: {
+            /** Format: int64 */
+            created_at_ms: number;
+            /** Format: int64 */
+            id: number;
+            is_active: boolean;
+            /** Format: int64 */
+            last_login_at_ms?: number | null;
+            permissions: string[];
+            roles: string[];
+            username: string;
         };
     };
     responses: never;
@@ -1307,6 +1567,92 @@ export interface operations {
             };
         };
     };
+    list_keys_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's API keys */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyPayload"][];
+                };
+            };
+        };
+    };
+    create_key_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Created; `key` is shown only this once */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateApiKeyResponse"];
+                };
+            };
+            /** @description No permission or role, unknown name, or past expiry */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A permission the caller does not hold */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revoke_key_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Key id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No live key of the caller with this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     update_models_handler: {
         parameters: {
             query?: never;
@@ -1493,6 +1839,26 @@ export interface operations {
             };
         };
     };
+    permissions_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The seeded permission catalogue */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PermissionCatalogue"];
+                };
+            };
+        };
+    };
     update_quota_handler: {
         parameters: {
             query?: never;
@@ -1553,6 +1919,8 @@ export interface operations {
                 limit?: number;
                 /** @description Row offset for pagination */
                 offset?: number;
+                /** @description Only requests made with this API key id */
+                key?: number;
             };
             header?: never;
             path?: never;
@@ -1571,6 +1939,117 @@ export interface operations {
             };
             /** @description Internal error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_roles_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every role */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolePayload"][];
+                };
+            };
+        };
+    };
+    create_role_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RolePayload"];
+                };
+            };
+            /** @description Name taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_role_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Role id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Permissions replaced */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The admin role is fixed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_role_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Role id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The admin role is fixed */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1645,6 +2124,8 @@ export interface operations {
                 from: number;
                 /** @description End timestamp (epoch ms) */
                 to: number;
+                /** @description Only requests made with this API key id */
+                key?: number;
             };
             header?: never;
             path?: never;
@@ -1663,6 +2144,174 @@ export interface operations {
             };
             /** @description Internal error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_users_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPayload"][];
+                };
+            };
+        };
+    };
+    create_user_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPayload"];
+                };
+            };
+            /** @description Username taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_user_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPayload"];
+                };
+            };
+            /** @description No such user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    login_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Signed in; also sets the session cookie */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            /** @description Wrong username or password */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many failed attempts for this username or address */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    logout_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed out; the session cookie is cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    me_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The signed-in user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeResponse"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

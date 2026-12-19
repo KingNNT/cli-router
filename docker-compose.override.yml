@@ -11,6 +11,9 @@ services:
       DATABASE_URL: postgres://llm_hub:llm_hub@postgres:5432/llm_hub
       # Dev-only key (32 zero bytes) unless LLM_HUB_DEV_MASTER_KEY is set.
       LLM_HUB_MASTER_KEY: ${LLM_HUB_DEV_MASTER_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+      # Dev sign-in for the web UI / TUI (first start of an empty dev DB only).
+      LLM_HUB_ADMIN_USERNAME: ${LLM_HUB_DEV_ADMIN_USERNAME:-admin}
+      LLM_HUB_ADMIN_PASSWORD: ${LLM_HUB_DEV_ADMIN_PASSWORD:-llm-hub-dev}
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     volumes:
       - .:/app
@@ -24,7 +27,7 @@ services:
     # cargo-watch compiles the workspace before the proxy starts (cold builds can
     # take 10-20 minutes), so give the healthcheck a generous grace period.
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "-H", "Host: localhost", "http://127.0.0.1:8787/admin/status"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
       interval: 10s
       timeout: 5s
       retries: 60

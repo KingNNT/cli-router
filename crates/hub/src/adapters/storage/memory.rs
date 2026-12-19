@@ -7,7 +7,9 @@ use crate::application::ports::{
     RequestLogWriter, TranslationCounts,
 };
 use crate::config::{Config, ConfigError};
-use crate::domain::{DailyTotal, ModelTotal, RequestRow, RequestStart, RequestUsage, UsageSummary};
+use crate::domain::{
+    DailyTotal, ModelTotal, RequestRow, RequestScope, RequestStart, RequestUsage, UsageSummary,
+};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -69,13 +71,19 @@ impl InMemoryRequestLog {
         }
     }
 
-    fn completed_in(&self, from_ms: i64, to_ms: i64) -> Vec<RequestRow> {
+    fn completed_in(&self, from_ms: i64, to_ms: i64, scope: &RequestScope) -> Vec<RequestRow> {
         self.rows()
             .iter()
+            .filter(|r| in_scope(r, scope))
             .filter(|r| r.status == "completed" && (from_ms..=to_ms).contains(&r.started_at_ms))
             .cloned()
             .collect()
     }
+}
+
+fn in_scope(row: &RequestRow, scope: &RequestScope) -> bool {
+    scope.user_id.is_none_or(|u| row.user_id == Some(u))
+        && scope.api_key_id.is_none_or(|k| row.api_key_id == Some(k))
 }
 
 fn apply_usage(row: &mut RequestRow, usage: &RequestUsage) {
@@ -98,6 +106,8 @@ impl RequestLogPort for InMemoryRequestLog {
     fn insert_started(&self, start: &RequestStart) -> Result<(), ProxyError> {
         self.rows().push(RequestRow {
             id: start.id.clone(),
+            user_id: start.user_id,
+            api_key_id: start.api_key_id,
             started_at_ms: start.started_at,
             finished_at_ms: None,
             provider: start.provider.clone(),
@@ -204,8 +214,22 @@ impl RequestLogReadPort for InMemoryRequestLog {
         Ok(out)
     }
 
-    async fn recent(&self, limit: u32, offset: u32) -> Result<Vec<RequestRow>, ProxyError> {
-        let mut rows = self.rows().clone();
+    async fn count_in(&self, scope: &RequestScope) -> Result<u64, ProxyError> {
+        Ok(self.rows().iter().filter(|r| in_scope(r, scope)).count() as u64)
+    }
+
+    async fn recent(
+        &self,
+        limit: u32,
+        offset: u32,
+        scope: &RequestScope,
+    ) -> Result<Vec<RequestRow>, ProxyError> {
+        let mut rows: Vec<RequestRow> = self
+            .rows()
+            .iter()
+            .filter(|r| in_scope(r, scope))
+            .cloned()
+            .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.started_at_ms));
         Ok(rows
             .into_iter()
@@ -214,8 +238,13 @@ impl RequestLogReadPort for InMemoryRequestLog {
             .collect())
     }
 
-    async fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
-        let rows = self.completed_in(from_ms, to_ms);
+    async fn summarize(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        scope: &RequestScope,
+    ) -> Result<UsageSummary, ProxyError> {
+        let rows = self.completed_in(from_ms, to_ms, scope);
         let mut daily: BTreeMap<String, DailyTotal> = BTreeMap::new();
         let mut models: BTreeMap<(String, String), ModelTotal> = BTreeMap::new();
         for r in &rows {
@@ -309,7 +338,7 @@ impl RequestLogReadPort for InMemoryRequestLog {
     ) -> Result<Vec<ModelBreakdownRow>, ProxyError> {
         let mut by_model: BTreeMap<String, ModelBreakdownRow> = BTreeMap::new();
         for r in self
-            .completed_in(from_ms, to_ms)
+            .completed_in(from_ms, to_ms, &RequestScope::default())
             .iter()
             .filter(|r| r.provider == provider)
         {
@@ -333,7 +362,7 @@ impl RequestLogReadPort for InMemoryRequestLog {
     async fn monthly_cost(&self, provider: &str) -> Result<f64, ProxyError> {
         let now = chrono::Utc::now().timestamp_millis();
         Ok(self
-            .completed_in(now - 30 * 24 * 3600 * 1000, now)
+            .completed_in(now - 30 * 24 * 3600 * 1000, now, &RequestScope::default())
             .iter()
             .filter(|r| r.provider == provider)
             .map(|r| r.cost_usd.unwrap_or(0.0))
@@ -360,6 +389,7 @@ mod tests {
         RequestStart {
             id: id.into(),
             user_id: None,
+            api_key_id: None,
             provider: "router".into(),
             model: "smart".into(),
             started_at,
@@ -382,7 +412,11 @@ mod tests {
             },
         )
         .unwrap();
-        let row = log.recent(1, 0).await.unwrap().remove(0);
+        let row = log
+            .recent(1, 0, &Default::default())
+            .await
+            .unwrap()
+            .remove(0);
         assert_eq!(row.status, "completed");
         assert_eq!(row.finished_at_ms, Some(9));
         assert_eq!(row.input_tokens, Some(3));
@@ -409,7 +443,10 @@ mod tests {
         }
         RequestLogPort::insert_started(&log, &start("open", 2_000)).unwrap();
 
-        let s = log.summarize(1_000, 2_000).await.unwrap();
+        let s = log
+            .summarize(1_000, 2_000, &Default::default())
+            .await
+            .unwrap();
         assert_eq!(s.daily.len(), 1);
         assert_eq!(s.daily[0].date, "1970-01-01");
         assert_eq!(s.daily[0].requests, 2, "inclusive range, completed only");

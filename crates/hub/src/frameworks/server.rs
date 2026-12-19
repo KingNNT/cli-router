@@ -15,6 +15,7 @@
 
 use crate::application::use_cases::{HandleMessages, ListModels};
 use crate::frameworks::admin::{AdminState, build_admin_router};
+use crate::frameworks::auth::require_api_key;
 use crate::frameworks::handler::{
     chat_completions, count_tokens, list_models, messages, responses,
 };
@@ -32,6 +33,8 @@ pub fn build_router(use_case: Arc<HandleMessages>, admin: AdminState) -> Router 
         axum::http::HeaderName::from_static("x-request-id"),
         MakeRequestUuid,
     );
+    let key_auth =
+        axum::middleware::from_fn_with_state(admin.authenticator.clone(), require_api_key);
     let data = Router::new()
         .route("/v1/messages", post(messages))
         .route("/v1/messages/count_tokens", post(count_tokens))
@@ -41,7 +44,9 @@ pub fn build_router(use_case: Arc<HandleMessages>, admin: AdminState) -> Router 
     let models = Router::new()
         .route("/v1/models", get(list_models))
         .with_state(Arc::new(ListModels::new(admin.get_config.config())));
-    data.merge(models)
+    let v1 = data.merge(models).route_layer(key_auth);
+    let health = Router::new().route("/healthz", get(|| async { "ok" }));
+    v1.merge(health)
         .merge(build_admin_router(admin))
         .merge(build_docs_app())
         .layer(PropagateRequestIdLayer::x_request_id())

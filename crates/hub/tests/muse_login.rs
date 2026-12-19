@@ -35,6 +35,7 @@ fn harness(server: &MockServer) -> Harness {
         "credentials": [{
             "name": "muse",
             "kind": "muse",
+            "auth": {"type": "api_key", "value": "old"},
             "anthropic_base_url": "https://api.meta.ai",
             "openai_base_url": "https://api.meta.ai/v1"
         }]
@@ -48,7 +49,7 @@ fn harness(server: &MockServer) -> Harness {
         "stub".into(),
         Some("http://127.0.0.1:1".into()),
         None,
-        AuthHeader::Passthrough,
+        AuthHeader::ApiKey("test-key".into()),
         Quirks::none(),
         http.clone(),
     ));
@@ -187,7 +188,7 @@ async fn denied_login_fails_and_forgets_the_session() {
     assert!(again.error.unwrap().contains("start a new one"));
     assert!(matches!(
         h.config.read().unwrap().credentials[0].auth,
-        AuthConfig::Passthrough
+        AuthConfig::ApiKey { .. }
     ));
 }
 

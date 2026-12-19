@@ -15,7 +15,9 @@ use crate::application::errors::ProxyError;
 use crate::application::ports::{
     ModelBreakdownRow, QuotaSeedRow, RequestLogReadPort, RequestLogWriter, TranslationCounts,
 };
-use crate::domain::{DailyTotal, ModelTotal, RequestRow, RequestStart, RequestUsage, UsageSummary};
+use crate::domain::{
+    DailyTotal, ModelTotal, RequestRow, RequestScope, RequestStart, RequestUsage, UsageSummary,
+};
 
 pub struct PgRequestLog {
     pool: PgPool,
@@ -49,10 +51,11 @@ impl RequestLogWriter for PgRequestLog {
         let provider = pg_text(&start.provider);
         let model = pg_text(&start.model);
         sqlx::query!(
-            "INSERT INTO requests (id, user_id, provider, model, status, started_at) \
-             VALUES ($1, $2, $3, $4, 'started', to_timestamp($5::float8 / 1000))",
+            "INSERT INTO requests (id, user_id, api_key_id, provider, model, status, started_at) \
+             VALUES ($1, $2, $3, $4, $5, 'started', to_timestamp($6::float8 / 1000))",
             start.id,
             start.user_id,
+            start.api_key_id,
             provider.as_ref(),
             model.as_ref(),
             ms(start.started_at),
@@ -179,19 +182,41 @@ impl RequestLogReadPort for PgRequestLog {
         Ok(rows.into_iter().map(|r| (r.status, count(r.n))).collect())
     }
 
-    async fn recent(&self, limit: u32, offset: u32) -> Result<Vec<RequestRow>, ProxyError> {
+    async fn count_in(&self, scope: &RequestScope) -> Result<u64, ProxyError> {
+        let n = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!" FROM requests
+               WHERE ($1::int8 IS NULL OR user_id = $1)
+                 AND ($2::int8 IS NULL OR api_key_id = $2)"#,
+            scope.user_id,
+            scope.api_key_id,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count(n))
+    }
+
+    async fn recent(
+        &self,
+        limit: u32,
+        offset: u32,
+        scope: &RequestScope,
+    ) -> Result<Vec<RequestRow>, ProxyError> {
         let rows = sqlx::query!(
-            r#"SELECT id, provider, model, status, error_message,
+            r#"SELECT id, user_id, api_key_id, provider, model, status, error_message,
                       translation_direction, upstream_model,
                       input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
                       (extract(epoch from started_at) * 1000)::bigint AS "started_at_ms!",
                       (extract(epoch from finished_at) * 1000)::bigint AS finished_at_ms,
                       cost_usd::float8 AS cost_usd
                FROM requests
+               WHERE ($3::int8 IS NULL OR user_id = $3)
+                 AND ($4::int8 IS NULL OR api_key_id = $4)
                ORDER BY started_at DESC
                LIMIT $1 OFFSET $2"#,
             i64::from(limit),
             i64::from(offset),
+            scope.user_id,
+            scope.api_key_id,
         )
         .fetch_all(&self.pool)
         .await?;
@@ -199,6 +224,8 @@ impl RequestLogReadPort for PgRequestLog {
             .into_iter()
             .map(|r| RequestRow {
                 id: r.id,
+                user_id: r.user_id,
+                api_key_id: r.api_key_id,
                 started_at_ms: r.started_at_ms,
                 finished_at_ms: r.finished_at_ms,
                 provider: r.provider,
@@ -216,7 +243,12 @@ impl RequestLogReadPort for PgRequestLog {
             .collect())
     }
 
-    async fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
+    async fn summarize(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        scope: &RequestScope,
+    ) -> Result<UsageSummary, ProxyError> {
         let (from, to) = (ms(from_ms), ms(to_ms));
         let daily = sqlx::query!(
             r#"SELECT
@@ -231,11 +263,15 @@ impl RequestLogReadPort for PgRequestLog {
                WHERE status = 'completed'
                  AND started_at BETWEEN to_timestamp($1::float8 / 1000)
                                     AND to_timestamp($2::float8 / 1000)
+                 AND ($4::int8 IS NULL OR user_id = $4)
+                 AND ($5::int8 IS NULL OR api_key_id = $5)
                GROUP BY 1
                ORDER BY 1 ASC"#,
             from,
             to,
             self.time_zone,
+            scope.user_id,
+            scope.api_key_id,
         )
         .fetch_all(&self.pool)
         .await?
@@ -265,10 +301,14 @@ impl RequestLogReadPort for PgRequestLog {
                WHERE status = 'completed'
                  AND started_at BETWEEN to_timestamp($1::float8 / 1000)
                                     AND to_timestamp($2::float8 / 1000)
+                 AND ($3::int8 IS NULL OR user_id = $3)
+                 AND ($4::int8 IS NULL OR api_key_id = $4)
                GROUP BY model, provider
                ORDER BY 8 DESC, model ASC"#,
             from,
             to,
+            scope.user_id,
+            scope.api_key_id,
         )
         .fetch_all(&self.pool)
         .await?

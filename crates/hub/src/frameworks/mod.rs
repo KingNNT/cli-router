@@ -1,9 +1,10 @@
 //! Frameworks ring: axum-specific glue + drivers.
 
+pub mod access;
 pub mod admin;
+pub mod auth;
 pub mod error;
 pub mod handler;
-pub mod host_guard;
 pub mod listen;
 pub mod openapi;
 pub mod server;

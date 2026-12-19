@@ -41,4 +41,15 @@ pub enum ProxyError {
     UpstreamTimeout { provider: String, secs: u64 },
     #[error("upstream usage query failed for {provider}: {message}")]
     UpstreamUsage { provider: String, message: String },
+    /// No credential, or one that is unknown, expired or revoked.
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+    /// The caller is known but lacks the permission.
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// Too many attempts (login rate limit).
+    #[error("too many requests; retry after {retry_after_secs}s")]
+    TooManyRequests { retry_after_secs: u64 },
 }

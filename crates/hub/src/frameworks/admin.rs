@@ -12,6 +12,7 @@ use crate::application::use_cases::{
     GetCredentialKinds, GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, PatchConfig,
     StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestCredential, UpdateConfig,
 };
+use crate::domain::RequestScope;
 use axum::extract::{FromRef, Path, Query, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -45,6 +46,10 @@ pub struct AdminState {
     pub account_usage: Arc<GetAccountUsage>,
     /// Prometheus metrics served at `/metrics`.
     pub metrics: Arc<crate::adapters::metrics::Metrics>,
+    /// Resolves keys and sessions to a caller.
+    pub authenticator: Arc<dyn crate::application::auth::Authenticator>,
+    /// Login, sessions, keys, users and roles.
+    pub access: Arc<crate::frameworks::access::Access>,
 }
 
 impl FromRef<AdminState> for Arc<GetUsageSummary> {
@@ -60,52 +65,90 @@ impl FromRef<AdminState> for Arc<GetAccountUsage> {
 }
 
 pub fn build_admin_router(state: AdminState) -> Router {
-    Router::new()
-        .route("/admin/status", get(status_handler))
-        .route("/metrics", get(metrics_handler))
-        .route(
-            "/admin/config",
-            get(get_config_handler).put(update_config_handler),
-        )
-        .route("/admin/credential-kinds", get(credential_kinds_handler))
-        .route("/admin/credentials", post(create_credential_handler))
-        .route(
-            "/admin/credentials/:name",
-            put(update_credential_handler).delete(delete_credential_handler),
-        )
-        .route("/admin/quota", put(update_quota_handler))
-        .route("/admin/models", put(update_models_handler))
-        .route("/admin/settings", put(update_settings_handler))
-        .route("/admin/requests/recent", get(recent_handler))
-        .route("/admin/usage/summary", get(usage_summary_handler))
-        .route("/admin/account/usage", get(account_usage_handler))
-        .route("/admin/quota/status", get(quota_status_handler))
-        .route(
-            "/admin/credentials/:name/test",
-            post(test_credential_handler),
-        )
-        .route("/admin/oauth/anthropic/start", post(oauth_start_handler))
-        .route(
-            "/admin/oauth/anthropic/complete",
-            post(oauth_complete_handler),
-        )
-        .route(
-            "/admin/oauth/openai/start",
-            post(openai_oauth_start_handler),
-        )
-        .route(
-            "/admin/oauth/openai/complete",
-            post(openai_oauth_complete_handler),
-        )
-        .route("/admin/oauth/muse/start", post(muse_login_start_handler))
-        .route(
-            "/admin/oauth/muse/complete",
-            post(muse_login_complete_handler),
-        )
+    use crate::frameworks::auth::{require_session, with_permissions};
+    let usage = with_permissions(
+        Router::new()
+            .route("/admin/status", get(status_handler))
+            .route("/metrics", get(metrics_handler))
+            .route("/admin/requests/recent", get(recent_handler))
+            .route("/admin/usage/summary", get(usage_summary_handler)),
+        &["usage.read"],
+    );
+    let usage_all = with_permissions(
+        Router::new()
+            .route("/admin/account/usage", get(account_usage_handler))
+            .route("/admin/quota/status", get(quota_status_handler)),
+        &["usage.read_all"],
+    );
+    let credentials_read = with_permissions(
+        Router::new()
+            .route("/admin/config", get(get_config_handler))
+            .route("/admin/credential-kinds", get(credential_kinds_handler)),
+        &["credentials.read"],
+    );
+    let credentials_write = with_permissions(
+        Router::new()
+            .route("/admin/credentials", post(create_credential_handler))
+            .route(
+                "/admin/credentials/:name",
+                put(update_credential_handler).delete(delete_credential_handler),
+            )
+            .route(
+                "/admin/credentials/:name/test",
+                post(test_credential_handler),
+            )
+            .route("/admin/oauth/anthropic/start", post(oauth_start_handler))
+            .route(
+                "/admin/oauth/anthropic/complete",
+                post(oauth_complete_handler),
+            )
+            .route(
+                "/admin/oauth/openai/start",
+                post(openai_oauth_start_handler),
+            )
+            .route(
+                "/admin/oauth/openai/complete",
+                post(openai_oauth_complete_handler),
+            )
+            .route("/admin/oauth/muse/start", post(muse_login_start_handler))
+            .route(
+                "/admin/oauth/muse/complete",
+                post(muse_login_complete_handler),
+            ),
+        &["credentials.write"],
+    );
+    let models_write = with_permissions(
+        Router::new().route("/admin/models", put(update_models_handler)),
+        &["models.write"],
+    );
+    let settings_write = with_permissions(
+        Router::new()
+            .route("/admin/settings", put(update_settings_handler))
+            .route("/admin/quota", put(update_quota_handler)),
+        &["settings.write"],
+    );
+    let whole_config = with_permissions(
+        Router::new().route("/admin/config", put(update_config_handler)),
+        &["credentials.write", "models.write", "settings.write"],
+    );
+    let access = crate::frameworks::access::build_access_router(
+        state.access.clone(),
+        state.authenticator.clone(),
+    );
+    let authenticator = state.authenticator.clone();
+    usage
+        .merge(usage_all)
+        .merge(credentials_read)
+        .merge(credentials_write)
+        .merge(models_write)
+        .merge(settings_write)
+        .merge(whole_config)
         .with_state(state)
-        .layer(axum::middleware::from_fn(
-            crate::frameworks::host_guard::loopback_host_guard,
+        .route_layer(axum::middleware::from_fn_with_state(
+            authenticator,
+            require_session,
         ))
+        .merge(access)
 }
 
 #[utoipa::path(
@@ -144,8 +187,16 @@ async fn credential_kinds_handler(State(s): State<AdminState>) -> Json<Credentia
 )]
 async fn get_config_handler(
     State(s): State<AdminState>,
+    axum::Extension(caller): axum::Extension<crate::application::auth::Principal>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
-    Ok(Json(s.get_config.execute()?))
+    let mut config = s.get_config.execute()?;
+    // Upstream secrets go only to callers who may change them.
+    if !caller.permissions.has("credentials.write") {
+        for c in &mut config.credentials {
+            c.auth = c.auth.redacted();
+        }
+    }
+    Ok(Json(config))
 }
 
 #[utoipa::path(
@@ -315,6 +366,16 @@ async fn update_settings_handler(
 struct RecentParams {
     limit: Option<u32>,
     offset: Option<u32>,
+    key: Option<i64>,
+}
+
+/// The rows a caller may read: their own unless they hold `usage.read_all`,
+/// narrowed to one key when `key` is given.
+fn scope_for(caller: &crate::application::auth::Principal, key: Option<i64>) -> RequestScope {
+    RequestScope {
+        user_id: (!caller.permissions.has("usage.read_all")).then_some(caller.user_id),
+        api_key_id: key,
+    }
 }
 
 #[utoipa::path(
@@ -323,6 +384,7 @@ struct RecentParams {
     params(
         ("limit" = Option<u32>, Query, description = "Max rows to return"),
         ("offset" = Option<u32>, Query, description = "Row offset for pagination"),
+        ("key" = Option<i64>, Query, description = "Only requests made with this API key id"),
     ),
     responses(
         (status = 200, description = "Recent request log entries", body = RecentRequestsResponse),
@@ -332,10 +394,14 @@ struct RecentParams {
 )]
 async fn recent_handler(
     State(s): State<AdminState>,
+    axum::Extension(caller): axum::Extension<crate::application::auth::Principal>,
     Query(params): Query<RecentParams>,
 ) -> Result<Json<RecentRequestsResponse>, ProxyError> {
+    let scope = scope_for(&caller, params.key);
     Ok(Json(
-        s.get_recent.execute(params.limit, params.offset).await?,
+        s.get_recent
+            .execute(params.limit, params.offset, scope)
+            .await?,
     ))
 }
 
@@ -343,6 +409,7 @@ async fn recent_handler(
 pub struct UsageSummaryQuery {
     pub from: i64,
     pub to: i64,
+    pub key: Option<i64>,
 }
 
 #[utoipa::path(
@@ -351,6 +418,7 @@ pub struct UsageSummaryQuery {
     params(
         ("from" = i64, Query, description = "Start timestamp (epoch ms)"),
         ("to" = i64, Query, description = "End timestamp (epoch ms)"),
+        ("key" = Option<i64>, Query, description = "Only requests made with this API key id"),
     ),
     responses(
         (status = 200, description = "Aggregate usage summary", body = UsageSummaryResponse),
@@ -360,9 +428,11 @@ pub struct UsageSummaryQuery {
 )]
 async fn usage_summary_handler(
     State(uc): State<Arc<GetUsageSummary>>,
+    axum::Extension(caller): axum::Extension<crate::application::auth::Principal>,
     Query(q): Query<UsageSummaryQuery>,
 ) -> Result<Json<UsageSummaryResponse>, ProxyError> {
-    Ok(Json(uc.execute(q.from, q.to).await?))
+    let scope = scope_for(&caller, q.key);
+    Ok(Json(uc.execute(q.from, q.to, scope).await?))
 }
 
 #[utoipa::path(

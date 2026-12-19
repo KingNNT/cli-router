@@ -17,6 +17,6 @@ export COMPOSE_FILE
 
 docker compose ps
 if [ -n "${HOST_MACHINE_CADDY_PORT:-}" ] && [ "${HOST_MACHINE_CADDY_PORT:-}" != "false" ]; then
-    curl -fsS -H 'Host: localhost' "http://127.0.0.1:$HOST_MACHINE_CADDY_PORT/admin/status" \
-        || echo "(admin/status not reachable yet)"
+    curl -fsS "http://127.0.0.1:$HOST_MACHINE_CADDY_PORT/healthz" \
+        || echo "(healthz not reachable yet)"
 fi

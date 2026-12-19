@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET last_seen_at = to_timestamp($2::float8 / 1000),\n                                 expires_at = to_timestamp($3::float8 / 1000)\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f9e44276b1cd3c56d91bcefb0bd4facfd1301aab7eb296cee07a9010a071788"
+}
