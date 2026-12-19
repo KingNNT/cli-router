@@ -20,7 +20,9 @@ use crate::application::errors::ProxyError;
 use crate::application::ports::{RequestLogPort, RequestLogWriter};
 use crate::domain::{RequestStart, RequestUsage};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 /// One queued request-log mutation.
 #[derive(Debug)]
@@ -53,11 +55,14 @@ impl AsyncRequestLog {
     }
 
     /// Build the wrapper and spawn the drain task that applies queued writes to
-    /// `writer` until the channel closes (all senders dropped).
-    pub fn spawn(writer: Arc<dyn RequestLogWriter>, capacity: usize) -> Self {
+    /// `writer`. The returned [`LogDrain`] finishes it on shutdown: senders
+    /// live in shared state until the process exits, so the channel never
+    /// closes by itself.
+    pub fn spawn(writer: Arc<dyn RequestLogWriter>, capacity: usize) -> (Self, LogDrain) {
         let (me, rx) = Self::new(capacity);
-        tokio::spawn(run_drain(rx, writer));
-        me
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(run_drain_until(rx, writer, stopped));
+        (me, LogDrain { stop, task })
     }
 
     fn enqueue(&self, cmd: LogCommand) {
@@ -68,10 +73,54 @@ impl AsyncRequestLog {
     }
 }
 
+/// Handle to the spawned drain task.
+pub struct LogDrain {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl LogDrain {
+    /// Stop accepting events, apply the ones already queued, and wait at most
+    /// `timeout` for that. Returns `false` when the timeout ran out first.
+    pub async fn shutdown(self, timeout: Duration) -> bool {
+        let _ = self.stop.send(());
+        tokio::time::timeout(timeout, self.task).await.is_ok()
+    }
+}
+
+/// Like [`run_drain`], until `stop` fires: then close the queue (later sends
+/// are dropped) and apply what is already in it.
+async fn run_drain_until(
+    mut rx: mpsc::Receiver<LogCommand>,
+    writer: Arc<dyn RequestLogWriter>,
+    mut stop: oneshot::Receiver<()>,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            cmd = rx.recv() => match cmd {
+                Some(cmd) => apply(&*writer, cmd).await,
+                None => return,
+            },
+            _ = &mut stop => break,
+        }
+    }
+    rx.close();
+    while let Some(cmd) = rx.recv().await {
+        apply(&*writer, cmd).await;
+    }
+}
+
 /// Drain loop: apply each queued command to the writer. Errors are logged but
 /// never propagated — the client has already been served.
 pub async fn run_drain(mut rx: mpsc::Receiver<LogCommand>, writer: Arc<dyn RequestLogWriter>) {
     while let Some(cmd) = rx.recv().await {
+        apply(&*writer, cmd).await;
+    }
+}
+
+async fn apply(writer: &dyn RequestLogWriter, cmd: LogCommand) {
+    {
         let result = match cmd {
             LogCommand::Started(start) => writer.insert_started(&start).await,
             LogCommand::Complete {
@@ -157,6 +206,58 @@ mod tests {
 
         let by_status = store.count_by_status().await.unwrap();
         assert_eq!(by_status.get("completed").copied(), Some(1));
+    }
+
+    /// A writer that takes a while per event, like a remote Postgres.
+    struct SlowWriter(Arc<InMemoryRequestLog>);
+
+    #[async_trait::async_trait]
+    impl RequestLogWriter for SlowWriter {
+        async fn insert_started(&self, start: &RequestStart) -> Result<(), ProxyError> {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            RequestLogWriter::insert_started(&*self.0, start).await
+        }
+        async fn complete(
+            &self,
+            id: &str,
+            finished_at: i64,
+            usage: &RequestUsage,
+        ) -> Result<(), ProxyError> {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            RequestLogWriter::complete(&*self.0, id, finished_at, usage).await
+        }
+        async fn fail(
+            &self,
+            id: &str,
+            finished_at: i64,
+            error_message: &str,
+            usage: &RequestUsage,
+        ) -> Result<(), ProxyError> {
+            RequestLogWriter::fail(&*self.0, id, finished_at, error_message, usage).await
+        }
+        async fn sweep_stale(&self, cutoff_ms: i64) -> Result<u64, ProxyError> {
+            RequestLogWriter::sweep_stale(&*self.0, cutoff_ms).await
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_applies_events_still_queued() {
+        // Senders stay alive (they live in shared state until the process
+        // exits), so the drain must be told to finish, not wait for close.
+        let store = Arc::new(InMemoryRequestLog::new());
+        let (log, drain) = AsyncRequestLog::spawn(Arc::new(SlowWriter(store.clone())), 100);
+        for i in 0..5 {
+            let id = format!("req-{i}");
+            log.insert_started(&start(&id)).unwrap();
+            log.complete(&id, 2_000, &RequestUsage::default()).unwrap();
+        }
+
+        assert!(drain.shutdown(std::time::Duration::from_secs(5)).await);
+
+        let by_status = store.count_by_status().await.unwrap();
+        assert_eq!(by_status.get("completed").copied(), Some(5));
+        // Events after shutdown are dropped, not queued forever.
+        assert!(log.insert_started(&start("late")).is_ok());
     }
 
     #[tokio::test]

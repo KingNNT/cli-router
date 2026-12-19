@@ -123,8 +123,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // generous headroom; a full queue drops log events rather than slowing
     // requests.
     let request_writer: Arc<dyn RequestLogWriter> = request_store.clone();
-    let request_log: Arc<dyn RequestLogPort> =
-        Arc::new(AsyncRequestLog::spawn(request_writer.clone(), 16_384));
+    let (async_log, log_drain) = AsyncRequestLog::spawn(request_writer.clone(), 16_384);
+    let request_log: Arc<dyn RequestLogPort> = Arc::new(async_log);
     // Metrics see every request on its way into the log queue.
     let metrics = Arc::new(hub::adapters::metrics::Metrics::new());
     let request_log: Arc<dyn RequestLogPort> = Arc::new(
@@ -347,7 +347,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = resolve_listen_addr(cli_router_bind.as_deref(), cli_router_port.as_deref(), port)?;
     tracing::info!(address = %addr, "proxy listening on {addr}");
-    hub::serve(addr, use_case, admin).await?;
+    let served = hub::serve(addr, use_case, admin).await;
+    // Requests finished during graceful shutdown queued their final log
+    // events; write them before exiting (inside docker's 10 s stop grace).
+    if !log_drain.shutdown(std::time::Duration::from_secs(5)).await {
+        tracing::warn!("request-log queue not fully written before shutdown");
+    }
+    served?;
     Ok(())
 }
 
