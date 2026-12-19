@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO requests (id, provider, model, upstream_model, status, started_at,\n               finished_at, error_message, input_tokens, output_tokens, cache_read_tokens,\n               cache_creation_tokens, cost_usd, translation_direction)\n           SELECT id, provider, model, upstream_model, status, started_at, finished_at,\n                  error_message, input_tokens, output_tokens, cache_read_tokens,\n                  cache_creation_tokens, cost_usd::numeric, translation_direction\n           FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],\n                       $6::timestamptz[], $7::timestamptz[], $8::text[], $9::int8[],\n                       $10::int8[], $11::int8[], $12::int8[], $13::float8[], $14::text[])\n             AS t(id, provider, model, upstream_model, status, started_at, finished_at,\n                  error_message, input_tokens, output_tokens, cache_read_tokens,\n                  cache_creation_tokens, cost_usd, translation_direction)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "TextArray",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array",
+        "Float8Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4e784fba53bf8f53c2d2684c4b22eacc7aab8a0278824cd69dc22515b3791899"
+}

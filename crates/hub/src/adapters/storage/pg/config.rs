@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use crate::adapters::storage::config_columns::{
     auth_to_columns, columns_to_auth, format_mode_to_str, kind_to_str, parse_format_mode,
@@ -34,6 +34,113 @@ pub struct PgConfigRepository {
 impl PgConfigRepository {
     pub fn new(pool: PgPool, secrets: Arc<SecretBox>) -> Self {
         Self { pool, secrets }
+    }
+
+    /// Replace the stored config with `config` on `conn`; the caller owns the
+    /// transaction (`save` and the SQLite importer).
+    pub async fn save_in(
+        &self,
+        conn: &mut PgConnection,
+        config: &Config,
+    ) -> Result<(), ConfigError> {
+        sqlx::query!("DELETE FROM settings")
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        let headers = serde_json::to_string(&config.affinity.headers)
+            .map_err(|e| ConfigError::Validation(e.to_string()))?;
+        let mut settings = vec![
+            ("port", config.port.to_string()),
+            ("affinity_enabled", config.affinity.enabled.to_string()),
+            ("affinity_headers", headers),
+            ("num_retries", config.router.num_retries.to_string()),
+        ];
+        if let Some(t) = config.router.request_timeout_secs {
+            settings.push(("request_timeout_secs", t.to_string()));
+        }
+        for (k, v) in settings {
+            sqlx::query!("INSERT INTO settings (key, value) VALUES ($1, $2)", k, v)
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
+        }
+
+        sqlx::query!("DELETE FROM credentials")
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        for (i, c) in config.credentials.iter().enumerate() {
+            let (auth_type, api_key, bearer, access_token, refresh_token, expires_at_ms) =
+                auth_to_columns(&c.auth);
+            sqlx::query!(
+                r#"INSERT INTO credentials (position, name, kind, mode, base_url, openai_base_url,
+                       format_mode, thinking_mode, max_concurrent, sanitize_empty_tools, auth_type,
+                       auth_api_key, auth_bearer, auth_access_token, auth_refresh_token,
+                       auth_expires_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"#,
+                i as i32,
+                c.name,
+                kind_to_str(c.kind),
+                c.mode.as_str(),
+                c.anthropic_base_url,
+                c.openai_base_url,
+                format_mode_to_str(c.format_mode),
+                thinking_mode_to_str(c.thinking_mode),
+                c.max_concurrent.map(|v| v as i32),
+                c.sanitize_empty_tools,
+                auth_type,
+                self.seal(api_key),
+                self.seal(bearer),
+                self.seal(access_token),
+                self.seal(refresh_token),
+                expires_at_ms.and_then(ms_to_ts),
+            )
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        }
+
+        sqlx::query!("DELETE FROM models")
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        for (i, m) in config.models.iter().enumerate() {
+            let targets = serde_json::to_value(&m.targets)
+                .map_err(|e| ConfigError::Validation(e.to_string()))?;
+            sqlx::query!(
+                "INSERT INTO models (position, name, strategy, targets) VALUES ($1, $2, $3, $4)",
+                i as i32,
+                m.name,
+                strategy_to_str(m.strategy),
+                targets
+            )
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        }
+
+        sqlx::query!("DELETE FROM quota_rules")
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        for q in &config.quota {
+            sqlx::query!(
+                r#"INSERT INTO quota_rules
+                       (provider, "window", max_requests, max_input_tokens, max_output_tokens, warn_pct)
+                   VALUES ($1, $2, $3, $4, $5, $6)"#,
+                q.provider,
+                q.window,
+                q.max_requests.map(|v| v as i64),
+                q.max_input_tokens.map(|v| v as i64),
+                q.max_output_tokens.map(|v| v as i64),
+                i32::from(q.warn_pct),
+            )
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        }
+
+        Ok(())
     }
 
     fn seal(&self, v: Option<String>) -> Option<Vec<u8>> {
@@ -171,104 +278,7 @@ impl ConfigRepository for PgConfigRepository {
 
     async fn save(&self, config: &Config) -> Result<(), ConfigError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-
-        sqlx::query!("DELETE FROM settings")
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        let headers = serde_json::to_string(&config.affinity.headers)
-            .map_err(|e| ConfigError::Validation(e.to_string()))?;
-        let mut settings = vec![
-            ("port", config.port.to_string()),
-            ("affinity_enabled", config.affinity.enabled.to_string()),
-            ("affinity_headers", headers),
-            ("num_retries", config.router.num_retries.to_string()),
-        ];
-        if let Some(t) = config.router.request_timeout_secs {
-            settings.push(("request_timeout_secs", t.to_string()));
-        }
-        for (k, v) in settings {
-            sqlx::query!("INSERT INTO settings (key, value) VALUES ($1, $2)", k, v)
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        }
-
-        sqlx::query!("DELETE FROM credentials")
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        for (i, c) in config.credentials.iter().enumerate() {
-            let (auth_type, api_key, bearer, access_token, refresh_token, expires_at_ms) =
-                auth_to_columns(&c.auth);
-            sqlx::query!(
-                r#"INSERT INTO credentials (position, name, kind, mode, base_url, openai_base_url,
-                       format_mode, thinking_mode, max_concurrent, sanitize_empty_tools, auth_type,
-                       auth_api_key, auth_bearer, auth_access_token, auth_refresh_token,
-                       auth_expires_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"#,
-                i as i32,
-                c.name,
-                kind_to_str(c.kind),
-                c.mode.as_str(),
-                c.anthropic_base_url,
-                c.openai_base_url,
-                format_mode_to_str(c.format_mode),
-                thinking_mode_to_str(c.thinking_mode),
-                c.max_concurrent.map(|v| v as i32),
-                c.sanitize_empty_tools,
-                auth_type,
-                self.seal(api_key),
-                self.seal(bearer),
-                self.seal(access_token),
-                self.seal(refresh_token),
-                expires_at_ms.and_then(ms_to_ts),
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        }
-
-        sqlx::query!("DELETE FROM models")
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        for (i, m) in config.models.iter().enumerate() {
-            let targets = serde_json::to_value(&m.targets)
-                .map_err(|e| ConfigError::Validation(e.to_string()))?;
-            sqlx::query!(
-                "INSERT INTO models (position, name, strategy, targets) VALUES ($1, $2, $3, $4)",
-                i as i32,
-                m.name,
-                strategy_to_str(m.strategy),
-                targets
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        }
-
-        sqlx::query!("DELETE FROM quota_rules")
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        for q in &config.quota {
-            sqlx::query!(
-                r#"INSERT INTO quota_rules
-                       (provider, "window", max_requests, max_input_tokens, max_output_tokens, warn_pct)
-                   VALUES ($1, $2, $3, $4, $5, $6)"#,
-                q.provider,
-                q.window,
-                q.max_requests.map(|v| v as i64),
-                q.max_input_tokens.map(|v| v as i64),
-                q.max_output_tokens.map(|v| v as i64),
-                i32::from(q.warn_pct),
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        }
-
+        self.save_in(&mut tx, config).await?;
         tx.commit().await.map_err(db_err)
     }
 }

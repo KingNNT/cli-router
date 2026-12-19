@@ -1,7 +1,10 @@
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clap::Parser;
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use hub::adapters::import_sqlite::import_sqlite;
 use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::oauth::muse::{MuseEndpoints, MuseSessionStore};
 use hub::adapters::oauth::openai::OAuthSessionStore as OpenAiOAuthSessionStore;
@@ -36,7 +39,27 @@ use tracing_subscriber::EnvFilter;
     long_about = "llm-hub server. Needs DATABASE_URL (Postgres) and LLM_HUB_MASTER_KEY \
                   (base64 of 32 bytes; generate with `openssl rand -base64 32`)."
 )]
-struct Args {}
+struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server (the default).
+    Serve,
+    /// Copy a cli-router proxy.db (schema 18) and pricing.db into an empty
+    /// database, then exit. The SQLite files are only read.
+    ImportSqlite {
+        /// The cli-router proxy.db to import.
+        #[arg(long)]
+        proxy_db: PathBuf,
+        /// The cli-router pricing.db to import (optional: the server syncs
+        /// pricing on its own).
+        #[arg(long)]
+        pricing_db: Option<PathBuf>,
+    },
+}
 
 /// Print `msg` and exit 1: startup failures the operator must fix.
 fn fail(msg: impl std::fmt::Display) -> ! {
@@ -46,7 +69,7 @@ fn fail(msg: impl std::fmt::Display) -> ! {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _args = Args::parse();
+    let args = Args::parse();
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -71,6 +94,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     pg::migrate(&pool)
         .await
         .unwrap_or_else(|e| fail(format!("database migration failed: {e}")));
+
+    if let Some(Command::ImportSqlite {
+        proxy_db,
+        pricing_db,
+    }) = args.command
+    {
+        let summary = import_sqlite(&pool, secrets, &proxy_db, pricing_db.as_deref())
+            .await
+            .unwrap_or_else(|e| fail(e));
+        println!("{summary}");
+        return Ok(());
+    }
 
     // Config repository — the database is the single source of truth.
     let config_repo: Arc<dyn ConfigRepository> =

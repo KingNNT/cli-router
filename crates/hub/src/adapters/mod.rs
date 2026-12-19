@@ -1,5 +1,6 @@
 //! Adapters: concrete implementations of application ports.
 
+pub mod import_sqlite;
 pub mod metrics;
 pub mod oauth;
 pub mod pricing;
