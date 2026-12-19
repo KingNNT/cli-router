@@ -14,11 +14,15 @@ export const queryKeys = {
   status: ["status"],
   config: ["config"],
   credentialKinds: ["credential-kinds"],
-  requests: (limit: number, offset: number) =>
-    ["requests", limit, offset] as const,
+  requests: (limit: number, offset: number, key?: number) =>
+    ["requests", limit, offset, key ?? null] as const,
   usage: (from: number, to: number) => ["usage", from, to] as const,
   accountUsage: ["account-usage"],
   quotaStatus: ["quota-status"],
+  keys: ["keys"],
+  users: ["users"],
+  roles: ["roles"],
+  permissions: ["permissions"],
 } as const;
 
 export const STATUS_REFRESH_MS = 5_000;
@@ -208,13 +212,16 @@ export const useUpdateSettings = () =>
     unwrap(await api.PUT("/admin/settings", { body })),
   );
 
-export function useRecentRequests(limit: number, offset: number) {
+export function useRecentRequests(limit: number, offset: number, key?: number) {
   return useQuery({
-    queryKey: queryKeys.requests(limit, offset),
+    queryKey: queryKeys.requests(limit, offset, key),
     queryFn: async () =>
       unwrap(
         await api.GET("/admin/requests/recent", {
-          params: { query: { limit, offset } },
+          params: {
+            query:
+              key === undefined ? { limit, offset } : { limit, offset, key },
+          },
         }),
       ),
     placeholderData: keepPreviousData,
@@ -247,5 +254,98 @@ export function useQuotaStatus() {
     queryKey: queryKeys.quotaStatus,
     queryFn: async () => unwrap(await api.GET("/admin/quota/status")),
     refetchInterval: ACCOUNT_REFRESH_MS,
+  });
+}
+
+/** Virtual API keys (`keys.manage`). Pass `enabled: false` to skip the fetch. */
+export function useKeys(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.keys,
+    queryFn: async () => unwrap(await api.GET("/admin/keys")),
+    enabled,
+  });
+}
+
+/** A mutation that refetches `queryKey` once it succeeds. */
+function useRefetchingMutation<TVariables, TData>(
+  queryKey: readonly string[],
+  mutationFn: (variables: TVariables) => Promise<TData>,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
+  });
+}
+
+export const useCreateKey = () =>
+  useRefetchingMutation(
+    queryKeys.keys,
+    async (body: Schemas["CreateApiKeyRequest"]) =>
+      unwrap(await api.POST("/admin/keys", { body })),
+  );
+
+export const useRevokeKey = () =>
+  useRefetchingMutation(queryKeys.keys, async (id: number) =>
+    unwrap(await api.DELETE("/admin/keys/{id}", { params: { path: { id } } })),
+  );
+
+export function useUsers() {
+  return useQuery({
+    queryKey: queryKeys.users,
+    queryFn: async () => unwrap(await api.GET("/admin/users")),
+  });
+}
+
+export const useCreateUser = () =>
+  useRefetchingMutation(
+    queryKeys.users,
+    async (body: Schemas["CreateUserRequest"]) =>
+      unwrap(await api.POST("/admin/users", { body })),
+  );
+
+export const useUpdateUser = () =>
+  useRefetchingMutation(
+    queryKeys.users,
+    async ({ id, body }: { id: number; body: Schemas["UpdateUserRequest"] }) =>
+      unwrap(
+        await api.PUT("/admin/users/{id}", { params: { path: { id } }, body }),
+      ),
+  );
+
+/** Roles (`users.manage`). Pass `enabled: false` to skip the fetch. */
+export function useRoles(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.roles,
+    queryFn: async () => unwrap(await api.GET("/admin/roles")),
+    enabled,
+  });
+}
+
+export const useCreateRole = () =>
+  useRefetchingMutation(queryKeys.roles, async (body: Schemas["RoleRequest"]) =>
+    unwrap(await api.POST("/admin/roles", { body })),
+  );
+
+export const useUpdateRole = () =>
+  useRefetchingMutation(
+    queryKeys.roles,
+    async ({ id, body }: { id: number; body: Schemas["RoleRequest"] }) =>
+      unwrap(
+        await api.PUT("/admin/roles/{id}", { params: { path: { id } }, body }),
+      ),
+  );
+
+export const useDeleteRole = () =>
+  useRefetchingMutation(queryKeys.roles, async (id: number) =>
+    unwrap(await api.DELETE("/admin/roles/{id}", { params: { path: { id } } })),
+  );
+
+/** The permission catalogue (`GET /admin/permissions`). */
+export function usePermissionCatalogue() {
+  return useQuery({
+    queryKey: queryKeys.permissions,
+    queryFn: async () => unwrap(await api.GET("/admin/permissions")).names,
+    staleTime: Number.POSITIVE_INFINITY,
   });
 }

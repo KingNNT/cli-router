@@ -14,6 +14,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/admin": { target: proxyTarget, changeOrigin: true },
+      "/auth": { target: proxyTarget, changeOrigin: true },
       "/api-docs": { target: proxyTarget, changeOrigin: true },
     },
   },

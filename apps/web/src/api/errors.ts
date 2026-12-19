@@ -58,3 +58,8 @@ export function unwrap<T>(result: ClientResult<T>): T {
   }
   return data as T;
 }
+
+/** True for an `ApiRequestError` with HTTP status `status`. */
+export function hasStatus(error: unknown, status: number): boolean {
+  return error instanceof ApiRequestError && error.status === status;
+}

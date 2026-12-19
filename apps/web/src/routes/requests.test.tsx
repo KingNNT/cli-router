@@ -22,13 +22,33 @@ const item = (n: number, over: Partial<Item> = {}): Item => ({
   ...over,
 });
 
+const keys: Schemas["ApiKeyPayload"][] = [
+  {
+    id: 9,
+    name: "ci",
+    prefix: "abcd1234",
+    created_at_ms: 1_700_000_000_000,
+    roles: [],
+    permissions: [],
+  },
+];
+
 function setup(total: number, firstPage: Item[] = []) {
-  const seen: { limit: string | null; offset: string | null }[] = [];
+  const seen: {
+    limit: string | null;
+    offset: string | null;
+    key: string | null;
+  }[] = [];
   const view = renderApp("/ui/requests", {
+    "GET /admin/keys": () => json<Schemas["ApiKeyPayload"][]>(keys),
     "GET /admin/requests/recent": (req) => {
       const q = new URL(req.url).searchParams;
       const offset = Number(q.get("offset") ?? 0);
-      seen.push({ limit: q.get("limit"), offset: q.get("offset") });
+      seen.push({
+        limit: q.get("limit"),
+        offset: q.get("offset"),
+        key: q.get("key"),
+      });
       const items =
         offset === 0
           ? firstPage
@@ -61,14 +81,14 @@ describe("Requests screen", () => {
     const first = Array.from({ length: 50 }, (_, i) => item(i));
     const { seen, user } = setup(120, first);
     expect(await screen.findByText("Showing 1-50 of 120")).toBeInTheDocument();
-    expect(seen[0]).toEqual({ limit: "50", offset: "0" });
+    expect(seen[0]).toEqual({ limit: "50", offset: "0", key: null });
     expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
 
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(
       await screen.findByText("Showing 51-100 of 120"),
     ).toBeInTheDocument();
-    expect(seen.at(-1)).toEqual({ limit: "50", offset: "50" });
+    expect(seen.at(-1)).toEqual({ limit: "50", offset: "50", key: null });
 
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(
@@ -154,6 +174,7 @@ describe("Requests screen", () => {
     let total = 120;
     const offsets: string[] = [];
     const view = renderApp("/ui/requests", {
+      "GET /admin/keys": () => json<Schemas["ApiKeyPayload"][]>(keys),
       "GET /admin/requests/recent": (req) => {
         const offset = Number(new URL(req.url).searchParams.get("offset"));
         offsets.push(String(offset));
@@ -186,5 +207,13 @@ describe("Requests screen", () => {
     await waitFor(() =>
       expect(screen.getByText(/No requests match/)).toBeInTheDocument(),
     );
+  });
+
+  it("filters by key through ?key=", async () => {
+    const { user, seen, router } = setup(1, [item(1)]);
+    await screen.findByText("claude-sonnet");
+    await chooseOption(user, screen.getByLabelText("Key"), "ci");
+    await waitFor(() => expect(seen.at(-1)?.key).toBe("9"));
+    expect(router.state.location.search).toEqual({ key: 9 });
   });
 });

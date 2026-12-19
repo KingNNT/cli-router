@@ -1,4 +1,4 @@
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Activity,
   ArrowLeftRight,
@@ -8,14 +8,19 @@ import {
   ChevronRight,
   Gauge,
   KeyRound,
+  KeySquare,
+  LogOut,
   type LucideIcon,
   Route,
   Settings,
   UserRound,
+  Users,
 } from "lucide-react";
+import { useLogout, useMe } from "@/auth/session";
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -26,7 +31,13 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 
-type NavItem = { to: string; label: string; icon: LucideIcon };
+type NavItem = {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  /** Shown only to users holding this permission. */
+  permission?: string;
+};
 
 const GROUPS: { label: string; items: NavItem[] }[] = [
   {
@@ -47,10 +58,33 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
       { to: "/settings", label: "Settings", icon: Settings },
     ],
   },
+  {
+    label: "Access",
+    items: [
+      {
+        to: "/keys",
+        label: "Keys",
+        icon: KeySquare,
+        permission: "keys.manage",
+      },
+      {
+        to: "/users",
+        label: "Users & Roles",
+        icon: Users,
+        permission: "users.manage",
+      },
+    ],
+  },
 ];
 
 export function AppSidebar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const { data: me } = useMe();
+  const held = new Set(me?.permissions ?? []);
+  const groups = GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((i) => !i.permission || held.has(i.permission)),
+  })).filter((group) => group.items.length > 0);
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
@@ -72,7 +106,7 @@ export function AppSidebar() {
       </SidebarHeader>
       <SidebarContent>
         <nav aria-label="Main">
-          {GROUPS.map((group) => (
+          {groups.map((group) => (
             <SidebarGroup
               key={group.label}
               role="group"
@@ -105,8 +139,38 @@ export function AppSidebar() {
           ))}
         </nav>
       </SidebarContent>
+      <SidebarFooter>
+        <SignOut username={me?.username} />
+      </SidebarFooter>
       <SidebarEdgeToggle />
     </Sidebar>
+  );
+}
+
+function SignOut({ username }: { username?: string }) {
+  const navigate = useNavigate();
+  const logout = useLogout();
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem className="px-2 text-muted-foreground text-xs group-data-[collapsible=icon]:hidden">
+        Signed in as{" "}
+        <span className="font-medium text-sidebar-foreground">{username}</span>
+      </SidebarMenuItem>
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          tooltip="Sign out"
+          disabled={logout.isPending}
+          onClick={() =>
+            logout.mutate(undefined, {
+              onSettled: () => void navigate({ to: "/login", replace: true }),
+            })
+          }
+        >
+          <LogOut aria-hidden />
+          <span className="group-data-[collapsible=icon]:hidden">Sign out</span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    </SidebarMenu>
   );
 }
 
