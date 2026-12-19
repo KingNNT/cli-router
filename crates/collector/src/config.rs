@@ -51,25 +51,57 @@ impl Config {
             Err(e) => return Err(bad(path, e)),
         };
         let cfg: Config = toml::from_str(&text).map_err(|e| bad(path, e))?;
+        cfg.validate().map_err(|e| bad(path, e))?;
+        Ok(Some(cfg))
+    }
+
+    /// The rules a loaded file must meet, checked in memory.
+    pub fn validate(&self) -> Result<(), FrameworkError> {
         for (name, v) in [
-            ("server_url", &cfg.server_url),
-            ("api_key", &cfg.api_key),
-            ("machine_name", &cfg.machine_name),
+            ("server_url", &self.server_url),
+            ("api_key", &self.api_key),
+            ("machine_name", &self.machine_name),
         ] {
             if v.trim().is_empty() {
-                return Err(bad(path, format!("{name} is empty")));
+                return Err(FrameworkError::Config(format!("{name} is empty")));
             }
         }
-        if !(cfg.server_url.starts_with("https://") || cfg.server_url.starts_with("http://")) {
-            return Err(bad(path, "server_url must start with https:// or http://"));
+        if !(self.server_url.starts_with("https://") || self.server_url.starts_with("http://")) {
+            return Err(FrameworkError::Config(
+                "server_url must start with https:// or http://".into(),
+            ));
         }
-        Ok(Some(cfg))
+        Ok(())
+    }
+
+    /// Set when the key would cross the network in cleartext: `http://` to a
+    /// host other than this machine.
+    pub fn url_warning(&self) -> Option<String> {
+        let rest = self.server_url.strip_prefix("http://")?;
+        let host = rest.split(['/', '?']).next().unwrap_or("");
+        let host = match host.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or(""),
+            None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+        };
+        let local = matches!(host, "localhost" | "::1") || host.starts_with("127.");
+        (!local).then(|| {
+            format!("server_url uses http:// to {host}: the key travels unencrypted; use https://")
+        })
     }
 
     /// Writes the file readable by the owner only (it holds the key).
     pub fn save(&self, path: &Path) -> Result<(), FrameworkError> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+        if let Some(dir) = path.parent()
+            && !dir.exists()
+        {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(dir)?;
         }
         let text = toml::to_string(self).map_err(|e| bad(path, e))?;
         let mut opts = std::fs::OpenOptions::new();
@@ -88,6 +120,24 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// Set when users other than the owner can read the file (it holds the key).
+pub fn file_warning(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path).ok()?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Some(format!(
+                "{} is readable by other users and holds the key; run chmod 600 on it",
+                path.display()
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    None
 }
 
 #[cfg(test)]
@@ -154,6 +204,39 @@ mod tests {
                 .to_string()
                 .contains("server_url")
         );
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn validate_checks_without_touching_disk() {
+        let mut cfg = sample();
+        assert!(cfg.validate().is_ok());
+        cfg.api_key = " ".into();
+        assert!(cfg.validate().unwrap_err().to_string().contains("api_key"));
+    }
+
+    #[test]
+    fn warns_about_a_cleartext_remote_url_only() {
+        let mut cfg = sample();
+        cfg.server_url = "http://hub.example.com".into();
+        assert!(cfg.url_warning().unwrap().contains("http://"));
+        cfg.server_url = "http://127.0.0.1:8788".into();
+        assert_eq!(cfg.url_warning(), None);
+        cfg.server_url = "http://localhost:8787".into();
+        assert_eq!(cfg.url_warning(), None);
+        cfg.server_url = "https://hub.example.com".into();
+        assert_eq!(cfg.url_warning(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warns_when_others_can_read_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = tmp("open.toml");
+        sample().save(&path).unwrap();
+        assert_eq!(file_warning(&path), None);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(file_warning(&path).unwrap().contains("chmod 600"));
         std::fs::remove_file(&path).unwrap();
     }
 }
