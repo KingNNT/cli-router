@@ -1,13 +1,13 @@
 //! Integration tests for the loopback Host guard on the admin router.
 //! Uses raw TCP writes so the `Host` header can be set freely.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::providers::upstream::{Quirks, UpstreamProvider};
 use hub::adapters::providers::{AuthHeader, LiveProvider};
 use hub::adapters::storage::memory::InMemoryConfigRepository;
-use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
+use hub::adapters::storage::memory::InMemoryRequestLog;
 use hub::application::ports::{ConfigRepository, Provider, RequestLogPort, RequestLogReadPort};
 use hub::application::use_cases::*;
 use hub::config::Config;
@@ -50,14 +50,7 @@ impl PricingRepository for NullPricing {
 }
 
 async fn start() -> std::net::SocketAddr {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let repo = Arc::new(SqliteRequestLogRepository::new(Arc::new(Mutex::new(conn))));
+    let repo = Arc::new(InMemoryRequestLog::new());
     let read: Arc<dyn RequestLogReadPort> = repo.clone();
     let cfg = Arc::new(RwLock::new(Config {
         port: 0,
@@ -152,7 +145,7 @@ async fn start() -> std::net::SocketAddr {
         request_log,
         pricing,
         clock,
-        user_id,
+        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

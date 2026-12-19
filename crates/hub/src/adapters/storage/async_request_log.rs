@@ -19,7 +19,7 @@
 //! succeeds.
 
 use crate::application::errors::ProxyError;
-use crate::application::ports::RequestLogPort;
+use crate::application::ports::{RequestLogPort, RequestLogWriter};
 use crate::domain::{RequestStart, RequestUsage};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -44,27 +44,21 @@ pub enum LogCommand {
 /// Channel-backed `RequestLogPort`. Cheap to clone-wrap in an `Arc`.
 pub struct AsyncRequestLog {
     tx: mpsc::Sender<LogCommand>,
-    /// Underlying synchronous writer, retained only for `sweep_stale` (a rare,
-    /// off-hot-path maintenance write invoked by the background sweeper).
-    inner: Arc<dyn RequestLogPort>,
 }
 
 impl AsyncRequestLog {
     /// Build the wrapper and hand back the receiver without spawning a drain
     /// task. Used by tests to drive draining deterministically.
-    pub fn new(
-        inner: Arc<dyn RequestLogPort>,
-        capacity: usize,
-    ) -> (Self, mpsc::Receiver<LogCommand>) {
+    pub fn new(capacity: usize) -> (Self, mpsc::Receiver<LogCommand>) {
         let (tx, rx) = mpsc::channel(capacity);
-        (Self { tx, inner }, rx)
+        (Self { tx }, rx)
     }
 
     /// Build the wrapper and spawn the drain task that applies queued writes to
-    /// `inner` until the channel closes (all senders dropped).
-    pub fn spawn(inner: Arc<dyn RequestLogPort>, capacity: usize) -> Self {
-        let (me, rx) = Self::new(inner.clone(), capacity);
-        tokio::spawn(run_drain(rx, inner));
+    /// `writer` until the channel closes (all senders dropped).
+    pub fn spawn(writer: Arc<dyn RequestLogWriter>, capacity: usize) -> Self {
+        let (me, rx) = Self::new(capacity);
+        tokio::spawn(run_drain(rx, writer));
         me
     }
 
@@ -76,23 +70,23 @@ impl AsyncRequestLog {
     }
 }
 
-/// Drain loop: apply each queued command to the underlying writer. Errors are
-/// logged but never propagated — the client has already been served.
-pub async fn run_drain(mut rx: mpsc::Receiver<LogCommand>, inner: Arc<dyn RequestLogPort>) {
+/// Drain loop: apply each queued command to the writer. Errors are logged but
+/// never propagated — the client has already been served.
+pub async fn run_drain(mut rx: mpsc::Receiver<LogCommand>, writer: Arc<dyn RequestLogWriter>) {
     while let Some(cmd) = rx.recv().await {
         let result = match cmd {
-            LogCommand::Started(start) => inner.insert_started(&start),
+            LogCommand::Started(start) => writer.insert_started(&start).await,
             LogCommand::Complete {
                 id,
                 finished_at,
                 usage,
-            } => inner.complete(&id, finished_at, &usage),
+            } => writer.complete(&id, finished_at, &usage).await,
             LogCommand::Fail {
                 id,
                 finished_at,
                 error_message,
                 usage,
-            } => inner.fail(&id, finished_at, &error_message, &usage),
+            } => writer.fail(&id, finished_at, &error_message, &usage).await,
         };
         if let Err(e) = result {
             tracing::error!(error = %e, "failed to persist queued request-log event");
@@ -130,31 +124,18 @@ impl RequestLogPort for AsyncRequestLog {
         });
         Ok(())
     }
-
-    fn sweep_stale(&self, cutoff_ms: i64) -> Result<u64, ProxyError> {
-        // Off the hot path; delegate straight through to the real writer.
-        self.inner.sweep_stale(cutoff_ms)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::storage::{SqliteRequestLogRepository, ensure_current};
+    use crate::adapters::storage::memory::InMemoryRequestLog;
     use crate::application::ports::RequestLogReadPort;
-    use rusqlite::Connection;
-    use std::sync::Mutex;
-
-    fn repo() -> SqliteRequestLogRepository {
-        let conn = Connection::open_in_memory().unwrap();
-        ensure_current(&conn).unwrap();
-        SqliteRequestLogRepository::new(Arc::new(Mutex::new(conn)))
-    }
 
     fn start(id: &str) -> RequestStart {
         RequestStart {
             id: id.to_string(),
-            user_id: 1,
+            user_id: None,
             provider: "anthropic".into(),
             model: "claude-x".into(),
             started_at: 1_000,
@@ -163,9 +144,8 @@ mod tests {
 
     #[tokio::test]
     async fn drains_started_then_complete_to_underlying_writer() {
-        let repo = Arc::new(repo());
-        let writer: Arc<dyn RequestLogPort> = repo.clone();
-        let (log, rx) = AsyncRequestLog::new(writer.clone(), 100);
+        let store = Arc::new(InMemoryRequestLog::new());
+        let (log, rx) = AsyncRequestLog::new(100);
 
         log.insert_started(&start("req-1")).unwrap();
         let usage = RequestUsage {
@@ -175,17 +155,16 @@ mod tests {
         log.complete("req-1", 2_000, &usage).unwrap();
 
         drop(log); // close the channel so the drain loop terminates
-        run_drain(rx, writer).await;
+        run_drain(rx, store.clone()).await;
 
-        let by_status = repo.count_by_status().unwrap();
+        let by_status = store.count_by_status().await.unwrap();
         assert_eq!(by_status.get("completed").copied(), Some(1));
     }
 
     #[tokio::test]
     async fn full_queue_drops_event_without_error() {
-        let writer: Arc<dyn RequestLogPort> = Arc::new(repo());
         // Capacity 1, no drain task: the second send finds the queue full.
-        let (log, _rx) = AsyncRequestLog::new(writer, 1);
+        let (log, _rx) = AsyncRequestLog::new(1);
 
         assert!(log.insert_started(&start("a")).is_ok()); // queued
         assert!(log.insert_started(&start("b")).is_ok()); // dropped, still Ok

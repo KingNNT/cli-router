@@ -48,11 +48,11 @@ impl GetStatus {
         }
     }
 
-    pub fn execute(&self) -> Result<StatusResponse, ProxyError> {
-        let total = self.read.total_count()?;
-        let by_provider = self.read.count_by_provider()?;
-        let by_status = self.read.count_by_status()?;
-        let translations = self.read.count_translations()?;
+    pub async fn execute(&self) -> Result<StatusResponse, ProxyError> {
+        let total = self.read.total_count().await?;
+        let by_provider = self.read.count_by_provider().await?;
+        let by_status = self.read.count_by_status().await?;
+        let translations = self.read.count_translations().await?;
         let now_ms = now_epoch_ms();
         let uptime_seconds = ((now_ms - self.started_at_ms) / 1000).max(0) as u64;
         let cfg = self.config.read().expect("config rwlock poisoned");
@@ -111,15 +111,15 @@ impl GetRecentRequests {
         }
     }
 
-    pub fn execute(
+    pub async fn execute(
         &self,
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<RecentRequestsResponse, ProxyError> {
         let n = limit.unwrap_or(self.default_limit).clamp(1, 500);
         let o = offset.unwrap_or(0);
-        let rows = self.read.recent(n, o)?;
-        let total_count = self.read.total_count()?;
+        let rows = self.read.recent(n, o).await?;
+        let total_count = self.read.total_count().await?;
         Ok(RecentRequestsResponse {
             items: rows.into_iter().map(row_to_dto).collect(),
             total_count,
@@ -138,7 +138,7 @@ impl GetUsageSummary {
         Self { read }
     }
 
-    pub fn execute(
+    pub async fn execute(
         &self,
         from_ms: i64,
         to_ms: i64,
@@ -146,7 +146,7 @@ impl GetUsageSummary {
         if from_ms > to_ms {
             return Err(ProxyError::BadRequest("from must be <= to".into()));
         }
-        let s = self.read.summarize(from_ms, to_ms)?;
+        let s = self.read.summarize(from_ms, to_ms).await?;
         Ok(hub_api::UsageSummaryResponse {
             from_ms: s.from_ms,
             to_ms: s.to_ms,
@@ -1429,7 +1429,7 @@ impl GetAccountUsage {
         Self { registry, read }
     }
 
-    pub fn execute(&self) -> AccountUsageResponse {
+    pub async fn execute(&self) -> AccountUsageResponse {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -1438,10 +1438,10 @@ impl GetAccountUsage {
 
         // Pull the live adapter map — picks up providers added at runtime.
         let adapters = self.registry.adapters();
-        let mut providers: Vec<ProviderAccountUsageDto> = adapters
+        let fetched: Vec<(String, ProviderAccountUsageDto)> = adapters
             .iter()
             .map(|(name, adapter)| {
-                let mut dto = match adapter.fetch_usage() {
+                let dto = match adapter.fetch_usage() {
                     None => ProviderAccountUsageDto {
                         provider: name.clone(),
                         status: ProviderUsageStatus::NotSupported,
@@ -1465,51 +1465,59 @@ impl GetAccountUsage {
                         }
                     }
                 };
-
-                // Enrich with per-model breakdown from proxy request log.
-                match self.read.model_breakdown(name, from_ms, now_ms) {
-                    Ok(rows) if !rows.is_empty() => {
-                        let breakdown: Vec<ModelBreakdownItemDto> = rows
-                            .into_iter()
-                            .map(|r| ModelBreakdownItemDto {
-                                model: r.model,
-                                tokens: r.tokens,
-                                calls: r.calls,
-                                cost_usd: r.cost_usd,
-                            })
-                            .collect();
-                        match &mut dto.model_usage {
-                            Some(mu) => {
-                                mu.model_breakdown = breakdown;
-                            }
-                            None => {
-                                let total_tokens = breakdown.iter().map(|b| b.tokens).sum();
-                                let total_calls = breakdown.iter().map(|b| b.calls).sum();
-                                dto.model_usage = Some(ModelUsageDto {
-                                    total_tokens,
-                                    total_calls,
-                                    period_start_ms: from_ms,
-                                    period_end_ms: now_ms,
-                                    model_breakdown: breakdown,
-                                });
-                            }
-                        }
-                    }
-                    Ok(_) => {} // empty — no breakdown to add
-                    Err(e) => {
-                        tracing::debug!(error = %e, provider = %name, "model_breakdown query failed (non-fatal)");
-                    }
-                }
-
-                // Monthly cost (last 30 days).
-                match self.read.monthly_cost(name) {
-                    Ok(cost) => { dto.monthly_cost_usd = Some(cost); }
-                    Err(e) => { tracing::debug!(error = %e, provider = %name, "monthly_cost query failed (non-fatal)"); }
-                }
-
-                dto
+                (name.clone(), dto)
             })
             .collect();
+
+        let mut providers = Vec::with_capacity(fetched.len());
+        for (name, mut dto) in fetched {
+            // Enrich with per-model breakdown from proxy request log.
+            match self.read.model_breakdown(&name, from_ms, now_ms).await {
+                Ok(rows) if !rows.is_empty() => {
+                    let breakdown: Vec<ModelBreakdownItemDto> = rows
+                        .into_iter()
+                        .map(|r| ModelBreakdownItemDto {
+                            model: r.model,
+                            tokens: r.tokens,
+                            calls: r.calls,
+                            cost_usd: r.cost_usd,
+                        })
+                        .collect();
+                    match &mut dto.model_usage {
+                        Some(mu) => {
+                            mu.model_breakdown = breakdown;
+                        }
+                        None => {
+                            let total_tokens = breakdown.iter().map(|b| b.tokens).sum();
+                            let total_calls = breakdown.iter().map(|b| b.calls).sum();
+                            dto.model_usage = Some(ModelUsageDto {
+                                total_tokens,
+                                total_calls,
+                                period_start_ms: from_ms,
+                                period_end_ms: now_ms,
+                                model_breakdown: breakdown,
+                            });
+                        }
+                    }
+                }
+                Ok(_) => {} // empty — no breakdown to add
+                Err(e) => {
+                    tracing::debug!(error = %e, provider = %name, "model_breakdown query failed (non-fatal)");
+                }
+            }
+
+            // Monthly cost (last 30 days).
+            match self.read.monthly_cost(&name).await {
+                Ok(cost) => {
+                    dto.monthly_cost_usd = Some(cost);
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, provider = %name, "monthly_cost query failed (non-fatal)");
+                }
+            }
+
+            providers.push(dto);
+        }
 
         providers.sort_by(|a, b| a.provider.cmp(&b.provider));
         AccountUsageResponse { providers }
@@ -1593,20 +1601,21 @@ mod tests {
         by_status: BTreeMap<String, u64>,
         rows: Vec<RequestRow>,
     }
+    #[async_trait::async_trait]
     impl RequestLogReadPort for StubRead {
-        fn total_count(&self) -> Result<u64, ProxyError> {
+        async fn total_count(&self) -> Result<u64, ProxyError> {
             Ok(self.total)
         }
-        fn count_by_provider(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
+        async fn count_by_provider(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
             Ok(self.by_provider.clone())
         }
-        fn count_by_status(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
+        async fn count_by_status(&self) -> Result<BTreeMap<String, u64>, ProxyError> {
             Ok(self.by_status.clone())
         }
-        fn recent(&self, _: u32, _: u32) -> Result<Vec<RequestRow>, ProxyError> {
+        async fn recent(&self, _: u32, _: u32) -> Result<Vec<RequestRow>, ProxyError> {
             Ok(self.rows.clone())
         }
-        fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
+        async fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
             Ok(UsageSummary {
                 from_ms,
                 to_ms,
@@ -1631,18 +1640,18 @@ mod tests {
                 }],
             })
         }
-        fn quota_seed(
+        async fn quota_seed(
             &self,
             _cutoff_ms: i64,
         ) -> Result<Vec<crate::application::ports::QuotaSeedRow>, ProxyError> {
             Ok(vec![])
         }
-        fn count_translations(
+        async fn count_translations(
             &self,
         ) -> Result<crate::application::ports::TranslationCounts, ProxyError> {
             Ok(crate::application::ports::TranslationCounts::default())
         }
-        fn model_breakdown(
+        async fn model_breakdown(
             &self,
             _provider: &str,
             _from_ms: i64,
@@ -1650,7 +1659,7 @@ mod tests {
         ) -> Result<Vec<ModelBreakdownRow>, ProxyError> {
             Ok(vec![])
         }
-        fn monthly_cost(&self, _provider: &str) -> Result<f64, ProxyError> {
+        async fn monthly_cost(&self, _provider: &str) -> Result<f64, ProxyError> {
             Ok(0.0)
         }
     }
@@ -1664,8 +1673,8 @@ mod tests {
         })
     }
 
-    #[test]
-    fn get_status_aggregates_counts() {
+    #[tokio::test]
+    async fn get_status_aggregates_counts() {
         let cfg = Arc::new(RwLock::new(Config {
             port: 8787,
             proxy_db: PathBuf::from("/tmp/proxy.db"),
@@ -1677,7 +1686,7 @@ mod tests {
             router: Default::default(),
         }));
         let uc = GetStatus::new(stub(), 1_000, cfg, false);
-        let s = uc.execute().unwrap();
+        let s = uc.execute().await.unwrap();
         assert_eq!(s.total_requests, 7);
         assert_eq!(s.requests_by_provider.get("anthropic"), Some(&4));
         assert_eq!(s.requests_by_status.get("completed"), Some(&6));
@@ -1685,8 +1694,8 @@ mod tests {
         assert!(s.affinity.enabled); // default is enabled
     }
 
-    #[test]
-    fn status_reports_container_flag() {
+    #[tokio::test]
+    async fn status_reports_container_flag() {
         let cfg = Arc::new(RwLock::new(Config {
             port: 8787,
             proxy_db: PathBuf::from("/tmp/proxy.db"),
@@ -1698,17 +1707,17 @@ mod tests {
             router: Default::default(),
         }));
         let uc = GetStatus::new(stub(), 1_000, cfg, true);
-        let s = uc.execute().unwrap();
+        let s = uc.execute().await.unwrap();
         assert!(s.managed_by_container);
     }
 
-    #[test]
-    fn get_recent_clamps_limit_to_max() {
+    #[tokio::test]
+    async fn get_recent_clamps_limit_to_max() {
         let uc = GetRecentRequests::new(stub());
         // No way to observe the clamp via the stub's fixed return, but we
         // can at least confirm it doesn't panic on extreme values.
-        let _ = uc.execute(Some(0), None).unwrap();
-        let _ = uc.execute(Some(u32::MAX), None).unwrap();
+        let _ = uc.execute(Some(0), None).await.unwrap();
+        let _ = uc.execute(Some(u32::MAX), None).await.unwrap();
     }
 
     fn credential(name: &str, kind: ProviderKind, mode: ProviderMode) -> CredentialConfig {
@@ -1897,10 +1906,10 @@ mod tests {
         assert!(err.to_string().contains("invalid thinking_mode"));
     }
 
-    #[test]
-    fn get_usage_summary_maps_domain_to_dto() {
+    #[tokio::test]
+    async fn get_usage_summary_maps_domain_to_dto() {
         let uc = GetUsageSummary::new(stub());
-        let resp = uc.execute(0, i64::MAX).unwrap();
+        let resp = uc.execute(0, i64::MAX).await.unwrap();
         assert_eq!(resp.from_ms, 0);
         assert_eq!(resp.to_ms, i64::MAX);
         assert_eq!(resp.daily.len(), 1);
@@ -1909,10 +1918,10 @@ mod tests {
         assert_eq!(resp.models[0].model, "claude-opus-4-5");
     }
 
-    #[test]
-    fn get_usage_summary_rejects_inverted_range() {
+    #[tokio::test]
+    async fn get_usage_summary_rejects_inverted_range() {
         let uc = GetUsageSummary::new(stub());
-        let err = uc.execute(100, 50).unwrap_err();
+        let err = uc.execute(100, 50).await.unwrap_err();
         assert!(matches!(err, ProxyError::BadRequest(_)));
     }
 
@@ -2105,21 +2114,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn get_account_usage_returns_not_supported_for_none() {
+    #[tokio::test]
+    async fn get_account_usage_returns_not_supported_for_none() {
         let mut map = HashMap::new();
         map.insert(
             "anthropic".to_string(),
             Arc::new(StubAccountUsage { result: None }) as Arc<dyn AccountUsagePort>,
         );
         let uc = GetAccountUsage::new(Arc::new(map), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert_eq!(resp.providers.len(), 1);
         assert_eq!(resp.providers[0].status, ProviderUsageStatus::NotSupported);
     }
 
-    #[test]
-    fn get_account_usage_returns_available_on_success() {
+    #[tokio::test]
+    async fn get_account_usage_returns_available_on_success() {
         let usage = ProviderAccountUsage {
             provider: "zai".to_string(),
             status: AccountUsageStatus::Available,
@@ -2143,15 +2152,15 @@ mod tests {
             }) as Arc<dyn AccountUsagePort>,
         );
         let uc = GetAccountUsage::new(Arc::new(map), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert_eq!(resp.providers.len(), 1);
         assert_eq!(resp.providers[0].status, ProviderUsageStatus::Available);
         assert_eq!(resp.providers[0].plan.as_deref(), Some("pro"));
         assert_eq!(resp.providers[0].windows.len(), 1);
     }
 
-    #[test]
-    fn get_account_usage_returns_error_on_failure() {
+    #[tokio::test]
+    async fn get_account_usage_returns_error_on_failure() {
         let mut map = HashMap::new();
         map.insert(
             "bad".to_string(),
@@ -2160,13 +2169,13 @@ mod tests {
             }) as Arc<dyn AccountUsagePort>,
         );
         let uc = GetAccountUsage::new(Arc::new(map), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert_eq!(resp.providers.len(), 1);
         assert_eq!(resp.providers[0].status, ProviderUsageStatus::Error);
     }
 
-    #[test]
-    fn get_account_usage_sorts_providers_by_name() {
+    #[tokio::test]
+    async fn get_account_usage_sorts_providers_by_name() {
         let mut map = HashMap::new();
         map.insert(
             "zai".to_string(),
@@ -2177,15 +2186,15 @@ mod tests {
             Arc::new(StubAccountUsage { result: None }) as Arc<dyn AccountUsagePort>,
         );
         let uc = GetAccountUsage::new(Arc::new(map), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert_eq!(resp.providers[0].provider, "anthropic");
         assert_eq!(resp.providers[1].provider, "zai");
     }
 
-    #[test]
-    fn get_account_usage_empty_map_returns_empty() {
+    #[tokio::test]
+    async fn get_account_usage_empty_map_returns_empty() {
         let uc = GetAccountUsage::new(Arc::new(HashMap::new()), empty_stub_read());
-        let resp = uc.execute();
+        let resp = uc.execute().await;
         assert!(resp.providers.is_empty());
     }
 

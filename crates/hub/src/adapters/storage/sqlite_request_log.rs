@@ -3,9 +3,10 @@
 use crate::application::errors::ProxyError;
 use crate::application::ports::ModelBreakdownRow;
 use crate::application::ports::QuotaSeedRow;
-use crate::application::ports::RequestLogPort;
 use crate::application::ports::TranslationCounts;
+use crate::application::ports::{RequestLogReadPort, RequestLogWriter};
 use crate::domain::{DailyTotal, ModelTotal, RequestStart, RequestUsage, UsageSummary};
+use async_trait::async_trait;
 use rusqlite::{Connection, params};
 use std::sync::{Arc, Mutex};
 
@@ -20,8 +21,8 @@ impl SqliteRequestLogRepository {
     }
 }
 
-impl RequestLogPort for SqliteRequestLogRepository {
-    fn insert_started(&self, start: &RequestStart) -> Result<(), ProxyError> {
+impl SqliteRequestLogRepository {
+    pub fn insert_started(&self, start: &RequestStart) -> Result<(), ProxyError> {
         let conn = self.conn.lock().expect("repo mutex poisoned");
         conn.execute(
             "INSERT INTO requests \
@@ -38,7 +39,12 @@ impl RequestLogPort for SqliteRequestLogRepository {
         Ok(())
     }
 
-    fn complete(&self, id: &str, finished_at: i64, usage: &RequestUsage) -> Result<(), ProxyError> {
+    pub fn complete(
+        &self,
+        id: &str,
+        finished_at: i64,
+        usage: &RequestUsage,
+    ) -> Result<(), ProxyError> {
         let conn = self.conn.lock().expect("repo mutex poisoned");
         conn.execute(
             "UPDATE requests SET \
@@ -69,7 +75,7 @@ impl RequestLogPort for SqliteRequestLogRepository {
         Ok(())
     }
 
-    fn fail(
+    pub fn fail(
         &self,
         id: &str,
         finished_at: i64,
@@ -106,7 +112,7 @@ impl RequestLogPort for SqliteRequestLogRepository {
         Ok(())
     }
 
-    fn sweep_stale(&self, cutoff_ms: i64) -> Result<u64, ProxyError> {
+    pub fn sweep_stale(&self, cutoff_ms: i64) -> Result<u64, ProxyError> {
         let conn = self.conn.lock().expect("repo mutex poisoned");
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -125,22 +131,22 @@ impl RequestLogPort for SqliteRequestLogRepository {
     }
 }
 
-impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepository {
-    fn total_count(&self) -> Result<u64, ProxyError> {
+impl SqliteRequestLogRepository {
+    pub fn total_count(&self) -> Result<u64, ProxyError> {
         let c = self.conn.lock().expect("repo mutex poisoned");
         let n: i64 = c.query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))?;
         Ok(n.max(0) as u64)
     }
 
-    fn count_by_provider(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
+    pub fn count_by_provider(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
         count_grouped(&self.conn, "provider")
     }
 
-    fn count_by_status(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
+    pub fn count_by_status(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
         count_grouped(&self.conn, "status")
     }
 
-    fn recent(
+    pub fn recent(
         &self,
         limit: u32,
         offset: u32,
@@ -180,7 +186,7 @@ impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepositor
         Ok(out)
     }
 
-    fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
+    pub fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
         let conn = self.conn.lock().expect("repo mutex poisoned");
 
         let daily = query_daily(&conn, from_ms, to_ms)?;
@@ -194,7 +200,7 @@ impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepositor
         })
     }
 
-    fn quota_seed(&self, cutoff_ms: i64) -> Result<Vec<QuotaSeedRow>, ProxyError> {
+    pub fn quota_seed(&self, cutoff_ms: i64) -> Result<Vec<QuotaSeedRow>, ProxyError> {
         let conn = self.conn.lock().expect("repo mutex poisoned");
         let mut stmt = conn.prepare(
             "SELECT provider, started_at, input_tokens, output_tokens \
@@ -216,7 +222,7 @@ impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepositor
         Ok(out)
     }
 
-    fn count_translations(&self) -> Result<TranslationCounts, ProxyError> {
+    pub fn count_translations(&self) -> Result<TranslationCounts, ProxyError> {
         let conn = self.conn.lock().expect("conn mutex poisoned");
         let mut stmt = conn.prepare(
             "SELECT translation_direction, status, COUNT(*) \
@@ -244,7 +250,7 @@ impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepositor
         Ok(counts)
     }
 
-    fn model_breakdown(
+    pub fn model_breakdown(
         &self,
         provider: &str,
         from_ms: i64,
@@ -279,7 +285,7 @@ impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepositor
         Ok(rows)
     }
 
-    fn monthly_cost(&self, provider: &str) -> Result<f64, ProxyError> {
+    pub fn monthly_cost(&self, provider: &str) -> Result<f64, ProxyError> {
         let conn = self.conn.lock().expect("repo mutex poisoned");
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -293,6 +299,77 @@ impl crate::application::ports::RequestLogReadPort for SqliteRequestLogRepositor
             |row| row.get(0),
         )?;
         Ok(cost)
+    }
+}
+
+// Interim async adapters until the SQLite request log is deleted (phase 2,
+// Task 7): they run the synchronous queries inline.
+#[async_trait]
+impl RequestLogWriter for SqliteRequestLogRepository {
+    async fn insert_started(&self, start: &RequestStart) -> Result<(), ProxyError> {
+        SqliteRequestLogRepository::insert_started(self, start)
+    }
+    async fn complete(
+        &self,
+        id: &str,
+        finished_at: i64,
+        usage: &RequestUsage,
+    ) -> Result<(), ProxyError> {
+        SqliteRequestLogRepository::complete(self, id, finished_at, usage)
+    }
+    async fn fail(
+        &self,
+        id: &str,
+        finished_at: i64,
+        error_message: &str,
+        usage: &RequestUsage,
+    ) -> Result<(), ProxyError> {
+        SqliteRequestLogRepository::fail(self, id, finished_at, error_message, usage)
+    }
+    async fn sweep_stale(&self, cutoff_ms: i64) -> Result<u64, ProxyError> {
+        SqliteRequestLogRepository::sweep_stale(self, cutoff_ms)
+    }
+}
+
+#[async_trait]
+impl RequestLogReadPort for SqliteRequestLogRepository {
+    async fn total_count(&self) -> Result<u64, ProxyError> {
+        SqliteRequestLogRepository::total_count(self)
+    }
+    async fn count_by_provider(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
+        SqliteRequestLogRepository::count_by_provider(self)
+    }
+    async fn count_by_status(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
+        SqliteRequestLogRepository::count_by_status(self)
+    }
+    async fn recent(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<crate::domain::RequestRow>, ProxyError> {
+        SqliteRequestLogRepository::recent(self, limit, offset)
+    }
+    async fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError> {
+        SqliteRequestLogRepository::summarize(self, from_ms, to_ms)
+    }
+    async fn quota_seed(&self, cutoff_ms: i64) -> Result<Vec<QuotaSeedRow>, ProxyError> {
+        SqliteRequestLogRepository::quota_seed(self, cutoff_ms)
+    }
+    async fn count_translations(&self) -> Result<TranslationCounts, ProxyError> {
+        SqliteRequestLogRepository::count_translations(self)
+    }
+    async fn model_breakdown(
+        &self,
+        provider: &str,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<ModelBreakdownRow>, ProxyError> {
+        SqliteRequestLogRepository::model_breakdown(self, provider, from_ms, to_ms)
+    }
+    async fn monthly_cost(&self, provider: &str) -> Result<f64, ProxyError> {
+        SqliteRequestLogRepository::monthly_cost(self, provider)
     }
 }
 
@@ -402,7 +479,6 @@ fn count_grouped(
 mod tests {
     use super::*;
     use crate::adapters::storage::schema::ensure_current;
-    use crate::application::ports::RequestLogReadPort;
 
     fn open_in_memory() -> Connection {
         Connection::open_in_memory().unwrap()
@@ -496,7 +572,7 @@ mod tests {
         let user_id = local_user_id(&repo);
         repo.insert_started(&RequestStart {
             id: "req-1".into(),
-            user_id,
+            user_id: Some(user_id),
             provider: "anthropic".into(),
             model: "claude-3-5-sonnet-20241022".into(),
             started_at: 1_700_000_000_000,
@@ -521,7 +597,7 @@ mod tests {
         let user_id = local_user_id(&repo);
         repo.insert_started(&RequestStart {
             id: "req-2".into(),
-            user_id,
+            user_id: Some(user_id),
             provider: "anthropic".into(),
             model: "m".into(),
             started_at: 1,
@@ -564,7 +640,7 @@ mod tests {
         for id in ["attr-1", "attr-2"] {
             repo.insert_started(&RequestStart {
                 id: id.into(),
-                user_id,
+                user_id: Some(user_id),
                 provider: "router".into(),
                 model: "smart".into(),
                 started_at: 1,
@@ -614,7 +690,7 @@ mod tests {
         let user_id = local_user_id(&repo);
         repo.insert_started(&RequestStart {
             id: "req-3".into(),
-            user_id,
+            user_id: Some(user_id),
             provider: "anthropic".into(),
             model: "m".into(),
             started_at: 1,

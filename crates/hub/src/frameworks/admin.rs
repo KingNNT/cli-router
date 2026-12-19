@@ -118,7 +118,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
     tag = "Admin"
 )]
 async fn status_handler(State(s): State<AdminState>) -> Result<Json<StatusResponse>, ProxyError> {
-    Ok(Json(s.get_status.execute()?))
+    Ok(Json(s.get_status.execute().await?))
 }
 
 #[utoipa::path(
@@ -334,7 +334,9 @@ async fn recent_handler(
     State(s): State<AdminState>,
     Query(params): Query<RecentParams>,
 ) -> Result<Json<RecentRequestsResponse>, ProxyError> {
-    Ok(Json(s.get_recent.execute(params.limit, params.offset)?))
+    Ok(Json(
+        s.get_recent.execute(params.limit, params.offset).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -360,7 +362,7 @@ async fn usage_summary_handler(
     State(uc): State<Arc<GetUsageSummary>>,
     Query(q): Query<UsageSummaryQuery>,
 ) -> Result<Json<UsageSummaryResponse>, ProxyError> {
-    Ok(Json(uc.execute(q.from, q.to)?))
+    Ok(Json(uc.execute(q.from, q.to).await?))
 }
 
 #[utoipa::path(
@@ -512,5 +514,5 @@ async fn quota_status_handler(State(s): State<AdminState>) -> Json<QuotaStatusLi
 async fn account_usage_handler(
     State(uc): State<Arc<GetAccountUsage>>,
 ) -> Json<AccountUsageResponse> {
-    Json(uc.execute())
+    Json(uc.execute().await)
 }

@@ -3,13 +3,12 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use hub::adapters::oauth::OAuthSessionStore;
 use hub::adapters::providers::{LiveProvider, build_from_config};
 use hub::adapters::quota::InMemoryQuota;
-use hub::adapters::storage::memory::InMemoryConfigRepository;
-use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
+use hub::adapters::storage::memory::{InMemoryConfigRepository, InMemoryRequestLog};
 use hub::application::ports::{ConfigRepository, QuotaPort, RequestLogPort, RequestLogReadPort};
 use hub::application::use_cases::*;
 use hub::config::{
@@ -134,14 +133,7 @@ impl std::fmt::Display for Proxy {
 }
 
 pub async fn start_with_config(cfg: Config) -> Proxy {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let repo = Arc::new(SqliteRequestLogRepository::new(Arc::new(Mutex::new(conn))));
+    let repo = Arc::new(InMemoryRequestLog::new());
     let read: Arc<dyn RequestLogReadPort> = repo.clone();
     let metrics = Arc::new(hub::adapters::metrics::Metrics::new());
     let request_log: Arc<dyn RequestLogPort> = Arc::new(
@@ -220,7 +212,7 @@ pub async fn start_with_config(cfg: Config) -> Proxy {
         request_log,
         Arc::new(NullPricing),
         clock,
-        user_id,
+        None,
         quota,
     ));
     let app = build_router(use_case, admin);

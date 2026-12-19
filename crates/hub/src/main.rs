@@ -10,7 +10,7 @@ use hub::adapters::quota::InMemoryQuota;
 use hub::adapters::storage::db_config::DbConfigRepository;
 use hub::adapters::storage::{AsyncRequestLog, SqliteRequestLogRepository, ensure_current};
 use hub::application::ports::{
-    ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort,
+    ConfigRepository, Provider, QuotaPort, RequestLogPort, RequestLogReadPort, RequestLogWriter,
 };
 use hub::application::use_cases::{
     CompleteAnthropicOAuth, CompleteMuseLogin, CompleteOpenAiOAuth, GetConfig, GetCredentialKinds,
@@ -89,13 +89,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let request_repo = Arc::new(SqliteRequestLogRepository::new(proxy_conn));
     // Hot-path writes go through a bounded queue drained by a single background
-    // task, so request handlers never block on the SQLite write lock. Reads and
-    // the stale-row sweeper keep using the synchronous repo directly (off the
-    // request path). 16k is generous headroom; a full queue drops log events
-    // rather than slowing requests.
-    let request_log_sync: Arc<dyn RequestLogPort> = request_repo.clone();
+    // task, so request handlers never wait on storage. Reads and the stale-row
+    // sweeper use the writer directly (off the request path). 16k is generous
+    // headroom; a full queue drops log events rather than slowing requests.
+    let request_writer: Arc<dyn RequestLogWriter> = request_repo.clone();
     let request_log: Arc<dyn RequestLogPort> =
-        Arc::new(AsyncRequestLog::spawn(request_log_sync, 16_384));
+        Arc::new(AsyncRequestLog::spawn(request_writer.clone(), 16_384));
     // Metrics see every request on its way into the log queue.
     let metrics = Arc::new(hub::adapters::metrics::Metrics::new());
     let request_log: Arc<dyn RequestLogPort> = Arc::new(
@@ -166,6 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let cutoff_ms = (now_ms_u64 as i64).saturating_sub(max_window_ms as i64);
         let seed_rows = request_read
             .quota_seed(cutoff_ms)
+            .await
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         quota.seed(seed_rows);
     }
@@ -192,7 +192,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         request_log,
         pricing,
         clock,
-        local_user_id,
+        // Interim: the SQLite log still requires a user; phase-2 Task 7 passes None.
+        Some(local_user_id),
         quota_port.clone(),
     ));
 
@@ -210,7 +211,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Spawn background stale-request sweeper.  Runs every 5 minutes and marks
     // any request still in "started" state after 10 minutes as "errored".
     {
-        let sweeper_log = use_case.request_log().clone();
+        let sweeper_log = request_writer.clone();
+        let sweeper_metrics = metrics.clone();
         tokio::spawn(async move {
             let interval = std::time::Duration::from_secs(5 * 60);
             let stale_threshold = std::time::Duration::from_secs(10 * 60);
@@ -224,7 +226,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap_or_default()
                     .as_millis() as i64)
                     .saturating_sub(stale_threshold.as_millis() as i64);
-                match sweeper_log.sweep_stale(cutoff_ms) {
+                sweeper_metrics.prune(cutoff_ms);
+                match sweeper_log.sweep_stale(cutoff_ms).await {
                     Ok(0) => {}
                     Ok(n) => {
                         tracing::info!(

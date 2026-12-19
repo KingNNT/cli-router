@@ -6,16 +6,15 @@
 //! 3. Provider wiring: CodexProvider works through the RoutingProvider
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::NaiveDate;
 use hub::adapters::providers::routing::TargetSpec;
 use hub::adapters::providers::{AuthHeader, CodexProvider, RoutingProvider};
-use hub::adapters::storage::{SqliteRequestLogRepository, ensure_current};
+use hub::adapters::storage::memory::InMemoryRequestLog;
 use hub::application::ports::{Provider, RequestLogPort};
 use hub::application::use_cases::HandleMessages;
 use hub::config::RoutingStrategy;
-use rusqlite::Connection;
 use shared::adapters::clock::SystemClock;
 use shared::application::ports::{Clock, PricingRepository};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
@@ -53,16 +52,7 @@ impl PricingRepository for NullPricing {
 }
 
 /// Start a proxy with a CodexProvider leaf pointed at the given mock upstream.
-async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteRequestLogRepository>) {
-    let conn = Connection::open_in_memory().unwrap();
-    ensure_current(&conn).unwrap();
-    let local_user_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE external_id='local'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let conn = Arc::new(Mutex::new(conn));
-
+async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<InMemoryRequestLog>) {
     let leaf: Arc<dyn Provider> = Arc::new(CodexProvider::configure(
         reqwest::Client::new(),
         Some(upstream_url),
@@ -85,7 +75,7 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteReque
             .build(),
     );
 
-    let repo = Arc::new(SqliteRequestLogRepository::new(conn));
+    let repo = Arc::new(InMemoryRequestLog::new());
     let request_log: Arc<dyn RequestLogPort> = repo.clone();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let pricing: Arc<dyn PricingRepository> = Arc::new(NullPricing);
@@ -95,7 +85,7 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteReque
         request_log,
         pricing,
         clock,
-        local_user_id,
+        None,
         Arc::new(hub::adapters::quota::InMemoryQuota::new(vec![])),
     ));
 
@@ -110,7 +100,7 @@ async fn start_codex_proxy(upstream_url: String) -> (SocketAddr, Arc<SqliteReque
     (addr, repo)
 }
 
-fn dummy_admin_state(repo: Arc<SqliteRequestLogRepository>) -> hub::frameworks::AdminState {
+fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminState {
     use hub::adapters::oauth::OAuthSessionStore;
     use hub::adapters::providers::LiveProvider;
     use hub::adapters::storage::memory::InMemoryConfigRepository;

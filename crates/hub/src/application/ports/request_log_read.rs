@@ -33,17 +33,18 @@ pub struct ModelBreakdownRow {
     pub cost_usd: f64,
 }
 
+#[async_trait::async_trait]
 pub trait RequestLogReadPort: Send + Sync {
-    fn total_count(&self) -> Result<u64, ProxyError>;
-    fn count_by_provider(&self) -> Result<BTreeMap<String, u64>, ProxyError>;
-    fn count_by_status(&self) -> Result<BTreeMap<String, u64>, ProxyError>;
-    fn recent(&self, limit: u32, offset: u32) -> Result<Vec<RequestRow>, ProxyError>;
-    fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError>;
-    fn quota_seed(&self, cutoff_ms: i64) -> Result<Vec<QuotaSeedRow>, ProxyError>;
-    fn count_translations(&self) -> Result<TranslationCounts, ProxyError>;
+    async fn total_count(&self) -> Result<u64, ProxyError>;
+    async fn count_by_provider(&self) -> Result<BTreeMap<String, u64>, ProxyError>;
+    async fn count_by_status(&self) -> Result<BTreeMap<String, u64>, ProxyError>;
+    async fn recent(&self, limit: u32, offset: u32) -> Result<Vec<RequestRow>, ProxyError>;
+    async fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError>;
+    async fn quota_seed(&self, cutoff_ms: i64) -> Result<Vec<QuotaSeedRow>, ProxyError>;
+    async fn count_translations(&self) -> Result<TranslationCounts, ProxyError>;
 
     /// Per-model token+calls breakdown for a provider in the given time range.
-    fn model_breakdown(
+    async fn model_breakdown(
         &self,
         provider: &str,
         from_ms: i64,
@@ -51,5 +52,5 @@ pub trait RequestLogReadPort: Send + Sync {
     ) -> Result<Vec<ModelBreakdownRow>, ProxyError>;
 
     /// Total cost in USD for a provider over the last 30 days.
-    fn monthly_cost(&self, provider: &str) -> Result<f64, ProxyError>;
+    async fn monthly_cost(&self, provider: &str) -> Result<f64, ProxyError>;
 }
