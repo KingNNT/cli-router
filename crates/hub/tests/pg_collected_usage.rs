@@ -40,6 +40,11 @@ async fn summary_scopes_to_one_user(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn another_user_cannot_take_over_a_row(pool: PgPool) {
+    contract::another_user_cannot_take_over_a_row(&repo(&pool).await).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_batch_repeating_an_identity_is_accepted(pool: PgPool) {
     let s = repo(&pool).await;
     let rows = [

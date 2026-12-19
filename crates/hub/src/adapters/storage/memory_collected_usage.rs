@@ -70,15 +70,20 @@ impl CollectedUsagePort for InMemoryCollectedUsage {
         rows: &[CollectedRow],
     ) -> Result<usize, ProxyError> {
         let mut map = self.rows.lock().expect("collected usage poisoned");
+        let mut written = 0;
         for r in rows {
             let id = (
                 r.machine_name.clone(),
                 r.source,
                 r.source_message_id.clone(),
             );
+            if map.get(&id).is_some_and(|(owner, _)| *owner != user_id) {
+                continue;
+            }
             map.insert(id, (user_id, r.clone()));
+            written += 1;
         }
-        Ok(rows.len())
+        Ok(written)
     }
 
     async fn summarize(
@@ -214,6 +219,21 @@ pub mod contract {
         let range = s.summarize(DAY1 + 1, i64::MAX, None).await.unwrap();
         assert!(range.daily.is_empty());
     }
+
+    /// Another user's key sending the same identity leaves the row where it is.
+    pub async fn another_user_cannot_take_over_a_row(s: &dyn CollectedUsagePort) {
+        s.upsert(Some(1), &[row("m1", DAY1, "opus", Some(1.0))])
+            .await
+            .unwrap();
+        s.upsert(Some(2), &[row("m1", DAY1, "opus", Some(9.0))])
+            .await
+            .unwrap();
+        let mine = s.summarize(0, i64::MAX, Some(1)).await.unwrap();
+        assert_eq!(mine.daily[0].messages, 1);
+        assert_eq!(mine.daily[0].cost_usd, 1.0);
+        let theirs = s.summarize(0, i64::MAX, Some(2)).await.unwrap();
+        assert!(theirs.daily.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -239,5 +259,10 @@ mod tests {
     #[tokio::test]
     async fn summary_scopes_to_one_user() {
         contract::summary_scopes_to_one_user(&InMemoryCollectedUsage::default()).await;
+    }
+
+    #[tokio::test]
+    async fn another_user_cannot_take_over_a_row() {
+        contract::another_user_cannot_take_over_a_row(&InMemoryCollectedUsage::default()).await;
     }
 }
