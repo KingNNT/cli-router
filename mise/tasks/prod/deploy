@@ -4,6 +4,13 @@
 
 set -euo pipefail
 
+ROOT_TASKS="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+# Check before installing anything: prod:docker:up would refuse afterwards.
+require_prod_env || exit 1
+
 # The old LaunchAgent/systemd service is replaced by the prod Docker stack.
 # If the service unit is still loaded, prod:docker:up refuses and tells you
 # to run `mise run prod:service:uninstall` (the one-time migration). We do

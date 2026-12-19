@@ -39,6 +39,10 @@ WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+# sqlx query macros build from the committed offline cache: there is no
+# database at image build time.
+COPY .sqlx/ .sqlx/
+ENV SQLX_OFFLINE=true
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \

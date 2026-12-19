@@ -10,12 +10,7 @@ ROOT_TASKS="$(cd "$(dirname "$0")/../.." && pwd)"
 
 cd "$PROJECT_ROOT"
 
-# The hub in this checkout runs on Postgres. Until the VPS stack (phase 4)
-# replaces it, refuse to rebuild over the running SQLite-era prod stack.
-if [ -z "${LLM_HUB_MASTER_KEY:-}" ] || [ -z "${DATABASE_URL:-}" ]; then
-    echo "error: phase-2 hub needs LLM_HUB_MASTER_KEY and DATABASE_URL; the running cli-router prod stack was left untouched" >&2
-    exit 1
-fi
+require_prod_env || exit 1
 
 export_docker_env
 

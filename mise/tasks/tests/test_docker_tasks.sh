@@ -43,8 +43,8 @@ cat > "$BIN/docker" <<'SHIM'
 case "$*" in
     *"label=com.docker.compose.project="*)
         if [ -n "${DOCKER_STACK_UP:-}" ]; then
-            case "$*" in
-                *"label=com.docker.compose.project=$DOCKER_STACK_UP"*) printf 'fake-container-id\n' ;;
+            case "$* " in
+                *"label=com.docker.compose.project=$DOCKER_STACK_UP "*) printf 'fake-container-id\n' ;;
             esac
         fi
         ;;
@@ -110,7 +110,7 @@ export HOST_UID HOST_GID
 # --- helpers ------------------------------------------------------
 reset_env() {
     unset TZ TZ_READLINK_TARGET DOCKER_STACK_UP SERVICE_UNIT_STATE PORT_IN_USE \
-          LLM_HUB_MASTER_KEY DATABASE_URL \
+          LLM_HUB_MASTER_KEY DATABASE_URL POSTGRES_PASSWORD \
           HOST_MACHINE_CADDY_PORT HOST_MACHINE_PROD_CADDY_PORT HOST_MACHINE_POSTGRES_PORT \
           HOST_MACHINE_PROD_POSTGRES_PORT 2>/dev/null || true
     : > "$SHIM_LOG"
@@ -208,11 +208,33 @@ rc=$?
 assert "prod:docker:up refuses with only the master key" "$rc" "1"
 assert "prod:docker:up with only the key calls no docker" "$(log_count 'docker')" "0"
 
+reset_env
+LLM_HUB_MASTER_KEY=k
+DATABASE_URL=postgres://u:p@postgres:5432/db
+export LLM_HUB_MASTER_KEY DATABASE_URL
+out=$(bash "$ROOT/mise/tasks/prod/docker/up" 2>&1)
+rc=$?
+assert "prod:docker:up refuses without POSTGRES_PASSWORD" "$rc" "1"
+assert "prod:docker:up names POSTGRES_PASSWORD" "$(printf '%s' "$out" | grep -c 'POSTGRES_PASSWORD')" "1"
+assert "prod:docker:up without the password calls no docker" "$(log_count 'docker')" "0"
+
+reset_env
+LLM_HUB_MASTER_KEY=k
+DATABASE_URL=postgres://llm_hub:llm_hub@127.0.0.1:5433/llm_hub
+POSTGRES_PASSWORD=pw
+export LLM_HUB_MASTER_KEY DATABASE_URL POSTGRES_PASSWORD
+out=$(bash "$ROOT/mise/tasks/prod/docker/up" 2>&1)
+rc=$?
+assert "prod:docker:up refuses a DATABASE_URL outside the compose network" "$rc" "1"
+assert "prod:docker:up names the expected host" "$(printf '%s' "$out" | grep -c '@postgres')" "1"
+assert "prod:docker:up with a host URL calls no docker" "$(log_count 'docker')" "0"
+
 # --- prod:docker:up refuses when a service unit is loaded ---------
 reset_env
 LLM_HUB_MASTER_KEY=k
-DATABASE_URL=postgres://u:p@postgres/db
-export LLM_HUB_MASTER_KEY DATABASE_URL
+DATABASE_URL=postgres://u:p@postgres:5432/db
+POSTGRES_PASSWORD=pw
+export LLM_HUB_MASTER_KEY DATABASE_URL POSTGRES_PASSWORD
 SERVICE_UNIT_STATE=loaded
 TZ_READLINK_TARGET=/var/db/timezone/zoneinfo/Asia/Ho_Chi_Minh
 export SERVICE_UNIT_STATE TZ_READLINK_TARGET
@@ -268,6 +290,19 @@ rc=$?
 assert "dev:import succeeds without pricing.db" "$rc" "0"
 assert "dev:import backs up proxy.db on the host when prod is down" "$(log_count 'sqlite3 ')" "1"
 assert "dev:import omits --pricing-db" "$(log_count '--pricing-db')" "0"
+
+# --- dev:import refuses while the dev stack is up --------------------
+reset_env
+TZ_READLINK_TARGET=/var/db/timezone/zoneinfo/Asia/Ho_Chi_Minh
+export TZ_READLINK_TARGET
+DOCKER_STACK_UP=cli-router-dev
+export DOCKER_STACK_UP
+mkdir -p "$HOME/.local/share/cli-router"
+: > "$HOME/.local/share/cli-router/proxy.db"
+out=$(bash "$ROOT/mise/tasks/dev/import" 2>&1)
+rc=$?
+assert "dev:import refuses when dev stack up" "$rc" "1"
+assert "dev:import with the stack up imports nothing" "$(log_count 'import-sqlite')" "0"
 
 # --- dev:import needs the prod DB ----------------------------------
 reset_env
@@ -337,6 +372,22 @@ for task in install-hub-tui install-collector uninstall-hub-tui uninstall-collec
             assert "uninstall-collector removes old analysis" "$(log_count 'cargo uninstall analysis')" "1" ;;
     esac
 done
+
+# --- prod:deploy / prod:apps:install refuse before installing anything --
+cat > "$BIN/mise" <<'SHIM'
+#!/usr/bin/env bash
+{ printf 'mise'; printf ' %s' "$@"; printf '\n'; } >> "$SHIM_LOG"
+exit 0
+SHIM
+chmod +x "$BIN/mise"
+for task in deploy apps/install; do
+    reset_env
+    bash "$ROOT/mise/tasks/prod/$task" >/dev/null 2>&1
+    rc=$?
+    assert "prod:$task refuses without the phase-2 env" "$rc" "1"
+    assert "prod:$task runs nothing without the env" "$(log_count 'mise run')" "0"
+done
+rm -f "$BIN/mise"
 
 printf '\n%s assertions, %s failed\n' "$TESTS" "$FAILS"
 exit "$FAILS"

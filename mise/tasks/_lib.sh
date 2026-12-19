@@ -145,3 +145,26 @@ host_port_in_use() {
     [ -n "$port" ] && [ "$port" != "false" ] || return 1
     lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1
 }
+
+# The hub in this checkout runs on Postgres. Until the VPS stack (phase 4)
+# replaces it, refuse to rebuild or install over the running SQLite-era prod
+# stack unless the prod Postgres env is complete. Prints the reason and
+# returns 1; callers run it before any docker or install command.
+require_prod_env() {
+    local untouched="the running cli-router prod stack was left untouched"
+    if [ -z "${LLM_HUB_MASTER_KEY:-}" ] || [ -z "${DATABASE_URL:-}" ]; then
+        echo "error: phase-2 hub needs LLM_HUB_MASTER_KEY and DATABASE_URL; $untouched" >&2
+        return 1
+    fi
+    if [ -z "${POSTGRES_PASSWORD:-}" ]; then
+        echo "error: POSTGRES_PASSWORD is not set (the prod Postgres container needs it); $untouched" >&2
+        return 1
+    fi
+    case "$DATABASE_URL" in
+        *@postgres:* | *@postgres/*) ;;
+        *)
+            echo "error: DATABASE_URL must reach the compose Postgres (postgres://...@postgres:5432/...); $untouched" >&2
+            return 1
+            ;;
+    esac
+}

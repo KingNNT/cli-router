@@ -17,6 +17,13 @@ PRICING_DB="$DATA_DIR/pricing.db"
 # write the backup; they hold plaintext secrets and are removed on exit.
 IMPORT_DIR="$DATA_DIR/dev/import"
 
+# A running dev hub holds its config in memory: its next admin save would
+# overwrite the imported config.
+if stack_running cli-router-dev; then
+    echo "error: the dev stack is running. Run 'mise run local:docker:down' first." >&2
+    exit 1
+fi
+
 if [ ! -f "$PROD_DB" ]; then
     echo "error: no prod DB at $PROD_DB." >&2
     exit 1

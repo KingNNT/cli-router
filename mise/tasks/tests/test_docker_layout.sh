@@ -44,6 +44,8 @@ if [ -f "$COMPOSE" ]; then
     assert "hub Dockerfile exists" "$([ -f "$DOCKERFILE" ] && echo yes || echo no)" "yes"
     assert "Dockerfile builds -p hub" "$(grep -qF 'cargo build --release -p hub' "$DOCKERFILE" && echo yes || echo no)" "yes"
     assert "Dockerfile dev runs -p hub" "$(grep -qF 'run -p hub' "$DOCKERFILE" && echo yes || echo no)" "yes"
+    assert "Dockerfile builder copies the sqlx offline cache" "$(grep -qF 'COPY .sqlx/ .sqlx/' "$DOCKERFILE" && echo yes || echo no)" "yes"
+    assert "Dockerfile builder builds sqlx macros offline" "$(grep -qF 'ENV SQLX_OFFLINE=true' "$DOCKERFILE" && echo yes || echo no)" "yes"
     assert "Dockerfile passes no --db flag" "$(grep -qF -- '--db' "$DOCKERFILE" && echo yes || echo no)" "no"
     assert "Dockerfile runs llm-hub" "$(grep -qF 'CMD ["llm-hub"]' "$DOCKERFILE" && echo yes || echo no)" "yes"
     assert "base compose default log filter targets the hub crate" "$(grep -qF 'RUST_LOG: ${RUST_LOG:-info,hub=debug}' "$COMPOSE" && echo yes || echo no)" "yes"

@@ -4,6 +4,13 @@
 
 set -euo pipefail
 
+ROOT_TASKS="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+# Check before installing anything: prod:docker:up would refuse afterwards.
+require_prod_env || exit 1
+
 echo "==> installing TUI binaries (hub-tui + collector)"
 mise run prod:apps:install-hub-tui
 mise run prod:apps:install-collector
