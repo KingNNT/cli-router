@@ -110,7 +110,7 @@ export HOST_UID HOST_GID
 # --- helpers ------------------------------------------------------
 reset_env() {
     unset TZ TZ_READLINK_TARGET DOCKER_STACK_UP SERVICE_UNIT_STATE PORT_IN_USE \
-          HOST_MACHINE_CADDY_PORT HOST_MACHINE_PROD_CADDY_PORT 2>/dev/null || true
+          HOST_MACHINE_CADDY_PORT HOST_MACHINE_PROD_CADDY_PORT HOST_MACHINE_POSTGRES_PORT 2>/dev/null || true
     : > "$SHIM_LOG"
     rm -rf "$HOME/.local/share/cli-router"
 }
@@ -150,6 +150,22 @@ compose_files dev > "$TMP/out"
 assert "compose_files omits caddy when port false" \
     "$(cat "$TMP/out")" \
     "docker-compose.yml:docker-compose.override.yml"
+
+reset_env
+HOST_MACHINE_CADDY_PORT=8788
+HOST_MACHINE_POSTGRES_PORT=5433
+compose_files dev > "$TMP/out"
+assert "compose_files dev includes the postgres port when set" \
+    "$(cat "$TMP/out")" \
+    "docker-compose.yml:docker-compose.override.yml:.docker/compose/ports/caddy.yml:.docker/compose/ports/postgres.yml"
+
+reset_env
+HOST_MACHINE_PROD_CADDY_PORT=8787
+HOST_MACHINE_POSTGRES_PORT=5433
+compose_files prod > "$TMP/out"
+assert "compose_files prod skips port files of services the prod stack lacks" \
+    "$(cat "$TMP/out")" \
+    "docker-compose.yml:.docker/compose/ports/caddy.yml"
 
 # --- TZ derivation ------------------------------------------------
 reset_env

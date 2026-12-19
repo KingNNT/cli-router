@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Start the dev Postgres and run the Postgres adapter tests (pg-tests feature)"
+#MISE alias="tpg"
+
+set -euo pipefail
+
+ROOT_TASKS="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=_lib.sh
+. "$ROOT_TASKS/_lib.sh"
+
+cd "$PROJECT_ROOT"
+export_docker_env
+
+COMPOSE_FILE="$(compose_files dev)"
+export COMPOSE_FILE
+docker compose up -d --wait postgres
+
+DATABASE_URL="$DEV_DATABASE_URL" SQLX_OFFLINE=false \
+    cargo test -p hub --features pg-tests "$@"

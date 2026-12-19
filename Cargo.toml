@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.dependencies]
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 chrono = { version = "0.4", features = ["clock"] }
 crossterm = "0.28"
 http = "1"
@@ -32,3 +32,5 @@ siphasher = "1"
 utoipa = "5"
 utoipa-swagger-ui = { version = "8", features = ["axum"] }
 utoipa-redoc = { version = "5", features = ["axum"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "macros", "migrate", "chrono", "json"] }
+aes-gcm = "0.10"

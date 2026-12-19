@@ -50,7 +50,18 @@ export PROJECT_ROOT
 # Print the COMPOSE_FILE value for <dev|prod>. Prod publishes Caddy on the
 # prod host port, so it maps HOST_MACHINE_PROD_CADDY_PORT onto
 # HOST_MACHINE_CADDY_PORT first. A port file is included only when its
-# HOST_MACHINE_<SVC>_PORT variable is set and not the literal "false".
+# HOST_MACHINE_<SVC>_PORT variable is set and not the literal "false", and
+# only when the stack defines that service.
+# True when any of the colon-separated compose files defines service <svc>.
+compose_defines_service() {
+    local list="$1" svc="$2" file
+    local IFS=':'
+    for file in $list; do
+        grep -qE "^  ${svc}:" "$PROJECT_ROOT/$file" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 compose_files() {
     local mode="${1:-}"
     if [ "$mode" = "prod" ]; then
@@ -69,7 +80,10 @@ compose_files() {
         svc="$(basename "$f" .yml)"
         var="HOST_MACHINE_$(printf '%s' "$svc" | tr '[:lower:]' '[:upper:]')_PORT"
         eval "val=\"\${$var:-}\""
-        if [ -n "$val" ] && [ "$val" != "false" ]; then
+        [ -n "$val" ] && [ "$val" != "false" ] || continue
+        # Only publish a port for a service this stack defines (the dev-only
+        # postgres has no service in the prod stack).
+        if compose_defines_service "$files" "$svc"; then
             files="$files:$f"
         fi
     done

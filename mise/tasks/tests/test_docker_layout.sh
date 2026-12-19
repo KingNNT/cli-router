@@ -95,6 +95,11 @@ if [ -f "$OVERRIDE" ]; then
     assert "override sets user for proxy and web" "$([ "$user_count" -ge 2 ] && echo yes || echo no)" "yes"
     assert "override has cargo registry named volume" "$(grep -qF 'cargo-registry:' "$OVERRIDE" && echo yes || echo no)" "yes"
     assert "override has cargo target named volume" "$(grep -qF 'cargo-target:' "$OVERRIDE" && echo yes || echo no)" "yes"
+    assert "override has a dev postgres on postgres:17" "$(grep -qF 'image: postgres:17' "$OVERRIDE" && echo yes || echo no)" "yes"
+    assert "dev postgres has a pg_isready healthcheck" "$(grep -qF 'pg_isready' "$OVERRIDE" && echo yes || echo no)" "yes"
+    assert "dev postgres keeps data in a named volume" "$(grep -qF 'pg-data-dev:' "$OVERRIDE" && echo yes || echo no)" "yes"
+    PGPORTS="$ROOT/.docker/compose/ports/postgres.yml"
+    assert "postgres port file binds 127.0.0.1" "$(grep -qF '127.0.0.1:${HOST_MACHINE_POSTGRES_PORT}:5432' "$PGPORTS" 2>/dev/null && echo yes || echo no)" "yes"
     assert "override masks web node_modules" "$(grep -qF '/app/apps/web/node_modules' "$OVERRIDE" && echo yes || echo no)" "yes"
 else
     assert "override exists" "missing" "present"

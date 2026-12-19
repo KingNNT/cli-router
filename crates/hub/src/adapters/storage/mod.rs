@@ -1,8 +1,9 @@
-//! SQLite storage adapters.
+//! Storage adapters (Postgres; SQLite until the switch-over).
 
 pub mod async_request_log;
 pub mod db_config;
 pub mod legacy_migration;
+pub mod pg;
 pub mod schema;
 pub mod sqlite_request_log;
 

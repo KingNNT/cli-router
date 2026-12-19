@@ -39,6 +39,23 @@ services:
       - /app/apps/web/node_modules
     restart: "no"
 
+  # Dev Postgres. Its host port comes from .docker/compose/ports/postgres.yml
+  # (localhost only); the data lives in the pg-data-dev volume.
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: llm_hub
+      POSTGRES_PASSWORD: llm_hub
+      POSTGRES_DB: llm_hub
+    volumes:
+      - pg-data-dev:/var/lib/postgresql/data
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U llm_hub -d llm_hub"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
   caddy:
     environment:
       UI_MODE: vite
@@ -49,3 +66,4 @@ services:
 volumes:
   cargo-registry:
   cargo-target:
+  pg-data-dev:
