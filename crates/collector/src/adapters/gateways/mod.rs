@@ -1,7 +1,8 @@
 pub mod claudecode;
 pub mod codex;
+pub mod http;
 pub mod sqlite;
-
+pub mod state_file;
 /// Last-modified time in epoch ms, or `i64::MAX` when unknown (so the file
 /// is read). A file not modified since `since_ms` holds no newer rows.
 pub(crate) fn modified_ms(path: &std::path::Path) -> i64 {
