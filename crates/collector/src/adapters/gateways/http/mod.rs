@@ -1,3 +1,3 @@
-//! The LiteLLM pricing source now lives in `shared` (the hub syncs it too).
+pub mod ingest_client;
 
-pub use shared::adapters::gateways::http::{LiteLlmPricingSource, litellm_pricing_source};
+pub use ingest_client::HttpIngestClient;

@@ -17,6 +17,8 @@ export const queryKeys = {
   requests: (limit: number, offset: number, key?: number) =>
     ["requests", limit, offset, key ?? null] as const,
   usage: (from: number, to: number) => ["usage", from, to] as const,
+  collectedUsage: (from: number, to: number) =>
+    ["collected-usage", from, to] as const,
   accountUsage: ["account-usage"],
   quotaStatus: ["quota-status"],
   keys: ["keys"],
@@ -235,6 +237,19 @@ export function useUsageSummary(from: number, to: number) {
       unwrap(
         await api.GET("/admin/usage/summary", {
           params: { query: { from, to } },
+        }),
+      ),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useCollectedUsageSummary(from: number, to: number) {
+  return useQuery({
+    queryKey: queryKeys.collectedUsage(from, to),
+    queryFn: async () =>
+      unwrap(
+        await api.GET("/admin/collected-usage/summary", {
+          params: { query: { from_ms: from, to_ms: to } },
         }),
       ),
     placeholderData: keepPreviousData,

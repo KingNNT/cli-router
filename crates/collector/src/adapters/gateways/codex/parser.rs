@@ -17,8 +17,8 @@
 use chrono::DateTime;
 use serde::Deserialize;
 
-use shared::domain::entities::UsageRecord;
-use shared::domain::value_objects::{Cost, ModelId, ProjectPath, TokenBreakdown, TokenCount};
+use crate::application::dto::{CollectedRow, SourceKind};
+use shared::domain::value_objects::{ModelId, TokenBreakdown, TokenCount};
 
 /// One line of a rollout file. Every line has a `type`; the shape of `payload`
 /// depends on it, so all payload fields are optional and shared across variants.
@@ -92,12 +92,22 @@ fn to_breakdown(u: &TokenUsage) -> TokenBreakdown {
     }
 }
 
-/// Parse one rollout file's lines, appending a `UsageRecord` per API request.
+/// Parse one rollout file's lines, appending a row per API request.
+///
+/// A row's id is `{session_id}:{n}`, `n` counting the rows this file emits.
+/// Emission is deterministic, so ids stay put as the file grows.
+/// `fallback_session` (the file stem) stands in when no `session_meta` came
+/// first.
 ///
 /// Tolerant by design: a malformed line, an unparseable timestamp, or an
 /// invalid model/project is skipped on its own so one bad line cannot hide the
 /// rest of the session.
-pub fn parse_rollout(lines: impl Iterator<Item = String>, out: &mut Vec<UsageRecord>) {
+pub fn parse_rollout(
+    lines: impl Iterator<Item = String>,
+    fallback_session: &str,
+    out: &mut Vec<CollectedRow>,
+) {
+    let mut emitted: usize = 0;
     let mut session_id = String::new();
     let mut session_cwd: Option<String> = None;
     let mut current_model: Option<String> = None;
@@ -150,9 +160,10 @@ pub fn parse_rollout(lines: impl Iterator<Item = String>, out: &mut Vec<UsageRec
                 let Some(model_str) = current_model.as_deref() else {
                     continue; // no turn_context seen yet — model unknown
                 };
-                let Some(cwd) = current_cwd.as_deref().or(session_cwd.as_deref()) else {
-                    continue;
-                };
+                let cwd = current_cwd
+                    .as_deref()
+                    .or(session_cwd.as_deref())
+                    .unwrap_or_default();
                 let Some(ts) = evt.timestamp.as_deref() else {
                     continue;
                 };
@@ -162,18 +173,23 @@ pub fn parse_rollout(lines: impl Iterator<Item = String>, out: &mut Vec<UsageRec
                 let Ok(model) = ModelId::new(model_str) else {
                     continue;
                 };
-                let Ok(project) = ProjectPath::new(cwd) else {
-                    continue;
+                let session = if session_id.is_empty() {
+                    fallback_session
+                } else {
+                    session_id.as_str()
                 };
-
-                out.push(UsageRecord {
-                    date: dt.naive_utc().date(),
+                out.push(CollectedRow {
+                    source: SourceKind::Codex,
+                    source_message_id: format!("{session}:{emitted}"),
+                    session_id: session.to_string(),
+                    project: cwd.to_string(),
                     model,
-                    project,
+                    provider: "openai".into(),
+                    occurred_at_ms: dt.timestamp_millis(),
                     tokens: to_breakdown(&last),
-                    cost: Cost::zero(),
-                    session_id: session_id.clone(),
+                    source_cost_usd: None,
                 });
+                emitted += 1;
             }
             _ => {}
         }
@@ -188,10 +204,36 @@ mod tests {
     const CTX: &str = r#"{"timestamp":"2026-08-08T12:20:58.074Z","type":"turn_context","payload":{"turn_id":"t1","cwd":"/proj","model":"gpt-5.6-sol"}}"#;
     const COUNT: &str = r#"{"timestamp":"2026-08-08T12:21:05.540Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":32542,"cached_input_tokens":32435,"cache_write_input_tokens":104,"output_tokens":174,"reasoning_output_tokens":18,"total_tokens":32716},"last_token_usage":{"input_tokens":32542,"cached_input_tokens":32435,"cache_write_input_tokens":104,"output_tokens":174,"reasoning_output_tokens":18,"total_tokens":32716},"model_context_window":258400}}}"#;
 
-    fn parse(lines: &[&str]) -> Vec<UsageRecord> {
+    fn parse(lines: &[&str]) -> Vec<CollectedRow> {
         let mut out = Vec::new();
-        parse_rollout(lines.iter().map(|s| s.to_string()), &mut out);
+        parse_rollout(lines.iter().map(|s| s.to_string()), "file-stem", &mut out);
         out
+    }
+
+    const SECOND: &str = r#"{"timestamp":"2026-08-08T12:22:05.540Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":40000,"cached_input_tokens":32435,"cache_write_input_tokens":104,"output_tokens":200,"total_tokens":40200},"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":26,"total_tokens":126}}}}"#;
+
+    #[test]
+    fn ids_are_the_session_and_ordinal() {
+        let rows = parse(&[META, CTX, COUNT, COUNT, SECOND]);
+        let ids: Vec<_> = rows.iter().map(|r| r.source_message_id.as_str()).collect();
+        assert_eq!(ids, ["s1:0", "s1:1"]);
+        assert_eq!(rows[0].provider, "openai");
+        assert_eq!(rows[0].source, SourceKind::Codex);
+        assert_eq!(rows[0].source_cost_usd, None);
+    }
+
+    #[test]
+    fn codex_ids_are_stable_when_the_file_grows() {
+        let before = parse(&[META, CTX, COUNT]);
+        let after = parse(&[META, CTX, COUNT, SECOND]);
+        assert_eq!(before[0].source_message_id, after[0].source_message_id);
+        assert_eq!(after.len(), 2);
+    }
+
+    #[test]
+    fn a_file_without_session_meta_uses_the_file_stem() {
+        let rows = parse(&[CTX, COUNT]);
+        assert_eq!(rows[0].source_message_id, "file-stem:0");
     }
 
     #[test]
@@ -202,8 +244,7 @@ mod tests {
         assert_eq!(r.model.as_str(), "gpt-5.6-sol");
         assert_eq!(r.project.as_str(), "/proj");
         assert_eq!(r.session_id, "s1");
-        assert_eq!(r.date.to_string(), "2026-08-08");
-        assert_eq!(r.cost.value(), 0.0);
+        assert_eq!(r.date().to_string(), "2026-08-08");
     }
 
     #[test]

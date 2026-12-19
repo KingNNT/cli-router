@@ -1,78 +1,137 @@
-use std::sync::{Arc, Mutex};
+//! llm-hub-collector: one run sends new OpenCode, Claude Code and Codex usage
+//! to the hub, then exits. Run it by hand or from a scheduler.
 
-use collector::adapters::gateways::claudecode::{ClaudeCodeUsageRepository, default_projects_root};
-use collector::adapters::gateways::codex::{CodexUsageRepository, default_sessions_root};
-use collector::adapters::gateways::http::LiteLlmPricingSource;
-use collector::adapters::gateways::sqlite::SqliteUsageRepository;
-use collector::adapters::gateways::{DataSource, DataSourceCell, DispatchingUsageRepository};
-use collector::application::ports::{PricingSource, UsageRepository};
-use collector::application::use_cases::{GetDashboard, GetPricing, SyncPricing};
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::Path;
+use std::sync::Arc;
+
+use collector::adapters::gateways::claudecode::{ClaudeCodeUsageSource, default_projects_root};
+use collector::adapters::gateways::codex::{CodexUsageSource, default_sessions_root};
+use collector::adapters::gateways::http::HttpIngestClient;
+use collector::adapters::gateways::sqlite::OpenCodeUsageSource;
+use collector::adapters::gateways::state_file::{FileWatermarks, default_state_path};
+use collector::application::ports::UsageSource;
+use collector::application::use_cases::SyncUsage;
+use collector::config::{Config, default_config_path};
 use collector::errors::FrameworkError;
-use collector::tui::controllers::TuiController;
-use collector::tui::{self, AppState};
-use shared::adapters::clock::SystemClock;
 use shared::adapters::gateways::sqlite::connection::default_db_path;
-use shared::adapters::gateways::sqlite::{
-    SqlitePricingRepository, default_pricing_db_path, open_readonly, open_writable,
-};
-use shared::application::ports::{Clock, PricingRepository};
 
 fn main() {
-    if let Err(e) = run() {
-        eprintln!("Error: {}", e);
-        std::process::exit(1);
+    match run() {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(1),
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
     }
 }
 
-fn run() -> Result<(), FrameworkError> {
-    let usage_conn =
-        open_readonly(&default_db_path()).map_err(|e| FrameworkError::Terminal(e.to_string()))?;
-    let usage_conn = Arc::new(Mutex::new(usage_conn));
-    let opencode_repo: Arc<dyn UsageRepository> = Arc::new(SqliteUsageRepository::new(usage_conn));
+/// `Ok(false)` when a source failed.
+fn run() -> Result<bool, FrameworkError> {
+    let path = default_config_path();
+    let cfg = match Config::load(&path)? {
+        Some(cfg) => cfg,
+        None if std::io::stdin().is_terminal() => {
+            let cfg = ask(&path)?;
+            cfg.save(&path)?;
+            println!("Saved {}", path.display());
+            cfg
+        }
+        None => {
+            return Err(FrameworkError::Config(format!(
+                "{} does not exist; run llm-hub-collector once in a terminal, or write it:\n\n\
+                 server_url = \"https://hub.example.com\"\n\
+                 api_key = \"sk-hub-...\"   # a key with usage.ingest\n\
+                 machine_name = \"laptop\"",
+                path.display()
+            )));
+        }
+    };
 
-    let claudecode_repo: Arc<dyn UsageRepository> =
-        Arc::new(ClaudeCodeUsageRepository::new(default_projects_root()));
-
-    let codex_repo: Arc<dyn UsageRepository> =
-        Arc::new(CodexUsageRepository::new(default_sessions_root()));
-
-    let data_source = DataSourceCell::new(DataSource::OpenCode);
-    let usage_repo: Arc<dyn UsageRepository> = Arc::new(DispatchingUsageRepository::new(
-        opencode_repo,
-        claudecode_repo,
-        codex_repo,
-        data_source.clone(),
-    ));
-
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-
-    let pricing_conn = open_writable(&default_pricing_db_path())
-        .map_err(|e| FrameworkError::Terminal(e.to_string()))?;
-    let pricing_conn = Arc::new(Mutex::new(pricing_conn));
-    let sqlite_pricing: Arc<dyn PricingRepository> = Arc::new(
-        SqlitePricingRepository::new(pricing_conn)
-            .map_err(|e| FrameworkError::Terminal(e.to_string()))?,
+    let sources: Vec<Arc<dyn UsageSource>> = vec![
+        Arc::new(OpenCodeUsageSource::new(
+            cfg.opencode_db.clone().unwrap_or_else(default_db_path),
+        )),
+        Arc::new(ClaudeCodeUsageSource::new(
+            cfg.claude_projects
+                .clone()
+                .unwrap_or_else(default_projects_root),
+        )),
+        Arc::new(CodexUsageSource::new(
+            cfg.codex_sessions
+                .clone()
+                .unwrap_or_else(default_sessions_root),
+        )),
+    ];
+    let mut marks = FileWatermarks::load(&default_state_path())?;
+    let sync = SyncUsage::new(
+        Arc::new(HttpIngestClient::new(&cfg.server_url, &cfg.api_key)),
+        cfg.machine_name.clone(),
     );
-    let const_pricing = shared::domain::services::aliases::canonical_pricing(clock.today());
-    let pricing_repo: Arc<dyn PricingRepository> = Arc::new(
-        shared::adapters::gateways::CompositePricingRepository::new(const_pricing, sqlite_pricing),
+
+    let mut ok = true;
+    for r in sync.run(&sources, &mut marks) {
+        match r.error {
+            None => println!("{:<12} {} rows sent", r.kind.as_str(), r.sent),
+            Some(e) => {
+                ok = false;
+                println!(
+                    "{:<12} {} rows sent, then stopped: {e}",
+                    r.kind.as_str(),
+                    r.sent
+                );
+            }
+        }
+    }
+    Ok(ok)
+}
+
+fn prompt(label: &str, default: Option<&str>) -> Result<String, FrameworkError> {
+    let mut out = std::io::stdout();
+    match default {
+        Some(d) => write!(out, "{label} [{d}]: ")?,
+        None => write!(out, "{label}: ")?,
+    }
+    out.flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let v = line.trim();
+    Ok(match (v.is_empty(), default) {
+        (true, Some(d)) => d.to_string(),
+        _ => v.to_string(),
+    })
+}
+
+fn hostname() -> Option<String> {
+    let out = std::process::Command::new("hostname").output().ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// First run in a terminal: asks for the three settings.
+fn ask(path: &Path) -> Result<Config, FrameworkError> {
+    println!(
+        "No collector config at {}. Let's create it.",
+        path.display()
     );
-    let pricing_source: Arc<dyn PricingSource> = Arc::new(LiteLlmPricingSource::new(clock.clone()));
-
-    let get_dashboard = Arc::new(GetDashboard::new(
-        usage_repo.clone(),
-        pricing_repo.clone(),
-        clock.clone(),
-    ));
-    let get_pricing = Arc::new(GetPricing::new(pricing_repo.clone()));
-    let controller_clock = clock.clone();
-    let sync_pricing = Arc::new(SyncPricing::new(pricing_source, pricing_repo, clock));
-
-    let controller = TuiController::new(get_dashboard, get_pricing, sync_pricing, controller_clock);
-    let mut state = AppState::with_data_source(data_source);
-
-    let mut terminal = tui::enter()?;
-    let result = tui::run(&mut terminal, &controller, &mut state);
-    let _ = tui::restore(&mut terminal);
-    result
+    println!("Create a key with only the usage.ingest permission in the hub's web UI (Keys).");
+    let server_url = prompt("Hub URL (https://…)", None)?;
+    let api_key = prompt("Virtual key (sk-hub-…)", None)?;
+    let machine_name = prompt("Machine name", hostname().as_deref())?;
+    let cfg = Config {
+        server_url,
+        api_key,
+        machine_name,
+        opencode_db: None,
+        claude_projects: None,
+        codex_sessions: None,
+    };
+    // Validate through the same rules as a loaded file.
+    let probe = std::env::temp_dir().join(format!("collector-probe-{}.toml", std::process::id()));
+    cfg.save(&probe)?;
+    let checked = Config::load(&probe);
+    let _ = std::fs::remove_file(&probe);
+    checked?;
+    Ok(cfg)
 }

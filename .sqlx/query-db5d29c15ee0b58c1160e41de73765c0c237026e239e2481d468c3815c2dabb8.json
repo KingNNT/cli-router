@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO collected_usage (\n                       user_id, machine_name, source, source_message_id, session_id,\n                       project, model, provider, occurred_at, input_tokens,\n                       output_tokens, reasoning_tokens, cache_read_tokens,\n                       cache_write_tokens, source_cost_usd, cost_usd)\n                   SELECT $1, m, s, id, sess, proj, model, prov,\n                          to_timestamp(at / 1000), i, o, r, cr, cw, sc, c\n                   FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[],\n                               $6::text[], $7::text[], $8::text[], $9::float8[],\n                               $10::int8[], $11::int8[], $12::int8[], $13::int8[],\n                               $14::int8[], $15::float8[], $16::float8[])\n                        AS t(m, s, id, sess, proj, model, prov, at, i, o, r, cr, cw, sc, c)\n                   ON CONFLICT (machine_name, source, source_message_id) DO UPDATE SET\n                       user_id = EXCLUDED.user_id,\n                       session_id = EXCLUDED.session_id,\n                       project = EXCLUDED.project,\n                       model = EXCLUDED.model,\n                       provider = EXCLUDED.provider,\n                       occurred_at = EXCLUDED.occurred_at,\n                       input_tokens = EXCLUDED.input_tokens,\n                       output_tokens = EXCLUDED.output_tokens,\n                       reasoning_tokens = EXCLUDED.reasoning_tokens,\n                       cache_read_tokens = EXCLUDED.cache_read_tokens,\n                       cache_write_tokens = EXCLUDED.cache_write_tokens,\n                       source_cost_usd = EXCLUDED.source_cost_usd,\n                       cost_usd = EXCLUDED.cost_usd,\n                       received_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Float8Array",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array",
+        "Int8Array",
+        "Float8Array",
+        "Float8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "db5d29c15ee0b58c1160e41de73765c0c237026e239e2481d468c3815c2dabb8"
+}

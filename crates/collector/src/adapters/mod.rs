@@ -1,5 +1,3 @@
-//! Adapter layer — analysis-specific gateways, presenters, view models.
+//! Adapter layer — readers for the local tools' usage.
 
 pub mod gateways;
-pub mod presenters;
-pub mod view_models;

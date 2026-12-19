@@ -60,7 +60,7 @@ Do not rely on SQLite's NULL-is-0 coercion — it isn't reliable across `SUM` of
 
 ## Pricing table
 
-The hub keeps pricing in its Postgres database (`pricing` table, same columns, `last_synced_at` is a `date`). The server syncs it from LiteLLM at startup when it is older than today, then every 24 h, and serves cost lookups from an in-memory snapshot. The collector keeps its own writable SQLite copy at `~/.local/share/cli-router/pricing.db` until it reports to the server (phase 5); its shape is:
+The hub keeps pricing in its Postgres database (`pricing` table, same columns, `last_synced_at` is a `date`). The server syncs it from LiteLLM at startup when it is older than today, then every 24 h, and serves cost lookups from an in-memory snapshot. Collected usage is priced the same way when it arrives (`collected_usage.cost_usd`, falling back to the source-reported cost). The legacy SQLite pricing table (`~/.local/share/cli-router/pricing.db`, still read by `llm-hub import-sqlite --pricing-db`) has this shape:
 
 ```sql
 CREATE TABLE pricing (

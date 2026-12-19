@@ -42,6 +42,8 @@ pub struct AdminState {
     pub start_muse_login: Arc<StartMuseLogin>,
     pub complete_muse_login: Arc<CompleteMuseLogin>,
     pub usage_summary: Arc<GetUsageSummary>,
+    /// Usage pushed by local collectors (`/v1/usage/ingest`).
+    pub collected_usage: Arc<crate::application::use_cases::CollectedUsage>,
     pub quota_status: Arc<GetQuotaStatus>,
     pub account_usage: Arc<GetAccountUsage>,
     /// Prometheus metrics served at `/metrics`.

@@ -4,7 +4,7 @@ A Rust workspace with three binary apps and two shared library crates:
 
 - **`hub`** (binary `llm-hub`) — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax) with a two-list config (`credentials[]` + `models[]`), admin API, OAuth flows for Anthropic and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), Swagger/OpenAPI docs, and hot reload. Captures token usage to SQLite per request. Config stored in SQLite (single source of truth).
 - **`hub-tui`** — terminal admin client for the proxy. View status, edit config, manage credentials, test connectivity, and run OAuth flows (Anthropic and OpenAI) — all from the terminal.
-- **`collector`** (binary `llm-hub-collector`) — terminal UI for analysing OpenCode and Claude Code usage (costs, token counts, model breakdowns, project insights). Companion to the proxy for historical analysis.
+- **`collector`** (binary `llm-hub-collector`) — sends the usage OpenCode, Claude Code and Codex record on a machine to the hub, which shows it in the web UI under **Local usage**. One run sends what is new and exits; see [`docs/collector.md`](docs/collector.md).
 
 Shared libraries:
 - **`shared`** — domain types, pricing logic, and adapters used by all apps.
@@ -42,19 +42,18 @@ Built with [axum](https://github.com/tokio-rs/axum) (proxy), [Ratatui](https://r
 - **Credential testing** — ping any configured credential to verify connectivity
 - **First-run wizard** — guided setup when no config file exists
 
-### `collector` — usage dashboard
+### `collector` — usage collector
 
-- **Dashboard** — at-a-glance overview of usage and spend
-- **Models breakdown** — per-model cost and token analysis
-- **Projects breakdown** — usage aggregated by project path
-- **Pricing sync** — fetches live pricing from LiteLLM
-- **Dual data sources** — reads from both the local OpenCode SQLite database and Claude Code's JSONL session files
+- **Three sources** — OpenCode's SQLite database, Claude Code's JSONL transcripts (sub-agents included) and Codex rollout files, all read-only
+- **Incremental** — a per-source watermark; re-sending a row is harmless
+- **Counts only** — ids, model, tokens and cost; never prompt or response text
+- **Scheduled** — launchd and systemd timer examples in [`docs/collector.md`](docs/collector.md)
 
 ## Prerequisites
 
 - Rust stable (pinned via `rust-toolchain.toml`)
 - For the proxy: an API key or OAuth session for at least one provider (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, or MiniMax)
-- For the TUI: a working OpenCode or Claude Code installation with usage data
+- For the collector: a hub to send to, and OpenCode, Claude Code or Codex usage on the machine
 
 ## Build & run
 
@@ -70,7 +69,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude --print "hi"
 # Run the proxy admin TUI (proxy must be running)
 cargo run -p hub-tui
 
-# Run the usage dashboard TUI (collector)
+# Send local usage to the hub (config: ~/.config/llm-hub/collector.toml)
 cargo run -p collector
 ```
 
@@ -112,7 +111,7 @@ The workspace has five crates:
 crates/
 ├── shared/            ← library: domain types and adapters used by all apps
 ├── hub-api/           ← library: shared DTOs for the proxy admin API
-├── collector/         ← usage TUI binary (llm-hub-collector)
+├── collector/         ← usage collector binary (llm-hub-collector)
 ├── hub/               ← HTTP proxy binary (llm-hub)
 └── hub-tui/           ← admin TUI binary (llm-hub-tui)
 ```

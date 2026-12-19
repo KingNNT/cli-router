@@ -6,10 +6,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A Rust workspace named **`llm-hub`** with **3 binary apps** and **2 library crates**:
 
-- **`collector`** (binary `llm-hub-collector`) — interactive Ratatui TUI that reads the OpenCode SQLite database at
-  `~/.local/share/opencode/opencode.db`, Claude Code's JSONL session files, and Codex CLI's
-  rollout JSONL files at `~/.codex/sessions/`, then renders token/cost usage as a
-  ccusage-style dashboard. Menu-driven, not argv-driven. Has both `lib` and `bin` targets.
+- **`collector`** (binary `llm-hub-collector`) — one-shot command that reads the OpenCode SQLite
+  database (`~/.local/share/opencode/opencode.db`, read-only), Claude Code's JSONL transcripts and
+  Codex CLI's rollout files (`~/.codex/sessions/`), and sends one row per assistant message since a
+  per-source watermark to the hub's `POST /v1/usage/ingest` (virtual key with `usage.ingest`).
+  Config `~/.config/llm-hub/collector.toml` (asked for on the first run in a terminal), watermarks in
+  `~/.local/state/llm-hub/collector-state.json`. No TUI, no flags. Guide: `docs/collector.md`.
 - **`hub`** (binary `llm-hub`) — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to Postgres. **Config is stored in Postgres** (single source of truth via `PgConfigRepository`; credential secrets encrypted with AES-256-GCM under `LLM_HUB_MASTER_KEY`), edited only through the admin API / TUI / web UI. Startup needs `DATABASE_URL` and `LLM_HUB_MASTER_KEY` (base64 of 32 bytes), plus `LLM_HUB_ADMIN_USERNAME`/`LLM_HUB_ADMIN_PASSWORD` while the database has no users (creates the first admin). **Auth:** `/v1/*` needs a virtual key (`sk-hub-…`, `x-api-key` or Bearer) whose `llm.invoke:<glob>` permissions cover the model (403 otherwise); `/admin/*`, `/metrics` and `/auth/*` need a session (`POST /auth/login` → `llm_hub_session` cookie or Bearer) with per-route permissions (Spatie-style roles/permissions in Postgres; `admin` role holds all); `GET /healthz` is open; `llm-hub import-sqlite --proxy-db <p> [--pricing-db <p>]` moves a cli-router `proxy.db` (schema 18) into an empty database. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`).
 - **`hub-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config (Credentials tab; Models tab is read-only — edit models in the web UI), manage credentials, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
 - **`apps/web`** — Vite + React + TypeScript SPA (bun, TanStack Query/Router, shadcn/ui + Tailwind) for the proxy admin API. Not a Cargo crate: built to `apps/web/dist` and served by Caddy.
@@ -25,7 +27,7 @@ The workspace has 5 crates. Crate directory names match package names one-for-on
 ```bash
 # Run a binary
 cargo run -p hub            # HTTP proxy (default 127.0.0.1:8787)
-cargo run -p collector         # TUI dashboard
+cargo run -p collector         # send local usage to the hub
 cargo run -p hub-tui        # Proxy admin TUI
 
 # Workspace gates
@@ -126,9 +128,9 @@ docker compose -p cli-router exec -T proxy sqlite3 ~/.local/share/cli-router/pro
 (optional). Enable "Start Docker Desktop when you sign in" so the prod stack comes
 back after a reboot (the containers use `restart: unless-stopped`).
 
-**Pricing.** The hub keeps pricing in Postgres and syncs it from LiteLLM itself. The
-host `collector` keeps its own `~/.local/share/cli-router/pricing.db` until it reports
-to the server (phase 5).
+**Pricing.** The hub keeps pricing in Postgres and syncs it from LiteLLM itself. Rows the
+collector sends are priced on arrival (`collected_usage.cost_usd`); the collector keeps no
+pricing of its own.
 
 Tests live alongside code (`#[cfg(test)] mod tests`), as crate-level integration tests under `crates/<crate>/tests/`, and as `///` doc examples on public value-object constructors.
 
@@ -145,18 +147,15 @@ crates/
 │       └── adapters/       AdapterError, SystemClock, SqlitePricingRepository,
 │                           CompositePricingRepository, shared SQLite connection helpers
 │
-├── collector/           # APP 1 — Ratatui TUI binary `llm-hub-collector`
+├── collector/           # APP 1 — one-shot usage collector `llm-hub-collector`
 │   └── src/
-│       ├── application/    UsageRepository + PricingSource ports,
-│       │                   GetDashboard / GetPricing / SyncPricing use cases, dtos,
-│       │                   FakeUsageRepository
-│       ├── adapters/       SqliteUsageRepository, ClaudeCodeUsageRepository,
-│       │                   CodexUsageRepository, DispatchingUsageRepository,
-│       │                   LiteLlmPricingSource, presenters, view models
-│       ├── tui/            framework ring — ratatui renderer, AppState, event loop,
-│       │                   terminal setup, controllers
-│       ├── lib.rs          library root (shared types for tests)
-│       └── main.rs         composition root
+│       ├── application/    UsageSource + IngestPort + WatermarkStore ports,
+│       │                   SyncUsage use case, CollectedRow / SourceKind dtos
+│       ├── adapters/       OpenCodeUsageSource (SQLite v1/v2), ClaudeCodeUsageSource,
+│       │                   CodexUsageSource, HttpIngestClient (ureq), FileWatermarks
+│       ├── config.rs       collector.toml load/save (0600)
+│       ├── lib.rs          library root
+│       └── main.rs         composition root (first-run prompt, per-source report)
 │
 ├── apps/web/            # Vite + React SPA served by Caddy at /ui
 │   ├── src/                routes (Credentials, Models, Quota, Settings, Status, Usage,
@@ -264,7 +263,7 @@ frameworks/tui  →  adapters  →  application  →  domain
 - **`domain/`** — entities, value objects, pure services. Depends only on `std` + `chrono`.
 - **`application/`** — use cases + ports (trait definitions). Depends only on `domain` and (where needed) the workspace `shared::application::ports::*` for cross-cutting ports like `Clock`, `PricingRepository`.
 - **`adapters/`** — concrete implementations of ports (gateways, presenters, view models). Depends on `application` + `domain`.
-- **`frameworks/`** (or `tui/` in collector) — drivers (axum, ratatui, crossterm). Depends on all inner rings.
+- **`frameworks/`** (in the collector, `config.rs` + `main.rs`) — drivers (axum, ratatui, crossterm). Depends on all inner rings.
 - **`main.rs`** — composition root. The only file that constructs concrete adapter/framework types and wires them together.
 
 ### Two enforcement levels

@@ -247,7 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let use_case = Arc::new(HandleMessages::new(
         provider,
         request_log,
-        pricing,
+        pricing.clone(),
         clock,
         quota_port.clone(),
     ));
@@ -368,6 +368,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             live,
         )),
         usage_summary,
+        collected_usage: Arc::new(hub::application::use_cases::CollectedUsage::new(
+            Arc::new(
+                hub::adapters::storage::pg::collected_usage::PgCollectedUsage::new(
+                    pool.clone(),
+                    pg::configured_time_zone(),
+                ),
+            ),
+            pricing.clone(),
+        )),
         quota_status,
         account_usage,
         metrics,

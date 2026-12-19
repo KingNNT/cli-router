@@ -471,6 +471,26 @@ fn compute_cost(
     model: &str,
     usage: &UsageRecord,
 ) -> Option<f64> {
+    price_tokens(
+        pricing,
+        model,
+        usage.input_tokens.unwrap_or(0),
+        usage.output_tokens.unwrap_or(0),
+        usage.cache_read_tokens.unwrap_or(0),
+        usage.cache_creation_tokens.unwrap_or(0),
+    )
+}
+
+/// Cost in USD of these token counts for `model`, from the first pricing
+/// key that matches; `None` when the model is invalid or has no entry.
+pub(crate) fn price_tokens(
+    pricing: &Arc<dyn PricingRepository>,
+    model: &str,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+) -> Option<f64> {
     if let Err(e) = ModelId::new(model.to_string()) {
         tracing::warn!(model = %model, error = %e, "invalid model id; cost will be NULL");
         return None;
@@ -510,11 +530,11 @@ fn compute_cost(
     );
 
     let tokens = TokenBreakdown {
-        input: TokenCount::new(usage.input_tokens.unwrap_or(0)),
-        output: TokenCount::new(usage.output_tokens.unwrap_or(0)),
+        input: TokenCount::new(input),
+        output: TokenCount::new(output),
         reasoning: TokenCount::new(0),
-        cache_read: TokenCount::new(usage.cache_read_tokens.unwrap_or(0)),
-        cache_write: TokenCount::new(usage.cache_creation_tokens.unwrap_or(0)),
+        cache_read: TokenCount::new(cache_read),
+        cache_write: TokenCount::new(cache_write),
     };
     Some(calculate_cost(&tokens, p).value())
 }

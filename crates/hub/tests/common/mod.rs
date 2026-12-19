@@ -229,6 +229,12 @@ async fn start_full(
             live.clone(),
         )),
         usage_summary: Arc::new(GetUsageSummary::new(read.clone())),
+        collected_usage: Arc::new(hub::application::use_cases::CollectedUsage::new(
+            Arc::new(
+                hub::adapters::storage::memory_collected_usage::InMemoryCollectedUsage::default(),
+            ),
+            Arc::new(hub::adapters::pricing::PricingSnapshot::default()),
+        )),
         quota_status: Arc::new(GetQuotaStatus::new(quota.clone())),
         account_usage: Arc::new(GetAccountUsage::new(
             Arc::new(std::collections::HashMap::new()),

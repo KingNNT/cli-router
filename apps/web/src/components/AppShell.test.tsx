@@ -21,7 +21,13 @@ describe("App shell", () => {
       within(el)
         .getAllByRole("link")
         .map((a) => a.textContent);
-    expect(links(overview)).toEqual(["Status", "Usage", "Requests", "Account"]);
+    expect(links(overview)).toEqual([
+      "Status",
+      "Usage",
+      "Local usage",
+      "Requests",
+      "Account",
+    ]);
     expect(links(configure)).toEqual([
       "Credentials",
       "Models",

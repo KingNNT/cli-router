@@ -1,148 +1,138 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use chrono::DateTime;
 use serde::Deserialize;
 
-use crate::adapters::gateways::jsonl_records::{daily_by_model_from, overview_from};
-use crate::application::dto::Filter;
-use crate::application::ports::UsageRepository;
+use crate::adapters::gateways::modified_ms;
+use crate::application::dto::{CollectedRow, SourceKind};
+use crate::application::ports::{UsageSource, sort_rows};
 use shared::adapters::AdapterError;
 use shared::application::errors::ApplicationError;
-use shared::domain::entities::{DayModelRow, Overview, UsageRecord};
-use shared::domain::value_objects::{Cost, ModelId, ProjectPath, TokenBreakdown, TokenCount};
+use shared::domain::value_objects::{ModelId, TokenBreakdown, TokenCount};
 
 pub fn default_projects_root() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     PathBuf::from(home).join(".claude").join("projects")
 }
 
-pub struct ClaudeCodeUsageRepository {
+/// Reads Claude Code session transcripts under `root` (`~/.claude/projects`).
+pub struct ClaudeCodeUsageSource {
     root: PathBuf,
-    cache: Mutex<Option<Vec<UsageRecord>>>,
 }
 
-impl ClaudeCodeUsageRepository {
+impl ClaudeCodeUsageSource {
     pub fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            cache: Mutex::new(None),
-        }
+        Self { root }
     }
-
-    fn records(&self) -> Result<Vec<UsageRecord>, AdapterError> {
-        {
-            let guard = self.cache.lock().unwrap();
-            if let Some(cached) = guard.as_ref() {
-                return Ok(cached.clone());
-            }
-        }
-        let loaded = load_all(&self.root)?;
-        let mut guard = self.cache.lock().unwrap();
-        *guard = Some(loaded.clone());
-        Ok(loaded)
-    }
-}
-
-fn load_all(root: &Path) -> Result<Vec<UsageRecord>, AdapterError> {
-    let mut out: Vec<UsageRecord> = Vec::new();
-    if !root.exists() {
-        return Ok(out);
-    }
-    collect_jsonl(root, &mut out)?;
-    Ok(out)
 }
 
 /// Walks the whole tree rather than only `<project>/*.jsonl`: Claude Code
 /// writes sub-agent transcripts one level deeper, at
 /// `<project>/<session-id>/subagents/agent-*.jsonl`, and those rows carry the
-/// model the sub-agent actually ran on.
-fn collect_jsonl(dir: &Path, out: &mut Vec<UsageRecord>) -> Result<(), AdapterError> {
+/// model the sub-agent actually ran on. Files last modified before
+/// `since_ms` are skipped: they hold no newer rows.
+fn collect_jsonl(
+    dir: &Path,
+    since_ms: i64,
+    out: &mut Vec<CollectedRow>,
+) -> Result<(), AdapterError> {
     for entry in std::fs::read_dir(dir).map_err(io_err)? {
         let path = entry.map_err(io_err)?.path();
         if path.is_dir() {
-            collect_jsonl(&path, out)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+            collect_jsonl(&path, since_ms, out)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("jsonl")
+            && modified_ms(&path) >= since_ms
+        {
             parse_jsonl_into(&path, out)?;
         }
     }
     Ok(())
 }
 
-fn parse_jsonl_into(path: &Path, out: &mut Vec<UsageRecord>) -> Result<(), AdapterError> {
-    let f = File::open(path).map_err(io_err)?;
-    let reader = BufReader::new(f);
-    for line in reader.lines() {
-        let line = match line {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+fn parse_jsonl_into(path: &Path, out: &mut Vec<CollectedRow>) -> Result<(), AdapterError> {
+    let reader = BufReader::new(File::open(path).map_err(io_err)?);
+    for line in reader.lines().map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
         }
-        let evt: TranscriptEvent = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue, // tolerate malformed lines
+        let Ok(evt) = serde_json::from_str::<TranscriptEvent>(&line) else {
+            continue; // tolerate malformed lines
         };
         if evt.event_type.as_deref() != Some("assistant") {
             continue;
         }
         let Some(message) = evt.message else { continue };
-        let Some(usage) = message.usage else {
-            continue;
-        };
-        let Some(model_str) = message.model else {
+        let Some(usage) = message.usage else { continue };
+        let Some(model) = message.model.and_then(|m| ModelId::new(m).ok()) else {
             continue;
         };
         let Some(ts) = evt.timestamp else { continue };
-        let Some(cwd) = evt.cwd else { continue };
-
-        let date = match DateTime::parse_from_rfc3339(&ts) {
-            Ok(dt) => dt.naive_utc().date(),
-            Err(_) => continue,
-        };
-        let Ok(model) = ModelId::new(&model_str) else {
+        let Ok(at) = DateTime::parse_from_rfc3339(&ts) else {
             continue;
         };
-        let Ok(project) = ProjectPath::new(&cwd) else {
+        let Some(id) = message.id.or(evt.uuid).filter(|s| !s.is_empty()) else {
             continue;
         };
-
-        let tokens = TokenBreakdown {
-            input: TokenCount::new(usage.input_tokens.unwrap_or(0)),
-            output: TokenCount::new(usage.output_tokens.unwrap_or(0)),
-            reasoning: TokenCount::default(),
-            cache_read: TokenCount::new(usage.cache_read_input_tokens.unwrap_or(0)),
-            cache_write: TokenCount::new(usage.cache_creation_input_tokens.unwrap_or(0)),
-        };
-
-        out.push(UsageRecord {
-            date,
-            model,
-            project,
-            tokens,
-            cost: Cost::zero(),
+        out.push(CollectedRow {
+            source: SourceKind::ClaudeCode,
+            source_message_id: id,
             session_id: evt.session_id.unwrap_or_default(),
+            project: evt.cwd.unwrap_or_default(),
+            model,
+            provider: "anthropic".into(),
+            occurred_at_ms: at.timestamp_millis(),
+            tokens: TokenBreakdown {
+                input: TokenCount::new(usage.input_tokens.unwrap_or(0)),
+                output: TokenCount::new(usage.output_tokens.unwrap_or(0)),
+                reasoning: TokenCount::default(),
+                cache_read: TokenCount::new(usage.cache_read_input_tokens.unwrap_or(0)),
+                cache_write: TokenCount::new(usage.cache_creation_input_tokens.unwrap_or(0)),
+            },
+            source_cost_usd: None,
         });
     }
     Ok(())
 }
 
-fn io_err(e: std::io::Error) -> AdapterError {
-    AdapterError::DataMapping(format!("claudecode io: {}", e))
+/// Claude Code writes one line per content block of a response, each with
+/// the same `message.id` and usage. Keeps the last line of each id, so a
+/// message counts once.
+fn last_per_message(rows: Vec<CollectedRow>) -> Vec<CollectedRow> {
+    let mut slot: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<CollectedRow> = Vec::with_capacity(rows.len());
+    for r in rows {
+        match slot.get(&r.source_message_id) {
+            Some(&i) => out[i] = r,
+            None => {
+                slot.insert(r.source_message_id.clone(), out.len());
+                out.push(r);
+            }
+        }
+    }
+    out
 }
 
-impl UsageRepository for ClaudeCodeUsageRepository {
-    fn overview(&self, filter: &Filter) -> Result<Overview, ApplicationError> {
-        let records = self.records().map_err(ApplicationError::from)?;
-        Ok(overview_from(&records, filter))
+fn io_err(e: std::io::Error) -> AdapterError {
+    AdapterError::DataMapping(format!("claude code io: {}", e))
+}
+
+impl UsageSource for ClaudeCodeUsageSource {
+    fn kind(&self) -> SourceKind {
+        SourceKind::ClaudeCode
     }
 
-    fn daily_by_model(&self, filter: &Filter) -> Result<Vec<DayModelRow>, ApplicationError> {
-        let records = self.records().map_err(ApplicationError::from)?;
-        Ok(daily_by_model_from(&records, filter))
+    fn rows_since(&self, since_ms: i64) -> Result<Vec<CollectedRow>, ApplicationError> {
+        let mut rows = Vec::new();
+        if self.root.exists() {
+            collect_jsonl(&self.root, since_ms, &mut rows).map_err(ApplicationError::from)?;
+        }
+        let mut rows = last_per_message(rows);
+        rows.retain(|r| r.occurred_at_ms >= since_ms);
+        sort_rows(&mut rows);
+        Ok(rows)
     }
 }
 
@@ -151,6 +141,7 @@ struct TranscriptEvent {
     #[serde(rename = "type")]
     event_type: Option<String>,
     timestamp: Option<String>,
+    uuid: Option<String>,
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
     cwd: Option<String>,
@@ -159,6 +150,7 @@ struct TranscriptEvent {
 
 #[derive(Deserialize)]
 struct TranscriptMessage {
+    id: Option<String>,
     model: Option<String>,
     usage: Option<TranscriptUsage>,
 }
@@ -174,8 +166,6 @@ struct TranscriptUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
-    use shared::domain::value_objects::DateRange;
     use std::io::Write;
 
     struct TestRoot(PathBuf);
@@ -183,7 +173,7 @@ mod tests {
     impl TestRoot {
         fn new(name: &str) -> Self {
             let p = std::env::temp_dir().join(format!(
-                "analysis-cc-test-{}-{}",
+                "collector-cc-test-{}-{}",
                 std::process::id(),
                 name
             ));
@@ -203,144 +193,120 @@ mod tests {
     }
 
     fn write_jsonl(dir: &Path, name: &str, lines: &[&str]) {
-        let fp = dir.join(name);
-        let mut f = File::create(&fp).unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let mut f = File::create(dir.join(name)).unwrap();
         for line in lines {
             writeln!(f, "{}", line).unwrap();
         }
     }
 
-    #[test]
-    fn empty_root_returns_zero_overview() {
-        let tmp = TestRoot::new("empty");
-        let repo = ClaudeCodeUsageRepository::new(tmp.path().to_path_buf());
-        let ov = repo.overview(&Filter::default()).unwrap();
-        assert_eq!(ov.message_count, 0);
+    fn rows(root: &Path, since: i64) -> Vec<CollectedRow> {
+        ClaudeCodeUsageSource::new(root.to_path_buf())
+            .rows_since(since)
+            .unwrap()
     }
 
     #[test]
-    fn missing_root_returns_zero_overview() {
-        let p = std::env::temp_dir().join(format!("analysis-cc-missing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        let repo = ClaudeCodeUsageRepository::new(p);
-        let ov = repo.overview(&Filter::default()).unwrap();
-        assert_eq!(ov.message_count, 0);
+    fn missing_or_empty_root_is_empty() {
+        let tmp = TestRoot::new("empty");
+        assert!(rows(tmp.path(), 0).is_empty());
+        assert!(rows(&tmp.path().join("nope"), 0).is_empty());
     }
 
     #[test]
     fn parses_single_assistant_event() {
         let tmp = TestRoot::new("single");
-        let proj = tmp.path().join("-my-project");
-        std::fs::create_dir(&proj).unwrap();
-        let line = r#"{"type":"assistant","timestamp":"2026-04-23T09:55:36.350Z","sessionId":"s1","cwd":"/my/project","message":{"model":"claude-opus-4-7","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":3,"cache_creation_input_tokens":2}}}"#;
-        write_jsonl(&proj, "a.jsonl", &[line]);
-
-        let repo = ClaudeCodeUsageRepository::new(tmp.path().to_path_buf());
-        let ov = repo.overview(&Filter::default()).unwrap();
-        assert_eq!(ov.message_count, 1);
-        assert_eq!(ov.tokens.input.value(), 10);
-        assert_eq!(ov.tokens.output.value(), 5);
-        assert_eq!(ov.tokens.cache_read.value(), 3);
-        assert_eq!(ov.tokens.cache_write.value(), 2);
-        assert_eq!(ov.cost.value(), 0.0);
-        assert_eq!(ov.session_count, 1);
+        let line = r#"{"type":"assistant","uuid":"u1","timestamp":"2026-04-23T09:55:36.350Z","sessionId":"s1","cwd":"/my/project","message":{"id":"msg_1","model":"claude-opus-4-7","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":3,"cache_creation_input_tokens":2}}}"#;
+        write_jsonl(&tmp.path().join("-my-project"), "a.jsonl", &[line]);
+        let got = rows(tmp.path(), 0);
+        assert_eq!(got.len(), 1);
+        let r = &got[0];
+        assert_eq!(r.source_message_id, "msg_1");
+        assert_eq!(r.session_id, "s1");
+        assert_eq!(r.project, "/my/project");
+        assert_eq!(r.model.as_str(), "claude-opus-4-7");
+        assert_eq!(r.provider, "anthropic");
+        assert_eq!(r.date().to_string(), "2026-04-23");
+        assert_eq!(r.tokens.input.value(), 10);
+        assert_eq!(r.tokens.output.value(), 5);
+        assert_eq!(r.tokens.cache_read.value(), 3);
+        assert_eq!(r.tokens.cache_write.value(), 2);
+        assert_eq!(r.source_cost_usd, None);
     }
 
     #[test]
-    fn non_assistant_events_are_skipped() {
+    fn non_assistant_and_malformed_lines_are_skipped() {
         let tmp = TestRoot::new("skip");
-        let proj = tmp.path().join("-p");
-        std::fs::create_dir(&proj).unwrap();
-        let user =
-            r#"{"type":"user","timestamp":"2026-04-23T09:55:36.350Z","sessionId":"s1","cwd":"/p"}"#;
-        let asst = r#"{"type":"assistant","timestamp":"2026-04-23T10:00:00Z","sessionId":"s1","cwd":"/p","message":{"model":"m","usage":{"input_tokens":100}}}"#;
-        let malformed = "{not json}";
-        write_jsonl(&proj, "a.jsonl", &[user, asst, malformed]);
-
-        let repo = ClaudeCodeUsageRepository::new(tmp.path().to_path_buf());
-        let ov = repo.overview(&Filter::default()).unwrap();
-        assert_eq!(ov.message_count, 1);
-        assert_eq!(ov.tokens.input.value(), 100);
+        let user = r#"{"type":"user","uuid":"u0","timestamp":"2026-04-23T09:55:36.350Z","sessionId":"s1","cwd":"/p"}"#;
+        let asst = r#"{"type":"assistant","uuid":"u1","timestamp":"2026-04-23T10:00:00Z","sessionId":"s1","cwd":"/p","message":{"model":"m","usage":{"input_tokens":100}}}"#;
+        write_jsonl(
+            &tmp.path().join("-p"),
+            "a.jsonl",
+            &[user, asst, "{not json}"],
+        );
+        let got = rows(tmp.path(), 0);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].source_message_id, "u1",
+            "no message.id: falls back to uuid"
+        );
     }
 
     #[test]
-    fn aggregates_daily_by_model() {
-        let tmp = TestRoot::new("daily");
-        let proj = tmp.path().join("-p");
-        std::fs::create_dir(&proj).unwrap();
-        let lines = [
-            r#"{"type":"assistant","timestamp":"2026-04-23T09:00:00Z","sessionId":"s","cwd":"/p","message":{"model":"opus","usage":{"input_tokens":100}}}"#,
-            r#"{"type":"assistant","timestamp":"2026-04-23T10:00:00Z","sessionId":"s","cwd":"/p","message":{"model":"opus","usage":{"input_tokens":200}}}"#,
-            r#"{"type":"assistant","timestamp":"2026-04-22T10:00:00Z","sessionId":"s","cwd":"/p","message":{"model":"opus","usage":{"input_tokens":50}}}"#,
-        ];
-        write_jsonl(&proj, "a.jsonl", &lines);
-
-        let repo = ClaudeCodeUsageRepository::new(tmp.path().to_path_buf());
-        let rows = repo.daily_by_model(&Filter::default()).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].date.to_string(), "2026-04-23");
-        assert_eq!(rows[0].tokens.input.value(), 300);
-        assert_eq!(rows[1].tokens.input.value(), 50);
+    fn claude_code_repeated_message_id_is_one_row() {
+        let tmp = TestRoot::new("dup");
+        let block = |uuid: &str, out: u64| {
+            format!(
+                r#"{{"type":"assistant","uuid":"{uuid}","timestamp":"2026-04-23T10:00:00Z","sessionId":"s","cwd":"/p","message":{{"id":"msg_1","model":"opus","usage":{{"input_tokens":100,"output_tokens":{out}}}}}}}"#
+            )
+        };
+        let (a, b) = (block("u1", 5), block("u2", 7));
+        write_jsonl(&tmp.path().join("-p"), "a.jsonl", &[&a, &b]);
+        let got = rows(tmp.path(), 0);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].tokens.output.value(),
+            7,
+            "the last line of the message wins"
+        );
     }
 
     #[test]
     fn parses_subagent_transcripts_in_nested_dirs() {
         let tmp = TestRoot::new("subagents");
         let proj = tmp.path().join("-p");
-        let subagents = proj.join("s1").join("subagents");
-        std::fs::create_dir_all(&subagents).unwrap();
         write_jsonl(
             &proj,
             "s1.jsonl",
             &[
-                r#"{"type":"assistant","timestamp":"2026-04-23T09:00:00Z","sessionId":"s1","cwd":"/p","message":{"model":"opus","usage":{"input_tokens":100}}}"#,
+                r#"{"type":"assistant","uuid":"u1","timestamp":"2026-04-23T09:00:00Z","sessionId":"s1","cwd":"/p","message":{"id":"m1","model":"opus","usage":{"input_tokens":100}}}"#,
             ],
         );
         write_jsonl(
-            &subagents,
+            &proj.join("s1").join("subagents"),
             "agent-a1.jsonl",
             &[
-                r#"{"type":"assistant","timestamp":"2026-04-23T09:30:00Z","sessionId":"s1","cwd":"/p","message":{"model":"sonnet","usage":{"input_tokens":40}}}"#,
+                r#"{"type":"assistant","uuid":"u2","timestamp":"2026-04-23T09:30:00Z","sessionId":"s1","cwd":"/p","message":{"id":"m2","model":"sonnet","usage":{"input_tokens":40}}}"#,
             ],
         );
-
-        let repo = ClaudeCodeUsageRepository::new(tmp.path().to_path_buf());
-        let ov = repo.overview(&Filter::default()).unwrap();
-        assert_eq!(ov.message_count, 2);
-        assert_eq!(ov.tokens.input.value(), 140);
-
-        let rows = repo.daily_by_model(&Filter::default()).unwrap();
-        assert_eq!(rows.len(), 2);
-        let sonnet = rows
-            .iter()
-            .find(|r| r.model.as_str() == "sonnet")
-            .expect("sub-agent model must be reported separately");
-        assert_eq!(sonnet.tokens.input.value(), 40);
+        let got = rows(tmp.path(), 0);
+        let models: Vec<_> = got.iter().map(|r| r.model.as_str()).collect();
+        assert_eq!(models, ["opus", "sonnet"]);
     }
 
     #[test]
-    fn date_range_filter_excludes_out_of_range() {
+    fn rows_since_excludes_older_rows() {
         let tmp = TestRoot::new("range");
-        let proj = tmp.path().join("-p");
-        std::fs::create_dir(&proj).unwrap();
         let lines = [
-            r#"{"type":"assistant","timestamp":"2026-04-23T09:00:00Z","sessionId":"s","cwd":"/p","message":{"model":"m","usage":{"input_tokens":100}}}"#,
-            r#"{"type":"assistant","timestamp":"2026-03-01T09:00:00Z","sessionId":"s","cwd":"/p","message":{"model":"m","usage":{"input_tokens":999}}}"#,
+            r#"{"type":"assistant","uuid":"new","timestamp":"2026-04-23T09:00:00Z","sessionId":"s","cwd":"/p","message":{"model":"m","usage":{"input_tokens":100}}}"#,
+            r#"{"type":"assistant","uuid":"old","timestamp":"2026-03-01T09:00:00Z","sessionId":"s","cwd":"/p","message":{"model":"m","usage":{"input_tokens":999}}}"#,
         ];
-        write_jsonl(&proj, "a.jsonl", &lines);
-
-        let repo = ClaudeCodeUsageRepository::new(tmp.path().to_path_buf());
-        let filter = Filter {
-            date_range: Some(
-                DateRange::new(
-                    Some(NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()),
-                    Some(NaiveDate::from_ymd_opt(2026, 4, 30).unwrap()),
-                )
-                .unwrap(),
-            ),
-            ..Filter::default()
-        };
-        let ov = repo.overview(&filter).unwrap();
-        assert_eq!(ov.tokens.input.value(), 100);
+        write_jsonl(&tmp.path().join("-p"), "a.jsonl", &lines);
+        let since = chrono::DateTime::parse_from_rfc3339("2026-04-01T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let got = rows(tmp.path(), since);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].source_message_id, "new");
     }
 }

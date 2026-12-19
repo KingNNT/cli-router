@@ -12,9 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 shared = { path = "../shared" }
+hub-api = { path = "../hub-api" }
+toml = { workspace = true }
+ureq = { workspace = true }
 chrono = { workspace = true }
-crossterm = { workspace = true }
-ratatui = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

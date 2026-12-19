@@ -95,6 +95,15 @@ const usageRoute = createRoute({
   component: lazyRouteComponent(() => import("./routes/usage"), "UsageScreen"),
 });
 
+const localUsageRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/local-usage",
+  component: lazyRouteComponent(
+    () => import("./routes/localUsage"),
+    "LocalUsageScreen",
+  ),
+});
+
 const accountRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/account",
@@ -124,6 +133,7 @@ const appRoutes = appRoute.addChildren([
   quotaRoute,
   requestsRoute,
   usageRoute,
+  localUsageRoute,
   accountRoute,
   settingsRoute,
   keysRoute,

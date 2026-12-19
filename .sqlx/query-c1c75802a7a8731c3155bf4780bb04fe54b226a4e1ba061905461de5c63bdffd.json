@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                   to_char((occurred_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS \"day!\",\n                   model,\n                   machine_name || '/' || source                       AS \"machine!\",\n                   COUNT(*)                                             AS \"messages!\",\n                   COALESCE(SUM(input_tokens), 0)::bigint               AS \"input!\",\n                   COALESCE(SUM(output_tokens), 0)::bigint              AS \"output!\",\n                   COALESCE(SUM(reasoning_tokens), 0)::bigint           AS \"reasoning!\",\n                   COALESCE(SUM(cache_read_tokens), 0)::bigint          AS \"cache_read!\",\n                   COALESCE(SUM(cache_write_tokens), 0)::bigint         AS \"cache_write!\",\n                   COALESCE(SUM(COALESCE(cost_usd, source_cost_usd, 0)), 0)::float8 AS \"cost!\"\n               FROM collected_usage\n               WHERE occurred_at BETWEEN to_timestamp($1::float8 / 1000)\n                                     AND to_timestamp($2::float8 / 1000)\n                 AND ($4::int8 IS NULL OR user_id = $4)\n               GROUP BY 1, 2, 3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "model",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "machine!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "messages!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "input!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "output!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "reasoning!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "cache_read!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "cache_write!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "cost!",
+        "type_info": "Float8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Float8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c1c75802a7a8731c3155bf4780bb04fe54b226a4e1ba061905461de5c63bdffd"
+}

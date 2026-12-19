@@ -1,11 +1,5 @@
-pub mod filter;
-pub use filter::Filter;
+//! Data crossing the collector's port boundary.
 
-pub mod dashboard;
-pub use dashboard::{DashboardModelPricing, GetDashboardInput, GetDashboardOutput};
+pub mod collected;
 
-pub mod sync_pricing;
-pub use sync_pricing::{SyncPricingInput, SyncPricingOutput};
-
-pub mod pricing;
-pub use pricing::{GetPricingInput, GetPricingOutput};
+pub use collected::{CollectedRow, SourceKind};

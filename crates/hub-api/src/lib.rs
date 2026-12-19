@@ -449,6 +449,69 @@ pub struct CompleteOAuthResponse {
     pub pending: bool,
 }
 
+/// `POST /v1/usage/ingest` — usage rows a local collector read from
+/// OpenCode, Claude Code or Codex. At most 1000 rows per request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct IngestRequest {
+    /// Names the machine the rows come from; part of each row's identity.
+    pub machine_name: String,
+    pub rows: Vec<IngestRow>,
+}
+
+/// One assistant message's usage. Identity: `(machine_name, source,
+/// source_message_id)`; sending it again replaces the stored row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct IngestRow {
+    /// `opencode`, `claude_code` or `codex`.
+    pub source: String,
+    pub source_message_id: String,
+    pub session_id: String,
+    pub project: String,
+    pub model: String,
+    pub provider: String,
+    pub occurred_at_ms: i64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    /// Cost the source tool recorded, if any; used when the server has no
+    /// price for the model.
+    pub source_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct IngestResponse {
+    /// Rows stored (after merging repeats of one identity).
+    pub accepted: usize,
+}
+
+/// `GET /admin/collected-usage/summary?from_ms=<ms>&to_ms=<ms>` — collected
+/// usage grouped three ways. Cost is the server price, else the source's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CollectedUsageSummaryResponse {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    /// Key `YYYY-MM-DD` (server time zone), ascending.
+    pub daily: Vec<CollectedTotalItem>,
+    /// Key model, by cost descending.
+    pub models: Vec<CollectedTotalItem>,
+    /// Key `machine/source`, by cost descending.
+    pub machines: Vec<CollectedTotalItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CollectedTotalItem {
+    pub key: String,
+    pub messages: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost_usd: f64,
+}
+
 /// `GET /admin/usage/summary?from=<ms>&to=<ms>`
 ///
 /// Server-side aggregated view of the proxy's request log. `from`/`to` are

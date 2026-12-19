@@ -173,6 +173,12 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
             ))
         },
         usage_summary: Arc::new(GetUsageSummary::new(read.clone())),
+        collected_usage: Arc::new(hub::application::use_cases::CollectedUsage::new(
+            Arc::new(
+                hub::adapters::storage::memory_collected_usage::InMemoryCollectedUsage::default(),
+            ),
+            Arc::new(hub::adapters::pricing::PricingSnapshot::default()),
+        )),
         quota_status: Arc::new(GetQuotaStatus::new(Arc::new(
             hub::adapters::quota::InMemoryQuota::new(vec![]),
         ))),
@@ -547,6 +553,12 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
             ))
         },
         usage_summary: Arc::new(GetUsageSummary::new(read.clone())),
+        collected_usage: Arc::new(hub::application::use_cases::CollectedUsage::new(
+            Arc::new(
+                hub::adapters::storage::memory_collected_usage::InMemoryCollectedUsage::default(),
+            ),
+            Arc::new(hub::adapters::pricing::PricingSnapshot::default()),
+        )),
         quota_status: Arc::new(GetQuotaStatus::new(Arc::new(
             hub::adapters::quota::InMemoryQuota::new(vec![]),
         ))),

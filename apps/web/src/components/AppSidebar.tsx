@@ -9,6 +9,7 @@ import {
   Gauge,
   KeyRound,
   KeySquare,
+  Laptop,
   LogOut,
   type LucideIcon,
   Route,
@@ -45,6 +46,7 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
     items: [
       { to: "/status", label: "Status", icon: Activity },
       { to: "/usage", label: "Usage", icon: BarChart3 },
+      { to: "/local-usage", label: "Local usage", icon: Laptop },
       { to: "/requests", label: "Requests", icon: ArrowLeftRight },
       { to: "/account", label: "Account", icon: UserRound },
     ],
