@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Uninstall all cli-router binaries"
+#MISE description="Uninstall all llm-hub binaries (and their old cli-router packages)"
 #MISE alias="unall"
-#MISE depends=["prod:apps:uninstall-proxy-tui", "prod:apps:uninstall-analysis"]
+#MISE depends=["prod:apps:uninstall-hub-tui", "prod:apps:uninstall-collector"]
 
 set -euo pipefail
 
-echo "All cli-router binaries uninstalled."
+echo "All llm-hub binaries uninstalled."

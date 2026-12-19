@@ -4,7 +4,7 @@ services:
   proxy:
     build:
       context: .
-      dockerfile: crates/proxy/Dockerfile
+      dockerfile: crates/hub/Dockerfile
       target: runner
     environment:
       HOME: ${HOME}
@@ -12,7 +12,7 @@ services:
       CLI_ROUTER_PORT: "8787"
       CLI_ROUTER_CONTAINER: "1"
       TZ: ${TZ}
-      RUST_LOG: ${RUST_LOG:-info,proxy=debug}
+      RUST_LOG: ${RUST_LOG:-info,hub=debug}
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     # Reap children and forward SIGTERM so `docker stop` shuts down cleanly.
     init: true

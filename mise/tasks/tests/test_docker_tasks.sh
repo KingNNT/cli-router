@@ -235,5 +235,30 @@ assert "dev:init refuses when dev stack up" "$rc" "1"
 assert "dev:init prints local:docker:down" \
     "$(printf '%s' "$out" | grep -c 'local:docker:down')" "1"
 
+# --- prod:apps install/uninstall target the llm-hub crates ---------
+cat > "$BIN/cargo-stub" <<'SHIM'
+#!/usr/bin/env bash
+{ printf 'cargo'; printf ' %s' "$@"; printf '\n'; } >> "$SHIM_LOG"
+case "$1" in uninstall) echo "error: package \`$2\` is not installed" >&2; exit 101 ;; esac
+exit 0
+SHIM
+chmod +x "$BIN/cargo-stub"
+for task in install-hub-tui install-collector uninstall-hub-tui uninstall-collector; do
+    reset_env
+    CARGO="$BIN/cargo-stub" bash "$ROOT/mise/tasks/prod/apps/$task" >/dev/null 2>&1
+    rc=$?
+    assert "prod:apps:$task exits 0" "$rc" "0"
+    case "$task" in
+        install-hub-tui) assert "install-hub-tui installs crates/hub-tui" "$(log_count 'cargo install --locked --force --path crates/hub-tui')" "1" ;;
+        install-collector) assert "install-collector installs crates/collector" "$(log_count 'cargo install --locked --force --path crates/collector')" "1" ;;
+        uninstall-hub-tui)
+            assert "uninstall-hub-tui removes hub-tui" "$(log_count 'cargo uninstall hub-tui')" "1"
+            assert "uninstall-hub-tui removes old proxy-tui" "$(log_count 'cargo uninstall proxy-tui')" "1" ;;
+        uninstall-collector)
+            assert "uninstall-collector removes collector" "$(log_count 'cargo uninstall collector')" "1"
+            assert "uninstall-collector removes old analysis" "$(log_count 'cargo uninstall analysis')" "1" ;;
+    esac
+done
+
 printf '\n%s assertions, %s failed\n' "$TESTS" "$FAILS"
 exit "$FAILS"

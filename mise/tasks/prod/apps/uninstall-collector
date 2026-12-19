@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Uninstall the llm-hub-collector binary (and the old analysis package)"
+#MISE alias="unc"
+
+set -euo pipefail
+
+CARGO="${CARGO:-cargo}"
+"$CARGO" uninstall collector || true
+"$CARGO" uninstall analysis || true

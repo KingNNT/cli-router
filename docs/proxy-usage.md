@@ -1,13 +1,13 @@
 # Proxy Usage Guide
 
-Complete guide to configuring and running the `cli-router` proxy daemon.
+Complete guide to configuring and running the `llm-hub` proxy daemon.
 
 ## Quick Start
 
 ```bash
 # Set your API key and run
 export ANTHROPIC_API_KEY="sk-ant-your-key"
-cargo run -p proxy
+cargo run -p hub
 
 # Point your tools at it
 ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
@@ -33,7 +33,7 @@ Config is stored in the SQLite database (`~/.local/share/cli-router/proxy.db`) â
 
 ```bash
 # Default: ~/.local/share/cli-router/proxy.db
-cargo run -p proxy -- --db /path/to/custom-proxy.db
+cargo run -p hub -- --db /path/to/custom-proxy.db
 ```
 
 ---
@@ -382,10 +382,10 @@ handles a request, or when testing a specific credential without changing the mo
 
 ```bash
 # Terminal 1: start the proxy
-cargo run -p proxy
+cargo run -p hub
 
 # Terminal 2: start the admin TUI
-cargo run -p proxy-tui
+cargo run -p hub-tui
 ```
 
 In the TUI:
@@ -546,14 +546,14 @@ fallback = ["anthropic-b", "zai"]
 
 ```bash
 # Development
-cargo run -p proxy
+cargo run -p hub
 
 # With debug logging
-RUST_LOG=debug cargo run -p proxy
+RUST_LOG=debug cargo run -p hub
 
 # Release build
 cargo build --release --workspace
-./target/release/cli-router-proxy
+./target/release/llm-hub
 ```
 
 The proxy binds to `127.0.0.1:8787` by default. Configure the port via the admin API or TUI:
@@ -653,7 +653,7 @@ Add this to your `opencode.json`:
 ```json
 {
   "provider": {
-    "cli-router": {
+    "llm-hub": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "CLI Router",
       "options": {
@@ -668,4 +668,4 @@ Add this to your `opencode.json`:
 }
 ```
 
-Run `/connect` in OpenCode, select the `cli-router` provider, and enter any non-empty string as the API key. The proxy replaces it with your configured key.
+Run `/connect` in OpenCode, select the `llm-hub` provider, and enter any non-empty string as the API key. The proxy replaces it with your configured key.

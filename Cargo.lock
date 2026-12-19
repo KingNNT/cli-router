@@ -36,22 +36,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "analysis"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "crossterm",
- "proptest",
- "ratatui",
- "rusqlite",
- "serde",
- "serde_json",
- "shared",
- "thiserror 1.0.69",
- "ureq",
-]
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -360,6 +344,22 @@ name = "clap_lex"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
+
+[[package]]
+name = "collector"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crossterm",
+ "proptest",
+ "ratatui",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "shared",
+ "thiserror 1.0.69",
+ "ureq",
+]
 
 [[package]]
 name = "colorchoice"
@@ -868,6 +868,69 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
+name = "hub"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64",
+ "bytes",
+ "chrono",
+ "clap",
+ "futures",
+ "globset",
+ "http",
+ "hub-api",
+ "parking_lot",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shared",
+ "siphasher",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-http 0.5.2",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "utoipa",
+ "utoipa-redoc",
+ "utoipa-swagger-ui",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "hub-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "utoipa",
+]
+
+[[package]]
+name = "hub-tui"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crossterm",
+ "hub-api",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "shared",
+ "thiserror 1.0.69",
+ "tokio",
+ "ureq",
+ "wiremock",
+]
 
 [[package]]
 name = "hyper"
@@ -1429,69 +1492,6 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
-]
-
-[[package]]
-name = "proxy"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64",
- "bytes",
- "chrono",
- "clap",
- "futures",
- "globset",
- "http",
- "parking_lot",
- "proxy-admin-api",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "shared",
- "siphasher",
- "thiserror 1.0.69",
- "tokio",
- "tokio-util",
- "tower",
- "tower-http 0.5.2",
- "tracing",
- "tracing-subscriber",
- "ureq",
- "utoipa",
- "utoipa-redoc",
- "utoipa-swagger-ui",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "proxy-admin-api"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "utoipa",
-]
-
-[[package]]
-name = "proxy-tui"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "crossterm",
- "proxy-admin-api",
- "ratatui",
- "serde",
- "serde_json",
- "shared",
- "thiserror 1.0.69",
- "tokio",
- "ureq",
- "wiremock",
 ]
 
 [[package]]

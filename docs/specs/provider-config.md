@@ -1,20 +1,20 @@
 # Config — credentials & models (Spec & Cài đặt)
 
-> **Source of truth** cho cấu hình upstream của proxy `cli-router`.
+> **Source of truth** cho cấu hình upstream của proxy `llm-hub`.
 > Mọi thay đổi về field cấu hình credential/model phải đồng bộ với tài liệu này.
 > (Tên file giữ nguyên `provider-config.md` để các link cũ không gãy.)
 >
-> Code tham chiếu: `crates/proxy/src/config.rs` (kiểu dữ liệu),
-> `crates/proxy-admin-api/src/lib.rs` (payload wire của Admin API),
-> `crates/proxy/src/adapters/providers/builder.rs` (wiring),
-> `crates/proxy/src/adapters/providers/routing.rs` (resolve model → target),
-> `crates/proxy/src/adapters/providers/*.rs` (default URL + xử lý auth từng kind).
+> Code tham chiếu: `crates/hub/src/config.rs` (kiểu dữ liệu),
+> `crates/hub-api/src/lib.rs` (payload wire của Admin API),
+> `crates/hub/src/adapters/providers/builder.rs` (wiring),
+> `crates/hub/src/adapters/providers/routing.rs` (resolve model → target),
+> `crates/hub/src/adapters/providers/*.rs` (default URL + xử lý auth từng kind).
 > Thiết kế: `docs/superpowers/specs/2026-12-13-model-list-split-design.md`.
 
 Config được lưu trong **SQLite** (`~/.local/share/cli-router/proxy.db`) — single source of
 truth duy nhất, serialize dạng **JSON** qua serde. **Không có file config nào để sửa tay.**
 Toàn bộ cấu hình được đọc/ghi qua **Admin API**, **web UI** (`/ui`) hoặc **TUI**
-(`cargo run -p proxy-tui`), và có hiệu lực ngay (hot reload).
+(`cargo run -p hub-tui`), và có hiệu lực ngay (hot reload).
 
 Config gồm **hai danh sách**, giống `model_list` của LiteLLM:
 
@@ -278,7 +278,7 @@ model có field `format` tùy chọn:
 - Target trỏ tới credential `disabled` vẫn **bị từ chối lúc lưu** — muốn tắt hẳn thì gỡ target khỏi model
   trước (hoặc dùng `monitor`). Tên credential **không tồn tại** trong target cũng bị từ chối.
 
-Trong web UI (trang **Credentials**) `mode` chọn trong form Add/Edit. Trong `proxy-tui`: cột `Mode` hiển thị
+Trong web UI (trang **Credentials**) `mode` chọn trong form Add/Edit. Trong `hub-tui`: cột `Mode` hiển thị
 trạng thái hiện tại; `mode` **chỉ sửa được trong modal Add/Edit** (xoay vòng `enabled → monitor → disabled`
 bằng `←/→`). TUI **từ chối** đặt `disabled` khi một model còn nhắc tới credential (TUI không sửa được model) —
 dùng web UI, hoặc đặt `monitor`.
@@ -542,8 +542,8 @@ và có target trên credential `opencode-go` — ở đây là `minimax-*` → 
 Không nhập token tay — dùng web UI (trang **Credentials** → Sign in) hoặc TUI:
 
 ```bash
-cargo run -p proxy       # terminal 1
-cargo run -p proxy-tui   # terminal 2
+cargo run -p hub       # terminal 1
+cargo run -p hub-tui   # terminal 2
 ```
 
 Trong TUI: chọn credential → **Edit Auth** → chọn OAuth → trình duyệt mở trang authorize → đăng nhập → copy
@@ -700,14 +700,14 @@ thinking/format), **Models** (một danh sách gộp rule + alias: tên, strateg
 force / format; "Add from template" dùng `suggested_models`), **Quota**, **Settings** (affinity, retries/timeout, port),
 cùng Status / Requests / Usage / Account. Trang Routing đã bị xóa.
 
-**proxy-tui**: tab **Credentials** (thêm/sửa/xóa, OAuth và Muse login, test, usage/account) và tab **Models** **chỉ đọc**
+**hub-tui**: tab **Credentials** (thêm/sửa/xóa, OAuth và Muse login, test, usage/account) và tab **Models** **chỉ đọc**
 (thêm/sửa model bằng web UI hoặc `PUT /admin/models`); TUI luôn round-trip nguyên `models` và `router` khi `put_config`.
 TUI chặn xóa/đổi tên/`disabled` một credential còn được model nhắc tới (giống 409 của daemon).
 
 ## 13. Migration từ config cũ (V17/V18)
 
 Chỉ có **một chiều**, không có down-migration và **không có tương thích ngược** (config `providers`/`routing`, các
-route `/admin/providers*`, `/admin/routing`, field `model_formats`, `provider_name` ở OAuth đều đã bỏ; proxy-tui cũ có
+route `/admin/providers*`, `/admin/routing`, field `model_formats`, `provider_name` ở OAuth đều đã bỏ; hub-tui cũ có
 thể không nói chuyện được với proxy mới — cài lại).
 
 - **V17** tạo bảng `credentials` + `models` và copy từ `providers` + `routing_rules` + `model_aliases` (cùng thứ tự,
@@ -745,9 +745,9 @@ thể không nói chuyện được với proxy mới — cài lại).
 
 ## Tham chiếu chéo
 
-- Resolve model / load balancing / namespace / retry: `crates/proxy/src/adapters/providers/routing.rs`; dựng router từ config: `builder.rs` (`build_from_model_list`).
-- Responses API: `crates/proxy/src/adapters/translation/responses_to_chat.rs`; metrics: `crates/proxy/src/adapters/metrics.rs`.
-- Kiểu dữ liệu config (`CredentialConfig`, `ModelEntry`, `ModelTarget`, `validate_model_list`): `crates/proxy/src/config.rs`; payload wire: `crates/proxy-admin-api/src/lib.rs`.
-- Default URL & xử lý auth từng kind: `crates/proxy/src/adapters/providers/{upstream,anthropic,zai,deepseek,openai,codex,minimax,kimi}.rs` (`default_urls`, `suggested_models` trong `upstream.rs`).
-- Migration: `crates/proxy/src/adapters/storage/{schema,legacy_migration}.rs`; test `crates/proxy/tests/model_list_migration.rs`.
+- Resolve model / load balancing / namespace / retry: `crates/hub/src/adapters/providers/routing.rs`; dựng router từ config: `builder.rs` (`build_from_model_list`).
+- Responses API: `crates/hub/src/adapters/translation/responses_to_chat.rs`; metrics: `crates/hub/src/adapters/metrics.rs`.
+- Kiểu dữ liệu config (`CredentialConfig`, `ModelEntry`, `ModelTarget`, `validate_model_list`): `crates/hub/src/config.rs`; payload wire: `crates/hub-api/src/lib.rs`.
+- Default URL & xử lý auth từng kind: `crates/hub/src/adapters/providers/{upstream,anthropic,zai,deepseek,openai,codex,minimax,kimi}.rs` (`default_urls`, `suggested_models` trong `upstream.rs`).
+- Migration: `crates/hub/src/adapters/storage/{schema,legacy_migration}.rs`; test `crates/hub/tests/model_list_migration.rs`.
 - Thiết kế: `docs/superpowers/specs/2026-12-13-model-list-split-design.md`; plan `docs/superpowers/plans/2026-12-13-model-list-split.md`.

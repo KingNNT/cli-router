@@ -9,9 +9,9 @@ set -euo pipefail
 # to run `mise run prod:service:uninstall` (the one-time migration). We do
 # not remove it here silently.
 
-echo "==> [1/2] installing proxy-tui + analysis"
-mise run prod:apps:install-proxy-tui
-mise run prod:apps:install-analysis
+echo "==> [1/2] installing hub-tui + collector"
+mise run prod:apps:install-hub-tui
+mise run prod:apps:install-collector
 
 echo "==> [2/2] starting the prod Docker stack"
 mise run prod:docker:up

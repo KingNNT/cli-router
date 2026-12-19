@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Install the llm-hub-collector binary into ~/.cargo/bin"
+#MISE alias="ic"
+
+set -euo pipefail
+
+CARGO="${CARGO:-cargo}"
+"$CARGO" install --locked --force --path crates/collector

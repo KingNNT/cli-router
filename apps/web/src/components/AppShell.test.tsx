@@ -34,6 +34,17 @@ describe("App shell", () => {
     );
   });
 
+  it("is branded llm-hub", async () => {
+    renderApp("/ui/settings", {
+      "GET /admin/config": () => json<ConfigPayload>(config),
+      "GET /admin/status": () => json({}),
+    });
+    expect(
+      await screen.findByRole("link", { name: "llm-hub home" }),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("cli-router");
+  });
+
   it("collapses and expands the sidebar from the edge arrow", async () => {
     const user = userEvent.setup();
     renderApp("/ui/settings", {

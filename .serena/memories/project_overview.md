@@ -1,14 +1,14 @@
-# cli-router
+# llm-hub
 
 Rust workspace with 3 binary apps + 2 library crates. Built with axum (proxy), Ratatui (TUIs), and clean-architecture rings.
 
 ## Crates
 
-- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax). Multi-provider routing with glob model match, `provider/model` namespace override, round-robin load balancing with 429 cooldown, affinity-based session stickiness, priority. **SQLite-backed config** (replaces TOML as single source of truth) — `DbConfigRepository` reads/writes normalized config tables in the same `proxy.db`. Admin API for live config editing (`GetStatus`, `GetConfig`, `UpdateConfig`, `TestProvider`, `GetRecentRequests`, `GetUsageSummary`, `GetAccountUsage`, `GetQuotaStatus`). OAuth flows for Anthropic (PKCE) and OpenAI with background token refresh + 401 retry. Hot reload via `LiveProvider`. Accepts both Anthropic (`POST /v1/messages`) and OpenAI (`POST /v1/chat/completions`) formats with cross-format translation (Anthropic↔OpenAI). Token counting endpoint (`POST /v1/messages/count_tokens`) with upstream forwarding and local estimation fallback. Swagger/OpenAPI docs via utoipa. Captures token usage to SQLite (`~/.local/share/cli-router/proxy.db`).
-- **`proxy-tui`** — Ratatui admin client for the proxy. Status, config editor (tabbed: Providers/Routing/Quotas/Settings, dual-mode: structured forms or raw TOML), Account view (balances, quota, per-model breakdown), Usage view (aggregate summaries), OAuth flows (Anthropic + OpenAI), provider testing, first-run wizard.
-- **`analysis`** — Ratatui TUI reading OpenCode SQLite (`~/.local/share/opencode/opencode.db`) and Claude Code JSONL sessions; renders ccusage-style dashboards (cost, tokens, models, projects). Menu-driven. Has both `lib` and `bin` targets.
+- **`hub`** (binary `llm-hub`) — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax). Multi-provider routing with glob model match, `provider/model` namespace override, round-robin load balancing with 429 cooldown, affinity-based session stickiness, priority. **SQLite-backed config** (replaces TOML as single source of truth) — `DbConfigRepository` reads/writes normalized config tables in the same `proxy.db`. Admin API for live config editing (`GetStatus`, `GetConfig`, `UpdateConfig`, `TestProvider`, `GetRecentRequests`, `GetUsageSummary`, `GetAccountUsage`, `GetQuotaStatus`). OAuth flows for Anthropic (PKCE) and OpenAI with background token refresh + 401 retry. Hot reload via `LiveProvider`. Accepts both Anthropic (`POST /v1/messages`) and OpenAI (`POST /v1/chat/completions`) formats with cross-format translation (Anthropic↔OpenAI). Token counting endpoint (`POST /v1/messages/count_tokens`) with upstream forwarding and local estimation fallback. Swagger/OpenAPI docs via utoipa. Captures token usage to SQLite (`~/.local/share/cli-router/proxy.db`).
+- **`hub-tui`** — Ratatui admin client for the proxy. Status, config editor (tabbed: Providers/Routing/Quotas/Settings, dual-mode: structured forms or raw TOML), Account view (balances, quota, per-model breakdown), Usage view (aggregate summaries), OAuth flows (Anthropic + OpenAI), provider testing, first-run wizard.
+- **`collector`** (binary `llm-hub-collector`) — Ratatui TUI reading OpenCode SQLite (`~/.local/share/opencode/opencode.db`) and Claude Code JSONL sessions; renders ccusage-style dashboards (cost, tokens, models, projects). Menu-driven. Has both `lib` and `bin` targets.
 - **`shared`** — domain types, ports (`Clock`, `PricingRepository`), pricing adapters (`SqlitePricingRepository`, `CompositePricingRepository`), shared SQLite helpers. Used by all apps.
-- **`proxy-admin-api`** — wire DTOs (`AuthPayload`, `ConfigPayload`, `StatusResponse`, `AccountUsageResponse`, `QuotaStatusResponse`, `UsageSummaryResponse`, `StartOAuthResponse`, …) with `utoipa::ToSchema` derives. Pure data + serde, zero logic. Keeps daemon and TUI in sync.
+- **`hub-api`** — wire DTOs (`AuthPayload`, `ConfigPayload`, `StatusResponse`, `AccountUsageResponse`, `QuotaStatusResponse`, `UsageSummaryResponse`, `StartOAuthResponse`, …) with `utoipa::ToSchema` derives. Pure data + serde, zero logic. Keeps daemon and TUI in sync.
 
 ## Tech stack
 
@@ -44,11 +44,11 @@ Two enforcement levels: cargo-level between libraries and apps (compiler refuses
 
 ### Proxy domain
 
-`crates/proxy/src/domain/` — `RequestStart`, `RequestUsage`, `UsageRecord`, `UsageState`, `RequestStatus`, `ProviderAccountUsage`, `UsageSummary`, `DailyTotal`, `ModelTotal`, `QuotaSnapshot`, `QuotaCheck`, `AccountUsageStatus`, `ModelBreakdownItem`.
+`crates/hub/src/domain/` — `RequestStart`, `RequestUsage`, `UsageRecord`, `UsageState`, `RequestStatus`, `ProviderAccountUsage`, `UsageSummary`, `DailyTotal`, `ModelTotal`, `QuotaSnapshot`, `QuotaCheck`, `AccountUsageStatus`, `ModelBreakdownItem`.
 
 ### Proxy application ports
 
-`crates/proxy/src/application/ports/` — `Provider` (upstream forwarding with `ApiFormat`, `Direction`, `UpstreamResponse`, `BoxedByteStream`), `AccountUsagePort`, `ConfigRepository` (load/save config from DB), `RequestLogPort`, `RequestLogReadPort` (with `QuotaSeedRow`, `TranslationCounts`, `ModelBreakdownRow`), `UsageParser`, `QuotaPort`.
+`crates/hub/src/application/ports/` — `Provider` (upstream forwarding with `ApiFormat`, `Direction`, `UpstreamResponse`, `BoxedByteStream`), `AccountUsagePort`, `ConfigRepository` (load/save config from DB), `RequestLogPort`, `RequestLogReadPort` (with `QuotaSeedRow`, `TranslationCounts`, `ModelBreakdownRow`), `UsageParser`, `QuotaPort`.
 
 ### Proxy admin use cases
 
@@ -64,7 +64,7 @@ Two enforcement levels: cargo-level between libraries and apps (compiler refuses
 
 ### Proxy frameworks
 
-`crates/proxy/src/frameworks/` — `server` (builds axum Router), `handler` (route handlers for `/v1/messages`, `/v1/messages/count_tokens`, `/v1/chat/completions`), `admin` (admin route handlers), `openapi` (utoipa OpenAPI spec, Swagger UI / ReDoc), `stream` (`TeedStream`), `error` (`ProxyError` IntoResponse).
+`crates/hub/src/frameworks/` — `server` (builds axum Router), `handler` (route handlers for `/v1/messages`, `/v1/messages/count_tokens`, `/v1/chat/completions`), `admin` (admin route handlers), `openapi` (utoipa OpenAPI spec, Swagger UI / ReDoc), `stream` (`TeedStream`), `error` (`ProxyError` IntoResponse).
 
 ### Proxy config
 

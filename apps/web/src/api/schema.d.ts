@@ -520,7 +520,7 @@ export interface components {
         /**
          * @description `GET /admin/config` and `PUT /admin/config` body.
          *
-         *     Mirrors `proxy::config::Config` but lives outside the proxy crate so the
+         *     Mirrors `hub::config::Config` but lives outside the hub crate so the
          *     TUI can deserialise it without depending on the daemon.
          *
          *     Auth secrets are NOT redacted — the admin API is bound to `127.0.0.1` and
