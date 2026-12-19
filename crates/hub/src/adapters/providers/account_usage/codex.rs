@@ -3,7 +3,7 @@
 //! Codex does not expose a documented standalone usage endpoint. The official
 //! Codex CLI derives `/status` quota data from `x-codex-*` response headers
 //! returned by the Codex backend. This module mirrors that header parsing for
-//! cli-router's Account tab.
+//! llm-hub's Account tab.
 
 use std::time::Duration;
 

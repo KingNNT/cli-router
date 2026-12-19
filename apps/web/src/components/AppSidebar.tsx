@@ -57,12 +57,12 @@ export function AppSidebar() {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
-              <Link to="/status" aria-label="cli-router home">
+              <Link to="/status" aria-label="llm-hub home">
                 <span className="flex size-8 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
                   <Route className="size-4" aria-hidden />
                 </span>
                 <span className="flex flex-col leading-tight group-data-[collapsible=icon]:hidden">
-                  <span className="font-semibold">cli-router</span>
+                  <span className="font-semibold">llm-hub</span>
                   <span className="text-muted-foreground text-xs">proxy</span>
                 </span>
               </Link>

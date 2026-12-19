@@ -1,6 +1,6 @@
 # docs/specs — Source of Truth
 
-Thư mục này chứa các **spec chuẩn** (source of truth) cho toàn bộ dự án `cli-router`.
+Thư mục này chứa các **spec chuẩn** (source of truth) cho toàn bộ dự án `llm-hub`.
 Khi hành vi của code và spec ở đây mâu thuẫn, spec là chuẩn — sửa code hoặc cập nhật spec
 trong cùng một PR để hai bên luôn đồng bộ.
 

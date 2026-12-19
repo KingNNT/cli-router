@@ -47,8 +47,8 @@ Claude Code (Anthropic format)
 
 ## Key Files
 
-- `crates/proxy/src/adapters/translation/anthropic_to_openai/request.rs` — `strip_schema_keywords()`, `translate_tool_def()`
-- `crates/proxy/src/adapters/providers/codex.rs` — `translate_tool()`, `schema_looks_strict()`
+- `crates/hub/src/adapters/translation/anthropic_to_openai/request.rs` — `strip_schema_keywords()`, `translate_tool_def()`
+- `crates/hub/src/adapters/providers/codex.rs` — `translate_tool()`, `schema_looks_strict()`
 
 ## Error Response Translation
 

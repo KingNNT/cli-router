@@ -8,7 +8,7 @@ export function MobileHeader() {
     <header className="flex h-12 items-center gap-2 border-b px-4 md:hidden">
       <SidebarTrigger aria-label="Toggle sidebar" />
       <Separator orientation="vertical" className="h-4" />
-      <span className="text-muted-foreground text-sm">cli-router proxy</span>
+      <span className="text-muted-foreground text-sm">llm-hub</span>
     </header>
   );
 }

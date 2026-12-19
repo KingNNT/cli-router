@@ -4,19 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A Rust workspace named **`cli-router`** with **3 binary apps** and **2 library crates**:
+A Rust workspace named **`llm-hub`** with **3 binary apps** and **2 library crates**:
 
-- **`analysis`** — interactive Ratatui TUI that reads the OpenCode SQLite database at
+- **`collector`** (binary `llm-hub-collector`) — interactive Ratatui TUI that reads the OpenCode SQLite database at
   `~/.local/share/opencode/opencode.db`, Claude Code's JSONL session files, and Codex CLI's
   rollout JSONL files at `~/.codex/sessions/`, then renders token/cost usage as a
   ccusage-style dashboard. Menu-driven, not argv-driven. Has both `lib` and `bin` targets.
-- **`proxy`** — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI / web UI. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`); admin routes reject non-loopback `Host` headers with 403).
-- **`proxy-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config (Credentials tab; Models tab is read-only — edit models in the web UI), manage credentials, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
+- **`hub`** (binary `llm-hub`) — localhost HTTP proxy in front of LLM providers (Anthropic, Z.ai, DeepSeek, OpenAI, Codex, MiniMax, Kimi, OpenCode Go, Meta Muse Code). Config is two lists: `credentials[]` (one account/key each) and `models[]` (a model name — exact, virtual like `smart`, or a glob like `minimax-*` — served by ordered `(credential, upstream model)` targets with per-target thinking level and wire format). Resolution: exact model name → `credential/model` namespace override → wildcard (list order); failover or round-robin per model with 429 cooldown; retries + request timeout, affinity-based session stickiness, admin API for live config editing, OAuth flows for Anthropic (PKCE) and OpenAI with automatic token refresh, cross-format translation (Anthropic↔OpenAI), token counting endpoint with local estimation fallback, Swagger/OpenAPI docs via utoipa, and hot reload. Accepts Anthropic (`POST /v1/messages`), OpenAI (`POST /v1/chat/completions`) and OpenAI Responses (`POST /v1/responses`, translated to chat) formats, lists models at `GET /v1/models`, exposes Prometheus metrics at `GET /metrics`, captures token usage from streaming and non-streaming responses, and writes one row per request to a local SQLite file. **Config is stored in SQLite** (single source of truth via `DbConfigRepository`), edited only through the admin API / TUI / web UI. The web UI is served by Caddy (see `docs/superpowers/specs/2026-12-12-proxy-docker-design.md`); admin routes reject non-loopback `Host` headers with 403).
+- **`hub-tui`** — Ratatui admin client for the proxy daemon. Connects to the proxy's admin API to view status, edit config (Credentials tab; Models tab is read-only — edit models in the web UI), manage credentials, test connectivity, and initiate OAuth flows (Anthropic and OpenAI) and the Muse Code device login.
 - **`apps/web`** — Vite + React + TypeScript SPA (bun, TanStack Query/Router, shadcn/ui + Tailwind) for the proxy admin API. Not a Cargo crate: built to `apps/web/dist` and served by Caddy.
 
 Shared libraries:
 - **`shared`** — domain types, ports, and pricing adapters used by both apps.
-- **`proxy-admin-api`** — wire types (DTOs) for the proxy admin API. Pure data + serde, zero logic. Both the daemon and the TUI depend on this crate so on-the-wire shapes stay in sync.
+- **`hub-api`** — wire types (DTOs) for the proxy admin API. Pure data + serde, zero logic. Both the daemon and the TUI depend on this crate so on-the-wire shapes stay in sync.
 
 ## Commands
 
@@ -24,9 +24,9 @@ The workspace has 5 crates. Crate directory names match package names one-for-on
 
 ```bash
 # Run a binary
-cargo run -p proxy            # HTTP proxy (default 127.0.0.1:8787)
-cargo run -p analysis         # TUI dashboard
-cargo run -p proxy-tui        # Proxy admin TUI
+cargo run -p hub            # HTTP proxy (default 127.0.0.1:8787)
+cargo run -p collector         # TUI dashboard
+cargo run -p hub-tui        # Proxy admin TUI
 
 # Workspace gates
 cargo build --workspace       # build everything
@@ -40,7 +40,7 @@ cargo coverage                # summary in terminal
 cargo coverage-html           # open HTML report
 ```
 
-Release binaries land at `target/release/{cli-router-proxy,cli-router-analysis,cli-router-proxy-tui}` after `cargo build --release --workspace`.
+Release binaries land at `target/release/{llm-hub,llm-hub-collector,llm-hub-tui}` after `cargo build --release --workspace`.
 
 ## Mise tasks
 
@@ -49,7 +49,7 @@ Development, install, and Docker workflows are exposed as [mise](https://mise.jd
 ```bash
 # Development (the dev proxy runs in Docker; see "Running in Docker" below)
 mise run dev:init          # clone prod DB into dev with port override
-mise run dev:proxy-tui     # run proxy-tui pointed at the dev proxy
+mise run dev:hub-tui     # run hub-tui pointed at the dev proxy
 mise run dev:reset         # delete dev DBs, then re-clone from prod
 mise run dev:paths         # print resolved dev paths and ports
 mise run dev:seed-requests # insert mock requests into the dev DB
@@ -68,10 +68,10 @@ mise run prod:docker:status   # stack status + a curl of /admin/status
 mise run prod:docker:restart  # restart the prod proxy container
 
 # Host binaries (the TUI apps stay on the host; they are not containerized)
-mise run prod:apps:install            # install proxy-tui + analysis, then start the prod stack
-mise run prod:apps:install-proxy-tui  # install proxy-tui into ~/.cargo/bin
-mise run prod:apps:install-analysis   # install analysis into ~/.cargo/bin
-mise run prod:apps:uninstall          # uninstall all cli-router binaries
+mise run prod:apps:install            # install hub-tui + collector, then start the prod stack
+mise run prod:apps:install-hub-tui  # install hub-tui into ~/.cargo/bin
+mise run prod:apps:install-collector   # install collector into ~/.cargo/bin
+mise run prod:apps:uninstall          # uninstall all llm-hub binaries
 mise run prod:deploy                  # install TUI binaries, then start the prod stack
 
 # One-time migration from the old LaunchAgent/systemd service to Docker
@@ -95,7 +95,7 @@ the real service (prod DB, host port 8787, replacing the old LaunchAgent/systemd
 - `docker-compose.override.yml` — dev overrides: project `cli-router-dev`, `dev` build targets, `web` (Vite), bind mounts.
 - `.docker/compose/ports/*.yml` — published host ports, added only when their `HOST_MACHINE_<SERVICE>_PORT` variable is set. Defaults live in `mise.toml` `[env]` (`HOST_MACHINE_CADDY_PORT=8788`, `HOST_MACHINE_PROD_CADDY_PORT=8787`); `mise.local.toml.example` documents `false` to unpublish.
 - `.docker/caddy/Caddyfile` — single entrypoint: serves `/ui` (static in prod, Vite in dev) and reverse-proxies everything else to the proxy.
-- `crates/proxy/Dockerfile` and `apps/web/Dockerfile` — `dev` / `builder` / `runner` stages.
+- `crates/hub/Dockerfile` and `apps/web/Dockerfile` — `dev` / `builder` / `runner` stages.
 
 **Live-DB rule.** `proxy.db` runs in WAL mode, and a host process cannot safely
 open it while a container holds it. Never copy a live WAL DB on the host. While a
@@ -112,8 +112,8 @@ docker compose -p cli-router exec -T proxy sqlite3 ~/.local/share/cli-router/pro
 (optional). Enable "Start Docker Desktop when you sign in" so the prod stack comes
 back after a reboot (the containers use `restart: unless-stopped`).
 
-**Host `analysis` and `pricing.db`.** `pricing.db` lives in the bind-mounted data
-directory too. The `analysis` TUI on the host may write it while the proxy container
+**Host `collector` and `pricing.db`.** `pricing.db` lives in the bind-mounted data
+directory too. The `collector` TUI on the host may write it while the proxy container
 reads it — an accepted risk (the proxy only reads pricing; SQLite locking covers it).
 Do not run other host tools that write `proxy.db`.
 
@@ -132,7 +132,7 @@ crates/
 │       └── adapters/       AdapterError, SystemClock, SqlitePricingRepository,
 │                           CompositePricingRepository, shared SQLite connection helpers
 │
-├── analysis/            # APP 1 — Ratatui TUI binary `analysis`
+├── collector/           # APP 1 — Ratatui TUI binary `llm-hub-collector`
 │   └── src/
 │       ├── application/    UsageRepository + PricingSource ports,
 │       │                   GetDashboard / GetPricing / SyncPricing use cases, dtos,
@@ -151,10 +151,10 @@ crates/
 │   ├── openapi.json        snapshot of the proxy OpenAPI spec (types are generated from it)
 │   └── dist/               build output served by Caddy (built by apps/web/Dockerfile)
 │
-├── proxy-admin-api/     # library — shared DTOs for admin API
+├── hub-api/             # library — shared DTOs for admin API
 │   └── src/lib.rs          AuthPayload, ConfigPayload, StatusResponse, etc.
 │
-├── proxy-tui/           # APP 3 — Ratatui admin client binary `proxy-tui`
+├── hub-tui/             # APP 3 — Ratatui admin client binary `llm-hub-tui`
 │   └── src/
 │       ├── app.rs          TUI state machine (EditAuthModal, OAuthAwaitingCode, etc.)
 │       ├── client.rs       HTTP client for the proxy admin API
@@ -165,7 +165,7 @@ crates/
 │       ├── terminal.rs     terminal setup/teardown
 │       └── main.rs         event loop
 │
-└── proxy/               # APP 2 — axum HTTP proxy binary `proxy`
+└── hub/                 # APP 2 — axum HTTP proxy binary `llm-hub`
     └── src/
         ├── domain/         RequestStart, RequestUsage, UsageRecord, UsageState,
     │                   RequestStatus, ProviderAccountUsage, UsageSummary,
@@ -249,12 +249,12 @@ frameworks/tui  →  adapters  →  application  →  domain
 - **`domain/`** — entities, value objects, pure services. Depends only on `std` + `chrono`.
 - **`application/`** — use cases + ports (trait definitions). Depends only on `domain` and (where needed) the workspace `shared::application::ports::*` for cross-cutting ports like `Clock`, `PricingRepository`.
 - **`adapters/`** — concrete implementations of ports (gateways, presenters, view models). Depends on `application` + `domain`.
-- **`frameworks/`** (or `tui/` in analysis) — drivers (axum, ratatui, crossterm). Depends on all inner rings.
+- **`frameworks/`** (or `tui/` in collector) — drivers (axum, ratatui, crossterm). Depends on all inner rings.
 - **`main.rs`** — composition root. The only file that constructs concrete adapter/framework types and wires them together.
 
 ### Two enforcement levels
 
-- **Cargo-level** between `shared`/`proxy-admin-api` and the apps: `shared/Cargo.toml` and `proxy-admin-api/Cargo.toml` have zero deps on `analysis` or `proxy`. The compiler refuses any reverse import. Apps depend on them via `path = "../shared"`.
+- **Cargo-level** between `shared`/`hub-api` and the apps: `shared/Cargo.toml` and `hub-api/Cargo.toml` have zero deps on `collector` or `hub`. The compiler refuses any reverse import. Apps depend on them via `path = "../shared"`.
 - **Module-level** within each app: rings (`domain/`, `application/`, `adapters/`, `frameworks/`) are convention-enforced — `cargo` doesn't catch a `crate::frameworks::*` import inside `crate::application/`, but the spec defines it as a violation and `rg` greps catch it in code review.
 
 ### Key data flows
