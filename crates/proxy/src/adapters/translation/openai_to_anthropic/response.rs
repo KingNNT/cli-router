@@ -43,6 +43,7 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
     let content_arr = v.get("content").and_then(|c| c.as_array());
 
     let mut text_parts = Vec::<String>::new();
+    let mut reasoning = Vec::<String>::new();
     let mut tool_calls = Vec::<Value>::new();
 
     if let Some(blocks) = content_arr {
@@ -53,6 +54,16 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
                         text_parts.push(t.to_string());
                     }
                 }
+                // Thinking surfaces as `reasoning_content`, the field OpenAI-compatible
+                // reasoning models use; redacted thinking is encrypted and dropped.
+                "thinking" => {
+                    if let Some(t) = block.get("thinking").and_then(|t| t.as_str())
+                        && !t.is_empty()
+                    {
+                        reasoning.push(t.to_string());
+                    }
+                }
+                "redacted_thinking" => {}
                 "tool_use" => {
                     let id = block.get("id").cloned().unwrap_or(Value::String("".into()));
                     let name = block.get("name").cloned().unwrap_or(Value::Null);
@@ -85,6 +96,9 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
     let mut message = json!({"role": "assistant", "content": content_str});
     if !tool_calls.is_empty() {
         message["tool_calls"] = Value::Array(tool_calls);
+    }
+    if !reasoning.is_empty() {
+        message["reasoning_content"] = Value::String(reasoning.join("\n"));
     }
 
     // 3. Map stop_reason → finish_reason
@@ -150,6 +164,25 @@ fn translate_value(v: &Value) -> Result<Value, ProxyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_blocks_become_reasoning_content() {
+        let body = serde_json::to_vec(&json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude",
+            "content": [
+                {"type": "thinking", "thinking": "2+2 is 4", "signature": "sig"},
+                {"type": "redacted_thinking", "data": "enc"},
+                {"type": "text", "text": "4"}
+            ],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        }))
+        .unwrap();
+        let out: Value = serde_json::from_slice(&translate(&body).unwrap()).unwrap();
+        let message = &out["choices"][0]["message"];
+        assert_eq!(message["content"], "4");
+        assert_eq!(message["reasoning_content"], "2+2 is 4");
+    }
 
     fn run(body: &[u8]) -> Value {
         serde_json::from_slice(&translate(body).unwrap()).unwrap()

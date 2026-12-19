@@ -18,10 +18,18 @@ struct ToolBlockState {
     name: String,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum BlockKind {
+    Thinking,
+    Text,
+}
+
 pub struct OpenAiToAnthropicStream {
     message_id: String,
     model: String,
-    text_block_open: bool,
+    /// The open thinking or text block and its Anthropic index. Tool blocks
+    /// are tracked separately in `tool_blocks`.
+    open_block: Option<(BlockKind, usize)>,
     tool_blocks: HashMap<usize, ToolBlockState>,
     next_anth_block_index: usize,
     cached_tokens: u64,
@@ -46,7 +54,7 @@ impl OpenAiToAnthropicStream {
         Self {
             message_id: id,
             model: String::new(),
-            text_block_open: false,
+            open_block: None,
             tool_blocks: HashMap::new(),
             next_anth_block_index: 0,
             cached_tokens: 0,
@@ -146,30 +154,21 @@ impl OpenAiToAnthropicStream {
 
         // Process delta
         if let Some(delta_obj) = delta.as_object() {
+            // Reasoning delta → thinking block (always ahead of the answer text)
+            if let Some(reasoning) = super::response::reasoning_text(delta) {
+                self.ensure_block(BlockKind::Thinking, &mut out);
+                self.emit_block_delta(
+                    json!({"type": "thinking_delta", "thinking": reasoning}),
+                    &mut out,
+                );
+            }
+
             // Text content delta
             if let Some(content_val) = delta_obj.get("content") {
                 let text = content_val.as_str().unwrap_or("");
                 if !text.is_empty() {
-                    if !self.text_block_open {
-                        // Open text block at index 0
-                        let block_start = json!({
-                            "type": "content_block_start",
-                            "index": 0,
-                            "content_block": {"type": "text", "text": ""}
-                        });
-                        out.push(sse("content_block_start", &block_start));
-                        self.text_block_open = true;
-                        // text block always gets index 0
-                        if self.next_anth_block_index == 0 {
-                            self.next_anth_block_index = 1;
-                        }
-                    }
-                    let delta_event = json!({
-                        "type": "content_block_delta",
-                        "index": 0,
-                        "delta": {"type": "text_delta", "text": text}
-                    });
-                    out.push(sse("content_block_delta", &delta_event));
+                    self.ensure_block(BlockKind::Text, &mut out);
+                    self.emit_block_delta(json!({"type": "text_delta", "text": text}), &mut out);
                 }
             }
 
@@ -181,12 +180,7 @@ impl OpenAiToAnthropicStream {
                     let is_new_tool = !self.tool_blocks.contains_key(&oi_index);
 
                     if is_new_tool {
-                        // Close text block if open
-                        if self.text_block_open {
-                            let stop = json!({"type": "content_block_stop", "index": 0});
-                            out.push(sse("content_block_stop", &stop));
-                            self.text_block_open = false;
-                        }
+                        self.close_open_block(&mut out);
 
                         let anth_idx = self.next_anth_block_index;
                         self.next_anth_block_index += 1;
@@ -275,12 +269,7 @@ impl OpenAiToAnthropicStream {
             out.push(sse("message_start", &message_start));
         }
 
-        // Close text block if open
-        if self.text_block_open {
-            let stop = json!({"type": "content_block_stop", "index": 0});
-            out.push(sse("content_block_stop", &stop));
-            self.text_block_open = false;
-        }
+        self.close_open_block(&mut out);
 
         // Close all tool blocks — sort by anth_block_index for deterministic ordering
         let mut tool_indices: Vec<(usize, usize)> = self
@@ -314,6 +303,41 @@ impl OpenAiToAnthropicStream {
         out.push(sse("message_stop", &msg_stop));
 
         out
+    }
+}
+
+impl OpenAiToAnthropicStream {
+    /// Make `kind` the open block: keep it when it already is, otherwise close
+    /// whatever is open and start a new block at the next index.
+    fn ensure_block(&mut self, kind: BlockKind, out: &mut Vec<String>) {
+        if matches!(self.open_block, Some((k, _)) if k == kind) {
+            return;
+        }
+        self.close_open_block(out);
+        let index = self.next_anth_block_index;
+        self.next_anth_block_index += 1;
+        let content_block = match kind {
+            BlockKind::Thinking => json!({"type": "thinking", "thinking": "", "signature": ""}),
+            BlockKind::Text => json!({"type": "text", "text": ""}),
+        };
+        let start =
+            json!({"type": "content_block_start", "index": index, "content_block": content_block});
+        out.push(sse("content_block_start", &start));
+        self.open_block = Some((kind, index));
+    }
+
+    fn emit_block_delta(&self, delta: Value, out: &mut Vec<String>) {
+        if let Some((_, index)) = self.open_block {
+            let event = json!({"type": "content_block_delta", "index": index, "delta": delta});
+            out.push(sse("content_block_delta", &event));
+        }
+    }
+
+    fn close_open_block(&mut self, out: &mut Vec<String>) {
+        if let Some((_, index)) = self.open_block.take() {
+            let stop = json!({"type": "content_block_stop", "index": index});
+            out.push(sse("content_block_stop", &stop));
+        }
     }
 }
 
@@ -384,6 +408,83 @@ mod tests {
                 "finish_reason": finish_reason
             }]
         })
+    }
+
+    #[test]
+    fn reasoning_streams_as_thinking_block_before_text() {
+        let mut fsm = OpenAiToAnthropicStream::new();
+        let events = collect(
+            &mut fsm,
+            &[
+                chunk(
+                    "c1",
+                    "m",
+                    json!({"role": "assistant", "reasoning_content": "hmm"}),
+                    None,
+                ),
+                chunk("c1", "m", json!({"reasoning_content": " ok"}), None),
+                chunk("c1", "m", json!({"content": "Hi"}), None),
+                chunk("c1", "m", json!({}), Some("stop")),
+            ],
+        );
+        let shape: Vec<(String, Value)> = events
+            .iter()
+            .filter(|(n, _)| n.starts_with("content_block"))
+            .map(|(n, d)| (n.clone(), d["index"].clone()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("content_block_start".into(), json!(0)),
+                ("content_block_delta".into(), json!(0)),
+                ("content_block_delta".into(), json!(0)),
+                ("content_block_stop".into(), json!(0)),
+                ("content_block_start".into(), json!(1)),
+                ("content_block_delta".into(), json!(1)),
+                ("content_block_stop".into(), json!(1)),
+            ]
+        );
+        let start = events
+            .iter()
+            .find(|(n, _)| n == "content_block_start")
+            .unwrap();
+        assert_eq!(start.1["content_block"]["type"], "thinking");
+        let first_delta = events
+            .iter()
+            .find(|(n, _)| n == "content_block_delta")
+            .unwrap();
+        assert_eq!(
+            first_delta.1["delta"],
+            json!({"type": "thinking_delta", "thinking": "hmm"})
+        );
+    }
+
+    #[test]
+    fn text_after_a_tool_call_opens_a_fresh_block() {
+        let mut fsm = OpenAiToAnthropicStream::new();
+        let events = collect(
+            &mut fsm,
+            &[
+                chunk(
+                    "c1",
+                    "m",
+                    json!({"tool_calls": [{"index": 0, "id": "t1", "function": {"name": "ls", "arguments": "{}"}}]}),
+                    None,
+                ),
+                chunk("c1", "m", json!({"content": "done"}), None),
+                chunk("c1", "m", json!({}), Some("tool_calls")),
+            ],
+        );
+        let text_start = events
+            .iter()
+            .find(|(n, d)| n == "content_block_start" && d["content_block"]["type"] == "text")
+            .unwrap();
+        assert_eq!(text_start.1["index"], 1);
+        let text_delta = events
+            .iter()
+            .find(|(n, d)| n == "content_block_delta" && d["delta"]["type"] == "text_delta")
+            .unwrap();
+        assert_eq!(text_delta.1["index"], 1);
     }
 
     fn collect(fsm: &mut OpenAiToAnthropicStream, chunks: &[Value]) -> Vec<(String, Value)> {
