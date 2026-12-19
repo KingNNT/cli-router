@@ -47,6 +47,8 @@ pub struct AdminState {
     pub metrics: Arc<crate::adapters::metrics::Metrics>,
     /// Resolves keys and sessions to a caller.
     pub authenticator: Arc<dyn crate::application::auth::Authenticator>,
+    /// Login, sessions, keys, users and roles.
+    pub access: Arc<crate::frameworks::access::Access>,
 }
 
 impl FromRef<AdminState> for Arc<GetUsageSummary> {
@@ -62,52 +64,90 @@ impl FromRef<AdminState> for Arc<GetAccountUsage> {
 }
 
 pub fn build_admin_router(state: AdminState) -> Router {
-    Router::new()
-        .route("/admin/status", get(status_handler))
-        .route("/metrics", get(metrics_handler))
-        .route(
-            "/admin/config",
-            get(get_config_handler).put(update_config_handler),
-        )
-        .route("/admin/credential-kinds", get(credential_kinds_handler))
-        .route("/admin/credentials", post(create_credential_handler))
-        .route(
-            "/admin/credentials/:name",
-            put(update_credential_handler).delete(delete_credential_handler),
-        )
-        .route("/admin/quota", put(update_quota_handler))
-        .route("/admin/models", put(update_models_handler))
-        .route("/admin/settings", put(update_settings_handler))
-        .route("/admin/requests/recent", get(recent_handler))
-        .route("/admin/usage/summary", get(usage_summary_handler))
-        .route("/admin/account/usage", get(account_usage_handler))
-        .route("/admin/quota/status", get(quota_status_handler))
-        .route(
-            "/admin/credentials/:name/test",
-            post(test_credential_handler),
-        )
-        .route("/admin/oauth/anthropic/start", post(oauth_start_handler))
-        .route(
-            "/admin/oauth/anthropic/complete",
-            post(oauth_complete_handler),
-        )
-        .route(
-            "/admin/oauth/openai/start",
-            post(openai_oauth_start_handler),
-        )
-        .route(
-            "/admin/oauth/openai/complete",
-            post(openai_oauth_complete_handler),
-        )
-        .route("/admin/oauth/muse/start", post(muse_login_start_handler))
-        .route(
-            "/admin/oauth/muse/complete",
-            post(muse_login_complete_handler),
-        )
+    use crate::frameworks::auth::{require_session, with_permissions};
+    let usage = with_permissions(
+        Router::new()
+            .route("/admin/status", get(status_handler))
+            .route("/metrics", get(metrics_handler))
+            .route("/admin/requests/recent", get(recent_handler))
+            .route("/admin/usage/summary", get(usage_summary_handler)),
+        &["usage.read"],
+    );
+    let usage_all = with_permissions(
+        Router::new()
+            .route("/admin/account/usage", get(account_usage_handler))
+            .route("/admin/quota/status", get(quota_status_handler)),
+        &["usage.read_all"],
+    );
+    let credentials_read = with_permissions(
+        Router::new()
+            .route("/admin/config", get(get_config_handler))
+            .route("/admin/credential-kinds", get(credential_kinds_handler)),
+        &["credentials.read"],
+    );
+    let credentials_write = with_permissions(
+        Router::new()
+            .route("/admin/credentials", post(create_credential_handler))
+            .route(
+                "/admin/credentials/:name",
+                put(update_credential_handler).delete(delete_credential_handler),
+            )
+            .route(
+                "/admin/credentials/:name/test",
+                post(test_credential_handler),
+            )
+            .route("/admin/oauth/anthropic/start", post(oauth_start_handler))
+            .route(
+                "/admin/oauth/anthropic/complete",
+                post(oauth_complete_handler),
+            )
+            .route(
+                "/admin/oauth/openai/start",
+                post(openai_oauth_start_handler),
+            )
+            .route(
+                "/admin/oauth/openai/complete",
+                post(openai_oauth_complete_handler),
+            )
+            .route("/admin/oauth/muse/start", post(muse_login_start_handler))
+            .route(
+                "/admin/oauth/muse/complete",
+                post(muse_login_complete_handler),
+            ),
+        &["credentials.write"],
+    );
+    let models_write = with_permissions(
+        Router::new().route("/admin/models", put(update_models_handler)),
+        &["models.write"],
+    );
+    let settings_write = with_permissions(
+        Router::new()
+            .route("/admin/settings", put(update_settings_handler))
+            .route("/admin/quota", put(update_quota_handler)),
+        &["settings.write"],
+    );
+    let whole_config = with_permissions(
+        Router::new().route("/admin/config", put(update_config_handler)),
+        &["credentials.write", "models.write", "settings.write"],
+    );
+    let access = crate::frameworks::access::build_access_router(
+        state.access.clone(),
+        state.authenticator.clone(),
+    );
+    let authenticator = state.authenticator.clone();
+    usage
+        .merge(usage_all)
+        .merge(credentials_read)
+        .merge(credentials_write)
+        .merge(models_write)
+        .merge(settings_write)
+        .merge(whole_config)
         .with_state(state)
-        .layer(axum::middleware::from_fn(
-            crate::frameworks::host_guard::loopback_host_guard,
+        .route_layer(axum::middleware::from_fn_with_state(
+            authenticator,
+            require_session,
         ))
+        .merge(access)
 }
 
 #[utoipa::path(

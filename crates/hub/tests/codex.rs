@@ -199,6 +199,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
         authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
+        access: Arc::new(hub::frameworks::access::Access::in_memory()),
     }
 }
 

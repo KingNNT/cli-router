@@ -144,6 +144,25 @@ pub async fn start_with_auth(
     cfg: Config,
     authenticator: Arc<dyn hub::application::auth::Authenticator>,
 ) -> Proxy {
+    start_full(
+        cfg,
+        authenticator,
+        Arc::new(hub::frameworks::access::Access::in_memory()),
+    )
+    .await
+}
+
+/// A proxy whose keys, sessions, users and roles all come from `access`.
+pub async fn start_with_access(cfg: Config, access: Arc<hub::frameworks::access::Access>) -> Proxy {
+    let authenticator: Arc<dyn hub::application::auth::Authenticator> = access.service.clone();
+    start_full(cfg, authenticator, access).await
+}
+
+async fn start_full(
+    cfg: Config,
+    authenticator: Arc<dyn hub::application::auth::Authenticator>,
+    access: Arc<hub::frameworks::access::Access>,
+) -> Proxy {
     let repo = Arc::new(InMemoryRequestLog::new());
     let read: Arc<dyn RequestLogReadPort> = repo.clone();
     let metrics = Arc::new(hub::adapters::metrics::Metrics::new());
@@ -217,6 +236,7 @@ pub async fn start_with_auth(
         )),
         metrics,
         authenticator,
+        access,
     };
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let use_case = Arc::new(HandleMessages::new(
@@ -230,7 +250,12 @@ pub async fn start_with_auth(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
     Proxy {
         base: format!("http://{addr}"),

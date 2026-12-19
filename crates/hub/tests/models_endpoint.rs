@@ -87,7 +87,7 @@ async fn models_reflect_config_changes_without_restart() {
 }
 
 #[tokio::test]
-async fn models_endpoint_is_not_behind_the_admin_host_guard() {
+async fn models_endpoint_ignores_the_host_header() {
     let base = common::start_with_config(common::config_with_models()).await;
     let r = reqwest::Client::new()
         .get(format!("{base}/v1/models"))

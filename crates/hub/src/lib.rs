@@ -21,9 +21,12 @@ pub async fn serve(
     let app = frameworks::build_router(use_case, admin);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(address = %addr, "proxy listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     tracing::info!("proxy stopped");
     Ok(())
 }

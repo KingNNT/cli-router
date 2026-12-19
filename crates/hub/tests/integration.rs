@@ -182,6 +182,7 @@ fn dummy_admin_state(repo: Arc<InMemoryRequestLog>) -> hub::frameworks::AdminSta
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
         authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
+        access: Arc::new(hub::frameworks::access::Access::in_memory()),
     }
 }
 
@@ -555,6 +556,7 @@ async fn admin_config_put_hot_reloads_routing_to_new_upstream() {
         )),
         metrics: Arc::new(hub::adapters::metrics::Metrics::new()),
         authenticator: Arc::new(hub::adapters::auth::FixedAuthenticator::allow_all()),
+        access: Arc::new(hub::frameworks::access::Access::in_memory()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

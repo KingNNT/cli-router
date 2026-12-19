@@ -45,7 +45,9 @@ pub fn build_router(use_case: Arc<HandleMessages>, admin: AdminState) -> Router 
         .route("/v1/models", get(list_models))
         .with_state(Arc::new(ListModels::new(admin.get_config.config())));
     let v1 = data.merge(models).route_layer(key_auth);
-    v1.merge(build_admin_router(admin))
+    let health = Router::new().route("/healthz", get(|| async { "ok" }));
+    v1.merge(health)
+        .merge(build_admin_router(admin))
         .merge(build_docs_app())
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(id_layer)

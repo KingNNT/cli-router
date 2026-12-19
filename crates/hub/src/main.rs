@@ -217,7 +217,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let auth_repo = Arc::new(hub::adapters::storage::pg::auth::PgAuthRepository::new(
         pool.clone(),
     ));
-    let auth_service = Arc::new(hub::application::auth::AuthService::new(
+    let access = Arc::new(hub::frameworks::access::Access::new(
         auth_repo.clone(),
         auth_repo.clone(),
         Arc::new(hub::adapters::auth::Argon2Hasher),
@@ -352,7 +352,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         quota_status,
         account_usage,
         metrics,
-        authenticator: auth_service.clone(),
+        authenticator: access.service.clone(),
+        access,
     };
 
     let addr = resolve_listen_addr(cli_router_bind.as_deref(), cli_router_port.as_deref(), port)?;

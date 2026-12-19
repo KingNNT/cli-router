@@ -26,7 +26,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "-H", "Host: localhost", "http://127.0.0.1:8787/admin/status"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
       interval: 10s
       timeout: 5s
       retries: 12

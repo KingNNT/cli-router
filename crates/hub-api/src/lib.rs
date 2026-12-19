@@ -3,6 +3,9 @@
 //! depend on this crate so the on-the-wire shape stays in sync.
 
 use serde::{Deserialize, Serialize};
+
+mod auth;
+pub use auth::*;
 use std::collections::BTreeMap;
 
 /// `GET /admin/status`
