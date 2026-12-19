@@ -40,6 +40,7 @@ if [ -f "$COMPOSE" ]; then
     assert "base compose passes LLM_HUB_ADMIN_PASSWORD" "$(grep -qF 'LLM_HUB_ADMIN_PASSWORD: ${LLM_HUB_ADMIN_PASSWORD:-}' "$COMPOSE" && echo yes || echo no)" "yes"
     assert "proxy healthcheck uses /healthz" "$(grep -qF 'http://127.0.0.1:8787/healthz' "$COMPOSE" && echo yes || echo no)" "yes"
     assert "caddy keeps X-Forwarded-For on /auth (login rate limit per client)" "$(awk '/handle \/auth\/\* \{/{f=1} f&&/header_up -X-Forwarded-For/{bad=1} f&&/^    \}/{f=0} END{print (bad?"stripped":"kept")}' "$ROOT/.docker/caddy/Caddyfile")$(grep -cF 'handle /auth/* {' "$ROOT/.docker/caddy/Caddyfile")" "kept1"
+    assert "hub runner image runs as a non-root user" "$(awk '/AS runner/{f=1} f&&/^USER 10001/{print "yes"}' "$ROOT/crates/hub/Dockerfile")" "yes"
     assert "no healthcheck uses /admin/status" "$(cat "$COMPOSE" "$ROOT/docker-compose.override.yml" | grep -cF '/admin/status')" "0"
     assert "base compose has a postgres:17 service" "$(grep -qF 'image: postgres:17' "$COMPOSE" && echo yes || echo no)" "yes"
     assert "base postgres keeps data in a named volume" "$(grep -qF 'pg-data:/var/lib/postgresql/data' "$COMPOSE" && echo yes || echo no)" "yes"
