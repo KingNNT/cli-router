@@ -73,7 +73,13 @@ fn parse_jsonl_into(path: &Path, out: &mut Vec<CollectedRow>) -> Result<(), Adap
         let Ok(at) = DateTime::parse_from_rfc3339(&ts) else {
             continue;
         };
-        let Some(id) = message.id.or(evt.uuid).filter(|s| !s.is_empty()) else {
+        // message.id, else the request (shared by the message's content-block
+        // lines), else the line's own uuid.
+        let Some(id) = [message.id, evt.request_id, evt.uuid]
+            .into_iter()
+            .flatten()
+            .find(|s| !s.is_empty())
+        else {
             continue;
         };
         out.push(CollectedRow {
@@ -142,6 +148,9 @@ struct TranscriptEvent {
     event_type: Option<String>,
     timestamp: Option<String>,
     uuid: Option<String>,
+    /// Shared by every content-block line of one API response.
+    #[serde(rename = "requestId")]
+    request_id: Option<String>,
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
     cwd: Option<String>,
@@ -269,6 +278,21 @@ mod tests {
             7,
             "the last line of the message wins"
         );
+    }
+
+    #[test]
+    fn a_message_without_an_id_is_keyed_by_its_request() {
+        let tmp = TestRoot::new("noid");
+        let block = |uuid: &str, out: u64| {
+            format!(
+                r#"{{"type":"assistant","uuid":"{uuid}","requestId":"req_1","timestamp":"2026-04-23T10:00:00Z","sessionId":"s","cwd":"/p","message":{{"model":"opus","usage":{{"input_tokens":100,"output_tokens":{out}}}}}}}"#
+            )
+        };
+        let (a, b) = (block("u1", 5), block("u2", 7));
+        write_jsonl(&tmp.path().join("-p"), "a.jsonl", &[&a, &b]);
+        let got = rows(tmp.path(), 0);
+        assert_eq!(got.len(), 1, "one message, two content blocks");
+        assert_eq!(got[0].source_message_id, "req_1");
     }
 
     #[test]
