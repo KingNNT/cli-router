@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- dev ----------------------------------------------------------
-# cargo-watch rebuilds the proxy on change; sqlite3 is for in-container DB
+# cargo-watch rebuilds the hub on change; sqlite3 is for in-container DB
 # helpers. The override bind-mounts the checkout over /app and keeps the cargo
 # registry and target/ in named volumes, so the host's macOS target/ is never
 # used.
@@ -28,10 +28,10 @@ ENV CARGO_TARGET_DIR=/cargo-target
 
 # -w limits watching to Rust sources; without it cargo-watch scans the whole
 # bind-mounted checkout (host target/, .worktrees/) and is very slow on macOS.
-CMD exec cargo watch -w crates -w Cargo.toml -w Cargo.lock -x "run -p proxy -- --db $DB"
+CMD exec cargo watch -w crates -w Cargo.toml -w Cargo.lock -x "run -p hub -- --db $DB"
 
 # ---- builder ------------------------------------------------------
-# Build the proxy in release mode. BuildKit cache mounts keep the cargo
+# Build the hub in release mode. BuildKit cache mounts keep the cargo
 # registry and target dir across rebuilds so source-only changes don't
 # recompile the world.
 FROM rust:1-bookworm AS builder
@@ -42,8 +42,8 @@ COPY crates/ crates/
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
-    cargo build --release -p proxy \
-    && cp /app/target/release/cli-router-proxy /usr/local/bin/cli-router-proxy
+    cargo build --release -p hub \
+    && cp /app/target/release/llm-hub /usr/local/bin/llm-hub
 
 # ---- runner -------------------------------------------------------
 FROM debian:bookworm-slim AS runner
@@ -57,6 +57,6 @@ RUN apt-get update \
         ca-certificates tzdata curl sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /usr/local/bin/cli-router-proxy /usr/local/bin/cli-router-proxy
+COPY --from=builder /usr/local/bin/llm-hub /usr/local/bin/llm-hub
 
-CMD ["cli-router-proxy"]
+CMD ["llm-hub"]

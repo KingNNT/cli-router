@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Uninstall the llm-hub-tui binary (and the old proxy-tui package)"
+#MISE alias="unht"
+
+set -euo pipefail
+
+CARGO="${CARGO:-cargo}"
+"$CARGO" uninstall hub-tui || true
+"$CARGO" uninstall proxy-tui || true

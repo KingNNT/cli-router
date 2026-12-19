@@ -4,11 +4,11 @@
 
 set -euo pipefail
 
-echo "==> installing TUI binaries (proxy-tui + analysis)"
-mise run prod:apps:install-proxy-tui
-mise run prod:apps:install-analysis
+echo "==> installing TUI binaries (hub-tui + collector)"
+mise run prod:apps:install-hub-tui
+mise run prod:apps:install-collector
 
 echo "==> starting the prod Docker stack"
 mise run prod:docker:up
 
-echo "All cli-router apps installed and the prod stack is up."
+echo "All llm-hub apps installed and the prod stack is up."
