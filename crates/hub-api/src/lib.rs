@@ -330,6 +330,9 @@ pub struct RecentRequestItem {
     /// `None` when the request was a passthrough (no translation).
     #[serde(default)]
     pub translation_direction: Option<String>,
+    /// The virtual key the request came with.
+    #[serde(default)]
+    pub api_key_id: Option<i64>,
     /// Model actually sent upstream when it differs from `model` (virtual model names,
     /// `credential/model` namespaces). `None` for rows recorded before it was
     /// tracked.

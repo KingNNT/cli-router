@@ -730,6 +730,16 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "description": "Only requests made with this API key id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -952,6 +962,16 @@
             "in": "query",
             "description": "End timestamp (epoch ms)",
             "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "description": "Only requests made with this API key id",
+            "required": false,
             "schema": {
               "type": "integer",
               "format": "int64"
@@ -2626,6 +2646,14 @@
           "status"
         ],
         "properties": {
+          "api_key_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The virtual key the request came with."
+          },
           "cache_creation_tokens": {
             "type": [
               "integer",

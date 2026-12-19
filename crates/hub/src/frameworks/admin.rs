@@ -12,6 +12,7 @@ use crate::application::use_cases::{
     GetCredentialKinds, GetQuotaStatus, GetRecentRequests, GetStatus, GetUsageSummary, PatchConfig,
     StartAnthropicOAuth, StartMuseLogin, StartOpenAiOAuth, TestCredential, UpdateConfig,
 };
+use crate::domain::RequestScope;
 use axum::extract::{FromRef, Path, Query, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -357,6 +358,16 @@ async fn update_settings_handler(
 struct RecentParams {
     limit: Option<u32>,
     offset: Option<u32>,
+    key: Option<i64>,
+}
+
+/// The rows a caller may read: their own unless they hold `usage.read_all`,
+/// narrowed to one key when `key` is given.
+fn scope_for(caller: &crate::application::auth::Principal, key: Option<i64>) -> RequestScope {
+    RequestScope {
+        user_id: (!caller.permissions.has("usage.read_all")).then_some(caller.user_id),
+        api_key_id: key,
+    }
 }
 
 #[utoipa::path(
@@ -365,6 +376,7 @@ struct RecentParams {
     params(
         ("limit" = Option<u32>, Query, description = "Max rows to return"),
         ("offset" = Option<u32>, Query, description = "Row offset for pagination"),
+        ("key" = Option<i64>, Query, description = "Only requests made with this API key id"),
     ),
     responses(
         (status = 200, description = "Recent request log entries", body = RecentRequestsResponse),
@@ -374,10 +386,14 @@ struct RecentParams {
 )]
 async fn recent_handler(
     State(s): State<AdminState>,
+    axum::Extension(caller): axum::Extension<crate::application::auth::Principal>,
     Query(params): Query<RecentParams>,
 ) -> Result<Json<RecentRequestsResponse>, ProxyError> {
+    let scope = scope_for(&caller, params.key);
     Ok(Json(
-        s.get_recent.execute(params.limit, params.offset).await?,
+        s.get_recent
+            .execute(params.limit, params.offset, scope)
+            .await?,
     ))
 }
 
@@ -385,6 +401,7 @@ async fn recent_handler(
 pub struct UsageSummaryQuery {
     pub from: i64,
     pub to: i64,
+    pub key: Option<i64>,
 }
 
 #[utoipa::path(
@@ -393,6 +410,7 @@ pub struct UsageSummaryQuery {
     params(
         ("from" = i64, Query, description = "Start timestamp (epoch ms)"),
         ("to" = i64, Query, description = "End timestamp (epoch ms)"),
+        ("key" = Option<i64>, Query, description = "Only requests made with this API key id"),
     ),
     responses(
         (status = 200, description = "Aggregate usage summary", body = UsageSummaryResponse),
@@ -402,9 +420,11 @@ pub struct UsageSummaryQuery {
 )]
 async fn usage_summary_handler(
     State(uc): State<Arc<GetUsageSummary>>,
+    axum::Extension(caller): axum::Extension<crate::application::auth::Principal>,
     Query(q): Query<UsageSummaryQuery>,
 ) -> Result<Json<UsageSummaryResponse>, ProxyError> {
-    Ok(Json(uc.execute(q.from, q.to).await?))
+    let scope = scope_for(&caller, q.key);
+    Ok(Json(uc.execute(q.from, q.to, scope).await?))
 }
 
 #[utoipa::path(

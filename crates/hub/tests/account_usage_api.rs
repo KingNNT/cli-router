@@ -47,10 +47,23 @@ impl RequestLogReadPort for StubRead {
     async fn count_by_status(&self) -> Result<std::collections::BTreeMap<String, u64>, ProxyError> {
         Ok(std::collections::BTreeMap::new())
     }
-    async fn recent(&self, _: u32, _: u32) -> Result<Vec<hub::domain::RequestRow>, ProxyError> {
+    async fn recent(
+        &self,
+        _: u32,
+        _: u32,
+        _: &hub::domain::RequestScope,
+    ) -> Result<Vec<hub::domain::RequestRow>, ProxyError> {
         Ok(vec![])
     }
-    async fn summarize(&self, _: i64, _: i64) -> Result<hub::domain::UsageSummary, ProxyError> {
+    async fn count_in(&self, _: &hub::domain::RequestScope) -> Result<u64, ProxyError> {
+        Ok(0)
+    }
+    async fn summarize(
+        &self,
+        _: i64,
+        _: i64,
+        _: &hub::domain::RequestScope,
+    ) -> Result<hub::domain::UsageSummary, ProxyError> {
         Ok(hub::domain::UsageSummary {
             from_ms: 0,
             to_ms: 0,

@@ -374,7 +374,7 @@ async fn dual_provider_passes_through_both_client_formats() {
     );
 
     // Both requests were logged with no translation direction (passthrough).
-    let rows = repo.recent(10, 0).await.unwrap();
+    let rows = repo.recent(10, 0, &Default::default()).await.unwrap();
     assert_eq!(rows.len(), 2, "both requests must be logged");
     assert!(
         rows.iter().all(|r| r.translation_direction.is_none()),
@@ -507,7 +507,7 @@ async fn single_openai_provider_translates_anthropic_client() {
     );
 
     // The persisted row must record the translation direction.
-    let rows = repo.recent(10, 0).await.unwrap();
+    let rows = repo.recent(10, 0, &Default::default()).await.unwrap();
     assert_eq!(rows.len(), 1, "exactly one request row");
     assert_eq!(
         rows[0].translation_direction.as_deref(),

@@ -4,7 +4,7 @@
 //! SQLite handle if we ever care to enforce that at the type level.
 
 use crate::application::errors::ProxyError;
-use crate::domain::{RequestRow, UsageSummary};
+use crate::domain::{RequestRow, RequestScope, UsageSummary};
 use std::collections::BTreeMap;
 
 /// A single completed request, projected for quota counter seeding.
@@ -38,8 +38,22 @@ pub trait RequestLogReadPort: Send + Sync {
     async fn total_count(&self) -> Result<u64, ProxyError>;
     async fn count_by_provider(&self) -> Result<BTreeMap<String, u64>, ProxyError>;
     async fn count_by_status(&self) -> Result<BTreeMap<String, u64>, ProxyError>;
-    async fn recent(&self, limit: u32, offset: u32) -> Result<Vec<RequestRow>, ProxyError>;
-    async fn summarize(&self, from_ms: i64, to_ms: i64) -> Result<UsageSummary, ProxyError>;
+    /// Rows in `scope`, newest first.
+    async fn recent(
+        &self,
+        limit: u32,
+        offset: u32,
+        scope: &RequestScope,
+    ) -> Result<Vec<RequestRow>, ProxyError>;
+    /// Number of rows in `scope`.
+    async fn count_in(&self, scope: &RequestScope) -> Result<u64, ProxyError>;
+    /// Completed requests in `scope` between the two instants.
+    async fn summarize(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        scope: &RequestScope,
+    ) -> Result<UsageSummary, ProxyError>;
     async fn quota_seed(&self, cutoff_ms: i64) -> Result<Vec<QuotaSeedRow>, ProxyError>;
     async fn count_translations(&self) -> Result<TranslationCounts, ProxyError>;
 

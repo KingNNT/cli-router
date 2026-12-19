@@ -643,7 +643,11 @@ async fn buffered_request_forwards_and_records_usage() {
 
     // Allow async write to land.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let row = log.recent(1, 0).await.unwrap().remove(0);
+    let row = log
+        .recent(1, 0, &Default::default())
+        .await
+        .unwrap()
+        .remove(0);
     let (status, input, output) = (
         row.status,
         row.input_tokens.unwrap(),
@@ -681,7 +685,11 @@ async fn streaming_request_forwards_chunks_and_records_usage() {
     assert!(received.contains("message_stop"), "stream body forwarded");
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let row = log.recent(1, 0).await.unwrap().remove(0);
+    let row = log
+        .recent(1, 0, &Default::default())
+        .await
+        .unwrap()
+        .remove(0);
     let (status, input, output) = (
         row.status,
         row.input_tokens.unwrap(),
@@ -777,7 +785,12 @@ async fn upstream_error_is_forwarded_and_row_is_marked_errored() {
     assert_eq!(resp.status(), 401);
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    let status = log.recent(1, 0).await.unwrap().remove(0).status;
+    let status = log
+        .recent(1, 0, &Default::default())
+        .await
+        .unwrap()
+        .remove(0)
+        .status;
     assert_eq!(status, "errored");
 }
 

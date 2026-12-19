@@ -404,3 +404,88 @@ async fn admin_ignores_the_host_header() {
         .unwrap();
     assert_eq!(r.status(), 200);
 }
+
+impl Hub {
+    /// One `/v1/messages` call with a fresh key of `name` (the upstream is
+    /// unreachable, so the call errors but is still logged).
+    async fn call_as(&self, name: &str) -> i64 {
+        let user = self
+            .access
+            .users
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|u| u.username == name)
+            .unwrap();
+        let owner = hub::application::auth::Principal {
+            user_id: user.id,
+            username: user.username,
+            api_key_id: None,
+            permissions: hub::application::auth::PermissionSet::from_names([
+                "llm.invoke:*".to_string()
+            ]),
+        };
+        let (key, view) = self
+            .access
+            .create_key
+            .execute(
+                &owner,
+                hub::application::auth::NewKey {
+                    name: "k".into(),
+                    expires_at_ms: None,
+                    roles: vec![],
+                    permissions: vec!["llm.invoke:*".into()],
+                },
+            )
+            .await
+            .unwrap();
+        self.client
+            .post(format!("{}/v1/messages", self.base))
+            .header("x-api-key", key)
+            .json(&json!({"model": "glm-5", "max_tokens": 1,
+                          "messages": [{"role": "user", "content": "hi"}]}))
+            .send()
+            .await
+            .unwrap();
+        view.record.id
+    }
+
+    async fn recent(&self, token: &str, query: &str) -> Value {
+        self.get(&format!("/admin/requests/recent{query}"), token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn usage_read_sees_only_own_requests() {
+    let h = hub().await;
+    h.user("alice", &[], &["usage.read", "llm.invoke:*"]).await;
+    h.user("bob", &[], &["usage.read", "llm.invoke:*"]).await;
+    let alice_key = h.call_as("alice").await;
+    h.call_as("alice").await;
+    h.call_as("bob").await;
+    let token = h.token("alice").await;
+    let mine = h.recent(&token, "").await;
+    assert_eq!(mine["total_count"], 2);
+    assert_eq!(mine["items"].as_array().unwrap().len(), 2);
+    let one = h.recent(&token, &format!("?key={alice_key}")).await;
+    assert_eq!(one["total_count"], 1);
+    assert_eq!(one["items"][0]["api_key_id"], alice_key);
+}
+
+#[tokio::test]
+async fn usage_read_all_sees_all() {
+    let h = hub().await;
+    h.user("root", &["admin"], &[]).await;
+    h.user("bob", &[], &["llm.invoke:*"]).await;
+    h.call_as("bob").await;
+    h.call_as("root").await;
+    let token = h.token("root").await;
+    assert_eq!(h.recent(&token, "").await["total_count"], 2);
+}

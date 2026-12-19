@@ -337,7 +337,12 @@ async fn request_log_records_user_and_key() {
     let s = setup().await;
     let r = post(&s, "/v1/messages", Some(&s.glm), messages("glm-4.7")).await;
     assert_eq!(r.status(), 200);
-    let rows = s.proxy.read.recent(10, 0).await.unwrap();
+    let rows = s
+        .proxy
+        .read
+        .recent(10, 0, &Default::default())
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1);
     assert!(rows[0].user_id.is_some());
     assert!(rows[0].api_key_id.is_some());

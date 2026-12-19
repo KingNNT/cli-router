@@ -1039,6 +1039,11 @@ export interface components {
             quotas: components["schemas"]["QuotaStatusDto"][];
         };
         RecentRequestItem: {
+            /**
+             * Format: int64
+             * @description The virtual key the request came with.
+             */
+            api_key_id?: number | null;
             /** Format: int64 */
             cache_creation_tokens?: number | null;
             /** Format: int64 */
@@ -1914,6 +1919,8 @@ export interface operations {
                 limit?: number;
                 /** @description Row offset for pagination */
                 offset?: number;
+                /** @description Only requests made with this API key id */
+                key?: number;
             };
             header?: never;
             path?: never;
@@ -2117,6 +2124,8 @@ export interface operations {
                 from: number;
                 /** @description End timestamp (epoch ms) */
                 to: number;
+                /** @description Only requests made with this API key id */
+                key?: number;
             };
             header?: never;
             path?: never;

@@ -12,6 +12,13 @@ pub struct RequestStart {
     pub started_at: i64, // epoch ms
 }
 
+/// Which requests a read covers. `None` means no filter on that column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestScope {
+    pub user_id: Option<i64>,
+    pub api_key_id: Option<i64>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RequestUsage {
     pub input_tokens: Option<u64>,
