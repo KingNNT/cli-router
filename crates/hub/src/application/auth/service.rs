@@ -116,7 +116,14 @@ impl AuthService {
             Some(id) => SubjectRef::api_key(id),
             None => SubjectRef::user(user.id),
         };
-        let names = self.rbac.permissions_of(subject).await?;
+        let mut names = self.rbac.permissions_of(subject).await?;
+        if api_key_id.is_some() {
+            // A key never holds more than its owner holds today.
+            let owner = PermissionSet::from_names(
+                self.rbac.permissions_of(SubjectRef::user(user.id)).await?,
+            );
+            names.retain(|n| owner.covers(n));
+        }
         Ok(Principal {
             user_id: user.id,
             username: user.username.clone(),
@@ -184,7 +191,8 @@ impl Authenticator for AuthService {
             ));
         }
         let now = self.clock.now_ms();
-        let digest = self.digest(raw);
+        // Keys and sessions are cached apart so neither passes for the other.
+        let digest = format!("key:{}", self.digest(raw));
         if let Some(p) = self.cached(&digest, now) {
             if let Some(id) = p.api_key_id {
                 self.touch_key(id, now).await?;
@@ -193,7 +201,7 @@ impl Authenticator for AuthService {
         }
         let key = self
             .auth
-            .api_key_by_hash(&digest)
+            .api_key_by_hash(&self.digest(raw))
             .await?
             .ok_or_else(|| ProxyError::Unauthorized("invalid API key".into()))?;
         if key.revoked_at_ms.is_some() {
@@ -214,13 +222,13 @@ impl Authenticator for AuthService {
             .filter(|t| !t.is_empty())
             .ok_or_else(|| ProxyError::Unauthorized("not signed in".into()))?;
         let now = self.clock.now_ms();
-        let digest = self.digest(token);
+        let digest = format!("session:{}", self.digest(token));
         if let Some(p) = self.cached(&digest, now) {
             return Ok(p);
         }
         let session = self
             .auth
-            .session_by_hash(&digest)
+            .session_by_hash(&self.digest(token))
             .await?
             .filter(|s| s.expires_at_ms > now)
             .ok_or_else(|| ProxyError::Unauthorized("session expired".into()))?;

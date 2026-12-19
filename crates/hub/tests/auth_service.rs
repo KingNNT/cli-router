@@ -444,3 +444,122 @@ async fn user_views_list_roles_and_permissions() {
         .await;
     assert!(matches!(r, Err(ProxyError::BadRequest(_))), "{r:?}");
 }
+
+#[tokio::test]
+async fn an_api_key_is_never_a_session() {
+    let h = hub();
+    let admin = h.user("root", &["admin"], &[]).await;
+    let key = h.key(&admin, &["users.manage", "llm.invoke:*"]).await;
+    h.service.by_api_key(Some(&key)).await.unwrap();
+    unauthorized(h.service.by_session(Some(&key)).await);
+}
+
+#[tokio::test]
+async fn a_key_loses_what_its_owner_loses() {
+    let h = hub();
+    h.user("root", &["admin"], &[]).await;
+    let bob = h.user("bob", &["admin"], &[]).await;
+    let key = h.key(&bob, &["users.manage", "llm.invoke:*"]).await;
+    let root = h.service.login("root", "correct horse").await.unwrap().1;
+    h.users
+        .update(
+            &root,
+            bob.user_id,
+            UserUpdate {
+                roles: Some(vec![]),
+                permissions: Some(s(&["usage.read", "llm.invoke:glm-*"])),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let p = h.service.by_api_key(Some(&key)).await.unwrap();
+    assert!(!p.permissions.has("users.manage"));
+    assert!(!p.permissions.may_invoke("claude-opus-4"));
+}
+
+#[tokio::test]
+async fn the_last_user_manager_cannot_be_removed() {
+    let h = hub();
+    let root = h.user("root", &["admin"], &[]).await;
+    let demote = h
+        .users
+        .update(
+            &root,
+            root.user_id,
+            UserUpdate {
+                roles: Some(vec![]),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(matches!(demote, Err(ProxyError::Conflict(_))), "{demote:?}");
+
+    let other = h.user("other", &[], &["users.manage"]).await;
+    let off = h
+        .users
+        .update(
+            &root,
+            other.user_id,
+            UserUpdate {
+                is_active: Some(false),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(off.is_ok(), "another manager remains: {off:?}");
+    // With `other` inactive, root is again the last one.
+    let demote = h
+        .users
+        .update(
+            &root,
+            root.user_id,
+            UserUpdate {
+                permissions: Some(vec![]),
+                roles: Some(s(&["nope"])),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(demote.is_err());
+}
+
+#[tokio::test]
+async fn bad_input_writes_nothing() {
+    let h = hub();
+    let root = h.user("root", &["admin"], &[]).await;
+    let bad = h
+        .users
+        .create(NewUser {
+            username: "carol".into(),
+            password: "correct horse".into(),
+            roles: s(&["nope"]),
+            permissions: vec![],
+        })
+        .await;
+    assert!(matches!(bad, Err(ProxyError::BadRequest(_))), "{bad:?}");
+    assert!(h.repo.user_by_username("carol").await.unwrap().is_none());
+
+    let bob = h.user("bob", &[], &["usage.read"]).await;
+    let bad = h
+        .users
+        .update(
+            &root,
+            bob.user_id,
+            UserUpdate {
+                is_active: Some(false),
+                roles: Some(s(&["nope"])),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(matches!(bad, Err(ProxyError::BadRequest(_))), "{bad:?}");
+    assert!(
+        h.repo
+            .user_by_id(bob.user_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_active
+    );
+}

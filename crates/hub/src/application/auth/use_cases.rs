@@ -340,6 +340,61 @@ impl ManageUsers {
             .ok_or_else(|| ProxyError::NotFound(format!("no user {id}")))
     }
 
+    async fn check_roles(&self, roles: &[String]) -> Result<(), ProxyError> {
+        let known: Vec<String> = self
+            .rbac
+            .list_roles()
+            .await?
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        match roles.iter().find(|r| !known.contains(r)) {
+            Some(r) => Err(ProxyError::BadRequest(format!("unknown role '{r}'"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether these direct roles and permissions grant `users.manage`.
+    fn manages(roles_db: &[Role], roles: &[String], permissions: &[String]) -> bool {
+        permissions.iter().any(|p| p == "users.manage")
+            || roles_db
+                .iter()
+                .filter(|r| roles.contains(&r.name))
+                .any(|r| r.permissions.iter().any(|p| p == "users.manage"))
+    }
+
+    /// Refuses a change that would leave no active user able to manage users.
+    async fn keep_a_user_manager(
+        &self,
+        target: &UserRecord,
+        update: &UserUpdate,
+    ) -> Result<(), ProxyError> {
+        let roles_db = self.rbac.list_roles().await?;
+        let (roles, permissions) = self.rbac.direct_of(SubjectRef::user(target.id)).await?;
+        let before = target.is_active && Self::manages(&roles_db, &roles, &permissions);
+        let after = update.is_active.unwrap_or(target.is_active)
+            && Self::manages(
+                &roles_db,
+                update.roles.as_ref().unwrap_or(&roles),
+                update.permissions.as_ref().unwrap_or(&permissions),
+            );
+        if !before || after {
+            return Ok(());
+        }
+        for u in self.auth.list_users().await? {
+            if u.id == target.id || !u.is_active {
+                continue;
+            }
+            let (r, p) = self.rbac.direct_of(SubjectRef::user(u.id)).await?;
+            if Self::manages(&roles_db, &r, &p) {
+                return Ok(());
+            }
+        }
+        Err(ProxyError::Conflict(
+            "at least one active user must keep users.manage".into(),
+        ))
+    }
+
     pub async fn list(&self) -> Result<Vec<UserView>, ProxyError> {
         let mut out = Vec::new();
         for u in self.auth.list_users().await? {
@@ -355,6 +410,7 @@ impl ManageUsers {
         }
         check_password(&new.password)?;
         check_permissions(&new.permissions)?;
+        self.check_roles(&new.roles).await?;
         let id = self
             .auth
             .create_user(username, &self.hasher.hash(&new.password)?)
@@ -373,7 +429,7 @@ impl ManageUsers {
         id: i64,
         update: UserUpdate,
     ) -> Result<UserView, ProxyError> {
-        self.get(id).await?;
+        let target = self.get(id).await?;
         if id == caller.user_id && update.is_active == Some(false) {
             return Err(ProxyError::BadRequest(
                 "you cannot deactivate your own account".into(),
@@ -382,6 +438,10 @@ impl ManageUsers {
         if let Some(p) = &update.permissions {
             check_permissions(p)?;
         }
+        if let Some(r) = &update.roles {
+            self.check_roles(r).await?;
+        }
+        self.keep_a_user_manager(&target, &update).await?;
         let password_hash = match &update.password {
             Some(p) => {
                 check_password(p)?;

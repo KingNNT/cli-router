@@ -489,3 +489,38 @@ async fn usage_read_all_sees_all() {
     let token = h.token("root").await;
     assert_eq!(h.recent(&token, "").await["total_count"], 2);
 }
+
+#[tokio::test]
+async fn config_secrets_need_credentials_write() {
+    let h = hub().await;
+    h.user("viewer", &[], &["credentials.read"]).await;
+    h.user("editor", &[], &["credentials.read", "credentials.write"])
+        .await;
+    let secret = |body: &Value| body["credentials"][0]["auth"]["value"].clone();
+
+    let token = h.token("viewer").await;
+    let body: Value = h
+        .get("/admin/config", &token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(secret(&body), json!(""), "viewer sees no secret: {body}");
+
+    let token = h.token("editor").await;
+    let body: Value = h
+        .get("/admin/config", &token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(
+        secret(&body),
+        json!(""),
+        "editor round-trips the secret: {body}"
+    );
+}

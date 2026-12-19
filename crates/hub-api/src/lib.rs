@@ -260,6 +260,30 @@ pub enum AuthPayload {
     },
 }
 
+impl AuthPayload {
+    /// The same auth with every secret blanked, for readers who may not see it.
+    pub fn redacted(&self) -> Self {
+        match self {
+            Self::ApiKey { .. } => Self::ApiKey {
+                value: String::new(),
+            },
+            Self::Bearer { .. } => Self::Bearer {
+                value: String::new(),
+            },
+            Self::AnthropicOAuth { expires_at_ms, .. } => Self::AnthropicOAuth {
+                access_token: String::new(),
+                refresh_token: String::new(),
+                expires_at_ms: *expires_at_ms,
+            },
+            Self::OpenAiOAuth { expires_at_ms, .. } => Self::OpenAiOAuth {
+                access_token: String::new(),
+                refresh_token: String::new(),
+                expires_at_ms: *expires_at_ms,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutingStrategyPayload {

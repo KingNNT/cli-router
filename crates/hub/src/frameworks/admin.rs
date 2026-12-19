@@ -187,8 +187,16 @@ async fn credential_kinds_handler(State(s): State<AdminState>) -> Json<Credentia
 )]
 async fn get_config_handler(
     State(s): State<AdminState>,
+    axum::Extension(caller): axum::Extension<crate::application::auth::Principal>,
 ) -> Result<Json<ConfigPayload>, ProxyError> {
-    Ok(Json(s.get_config.execute()?))
+    let mut config = s.get_config.execute()?;
+    // Upstream secrets go only to callers who may change them.
+    if !caller.permissions.has("credentials.write") {
+        for c in &mut config.credentials {
+            c.auth = c.auth.redacted();
+        }
+    }
+    Ok(Json(config))
 }
 
 #[utoipa::path(
